@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createTcpServer } from 'node:net'
-import { hostname, networkInterfaces } from 'node:os'
+import { hostname, homedir, networkInterfaces } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -1129,10 +1129,10 @@ export function apply(ctx, config = {}) {
   const SSH_ACCESS_ORDER = ['readonly', 'workspace', 'full']
   const normalizeSshAccess = (mode) => (SSH_ACCESS_ORDER.includes(mode) ? mode : 'readonly')
 
-  /** 工作区 = 当前登录用户的主目录；找不到就退回插件状态目录。 */
+  /** 工作区 = DSH_HOME（DSH 的默认工作区）；没设这个环境变量时退回 `~/.dsh`。 */
   function sshHomeDir() {
-    const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
-    return home === '' ? settings.stateDir : home
+    const explicit = process.env.DSH_HOME ?? ''
+    return explicit !== '' ? resolve(explicit) : join(homedir(), '.dsh')
   }
 
   function readSshAccess() {

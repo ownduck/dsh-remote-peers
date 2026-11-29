@@ -8,8 +8,9 @@ const stateDir = join(tmpdir(), 'rp-sftp-probe')
 rmSync(stateDir, { recursive: true, force: true })
 mkdirSync(stateDir, { recursive: true })
 
-// 下载用例要自己造一个文件：SFTP 的根就是用户主目录。
-const home = process.env.USERPROFILE ?? process.env.HOME
+// 下载用例要自己造一个文件：SFTP 的根就是 DSH_HOME。
+const home = process.env.DSH_HOME ?? join(process.env.USERPROFILE ?? process.env.HOME, '.dsh')
+mkdirSync(home, { recursive: true })
 const readFile = join(home, 'probe-read.txt')
 writeFileSync(readFile, 'hello-read')
 
