@@ -1124,15 +1124,35 @@ export function apply(ctx, config = {}) {
   }
   // ── SFTP：文件通道，范围由「权限」决定 ──────────────────────────────────
   // 三档与 DSH 会话权限同口径：仅可查看 / 工作区内修改 / 完全权限。
-  // 前两档把访问锁在用户主目录（只读 vs 可写），只有完全权限才放开整台机器。
+  // 前两档把访问锁在 DSH 的默认工作区（只读 vs 可写），只有完全权限才放开整台机器。
   const sshAccessPath = () => join(sshDir, 'access.json')
   const SSH_ACCESS_ORDER = ['readonly', 'workspace', 'full']
   const normalizeSshAccess = (mode) => (SSH_ACCESS_ORDER.includes(mode) ? mode : 'readonly')
 
-  /** 工作区 = DSH_HOME（DSH 的默认工作区）；没设这个环境变量时退回 `~/.dsh`。 */
-  function sshHomeDir() {
+  /** DSH 的应用数据主目录；SFTP 只借它找注册表，不作为访问根。 */
+  function dshHomeDir() {
     const explicit = process.env.DSH_HOME ?? ''
     return explicit !== '' ? resolve(explicit) : join(homedir(), '.dsh')
+  }
+
+  /**
+   * 工作区 = DSH 注册表里的默认工作区（会话 cwd 就是它）。
+   * 顺序：config `sshWorkspace` → `defaultWorkspaceId` → 注册表第一个工作区 → `$DSH_HOME/default-workspace`。
+   */
+  function sshHomeDir() {
+    if (settings.sshWorkspace !== undefined) return settings.sshWorkspace
+    try {
+      const state = parseJsonObject(readFileSync(join(dshHomeDir(), 'storages', 'workspace.json'), 'utf8'))
+      const table = state?.tables?.workspaces ?? {}
+      const order = Array.isArray(state?.global?.workspaceIds) ? state.global.workspaceIds : []
+      for (const id of [state?.global?.defaultWorkspaceId, ...order]) {
+        const path = typeof id === 'string' ? table[id]?.path : undefined
+        if (typeof path === 'string' && path !== '') return resolve(path)
+      }
+    } catch {
+      // 注册表还没写出来（首次启动或已被清空）：退回 DSH 自己用的默认目录名。
+    }
+    return join(dshHomeDir(), 'default-workspace')
   }
 
   function readSshAccess() {
@@ -2771,11 +2791,13 @@ function resolveSettings(config) {
   const allowedCidrs = Array.isArray(config.allowedCidrs) ? config.allowedCidrs.map(String) : DEFAULTS.allowedCidrs
   const configuredDir = typeof config.stateDir === 'string' && config.stateDir !== '' ? config.stateDir : undefined
   const sshServerPort = Number.isInteger(config.sshServerPort) && config.sshServerPort > 0 ? config.sshServerPort : DEFAULTS.sshServerPort
+  const sshWorkspace = typeof config.sshWorkspace === 'string' && config.sshWorkspace !== '' ? resolve(config.sshWorkspace) : undefined
   return {
     listenHost,
     listenPort,
     allowedCidrs,
     sshServerPort,
+    sshWorkspace,
     stateDir: configuredDir ?? defaultStateDir(),
   }
 }

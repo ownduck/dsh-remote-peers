@@ -13,7 +13,7 @@ const SSH_ACCESS_OPTIONS = [
 ]
 const SSH_ACCESS_HINTS = {
   readonly: '文件通道只读：能查看、能下载，不能写入、删除或改名。',
-  workspace: '文件通道可写：范围限定在 DSH_HOME（DSH 默认工作区），越界路径会被拒绝。',
+  workspace: '文件通道可写：范围限定在 DSH 的默认工作区，越界路径会被拒绝。',
   full: '完全权限：整台机器可读写，任何拿到密钥的人都能改这里的文件。',
 }
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
@@ -3223,7 +3223,7 @@ const markdownLabels = {
           ),
           h('div', { style: styles.row },
             h('span', { style: styles.muted }, '范围'),
-            h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : 'DSH_HOME')),
+            h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : '默认工作区')),
           ),
           h('div', { style: access === 'full' ? { ...styles.gatewayHint, color: '#c0392b' } : styles.gatewayHint }, SSH_ACCESS_HINTS[access] ?? SSH_ACCESS_HINTS.readonly),
           h('div', { style: styles.gatewayHint }, running

@@ -8,11 +8,9 @@ const stateDir = join(tmpdir(), 'rp-sftp-probe')
 rmSync(stateDir, { recursive: true, force: true })
 mkdirSync(stateDir, { recursive: true })
 
-// 下载用例要自己造一个文件：SFTP 的根就是 DSH_HOME。
-const home = process.env.DSH_HOME ?? join(process.env.USERPROFILE ?? process.env.HOME, '.dsh')
-mkdirSync(home, { recursive: true })
-const readFile = join(home, 'probe-read.txt')
-writeFileSync(readFile, 'hello-read')
+// 下载用例要自己造一个文件：SFTP 的根就是 DSH 注册表里的默认工作区。
+const readFileOf = (root) => join(root, 'probe-read.txt')
+let readFile = ''
 
 let handler
 const ctx = {
@@ -36,6 +34,9 @@ const call = async (endpoint, payload = {}) => {
 
 const status = await call('ssh/status')
 console.log('默认权限:', status.access, '| 根:', status.root)
+mkdirSync(status.root, { recursive: true })
+readFile = readFileOf(status.root)
+writeFileSync(readFile, 'hello-read')
 await call('ssh/enable')
 const token = readFileSync(join(stateDir, 'token'), 'utf8').trim()
 
