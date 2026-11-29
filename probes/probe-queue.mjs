@@ -313,4 +313,14 @@ const steered = queueCalls().filter((call) => actionOf(call) === 'steer').length
 console.log('Ctrl+Enter 插话发送全部：新增 steer 请求 =', steered)
 if (steered !== 2) fail('chord 应按队列顺序逐条 steer')
 
+// 「+」菜单：目标 / 计划模式暂时隐藏，文件与指令仍在。
+const plus = nodesWhere(peerTree, (node) => node.type === 'button' && node.props?.title === '添加文件，或执行指令')[0]
+if (plus === undefined) throw new Error('没有找到「+」按钮')
+plus.props.onClick({ stopPropagation: () => {} })
+peerTree = await settle(capturedMain)
+const menuText = textOf(peerTree).join('|')
+console.log('添加菜单仍含文件与指令:', ['文件', '压缩', '下载日志'].every((label) => menuText.includes(label)))
+console.log('目标 / 计划已隐藏:', !menuText.includes('目标') && !menuText.includes('计划'))
+if (menuText.includes('目标') || menuText.includes('计划')) fail('+ 菜单里仍露着目标/计划模式')
+
 process.exit(process.exitCode ?? 0)

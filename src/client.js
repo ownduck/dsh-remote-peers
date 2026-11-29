@@ -818,7 +818,9 @@ const markdownLabels = {
       const [changesExpanded, setChangesExpanded] = useState({})
       /** turn → turn/start 时间戳，用来算「已完成，用时 …」。 */
       const turnStartsRef = useRef(new Map())
-      /** 「+」添加菜单：文件 / 目标 / 计划 / 压缩 / 下载日志。 */
+      /** 「+」添加菜单：文件 / 目标 / 计划 / 压缩 / 下载日志。
+       *  目标 / 计划模式暂时隐藏：行与处理分支都保留，把这个集合清空就恢复。 */
+      const HIDDEN_PLUS_MODES = new Set(['goal', 'plan'])
       const [plusOpen, setPlusOpen] = useState(false)
       /** 待插入的指令（目标、计划）按会话分开存：原生 claim 属于该会话的草稿，切会话各看各的。 */
       const [pendingCommandBySession, setPendingCommandBySession] = useState({})
@@ -6631,7 +6633,7 @@ const markdownLabels = {
                 h('button', {
                   'data-dsh-popup': 'plus',
                   style: plusOpen ? { ...styles.plusCircle, ...styles.plusCircleOpen } : styles.plusCircle,
-                  title: '添加文件、目标、计划，或执行指令',
+                  title: '添加文件，或执行指令',
                   onClick: () => {
                     setPermissionOpen(false)
                     setPickerOpen(false)
@@ -6779,7 +6781,7 @@ const markdownLabels = {
           { key: 'plan', label: '计划', en: 'plan', hint: '进入或退出计划模式' },
           { section: '指令', key: 'compact', label: '压缩', en: 'compact', hint: '压缩以上对话内容' },
           { key: 'export', label: '下载日志', en: 'export', hint: '将当前会话内容导出为 ZIP' },
-        ]
+        ].filter((row) => !HIDDEN_PLUS_MODES.has(row.key))
         return h('div', { 'data-dsh-popup': 'plus', style: styles.plusMenu },
           rows.map((row) => h('div', { key: row.key },
             row.section === undefined
