@@ -22,7 +22,7 @@ const DEFAULTS = Object.freeze({
   listenHost: '0.0.0.0',
   listenPort: 0,
   allowedCidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128'],
-  sshServerPort: 36222,
+  sshServerPort: 36400,
 })
 
 /** 单请求体上限，与 DSH 自己的 HTTP 载体一致（聚合图片 200 MiB 的 base64 余量）。 */

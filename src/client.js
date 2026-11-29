@@ -3173,7 +3173,7 @@ const markdownLabels = {
         if (reported.reachable === false) return { text: '不可达', color: '#c0392b', usable: false, hint: reported.reason }
         if (reported.outdated === true) return { text: '版本过旧', color: '#b26a00', usable: false, hint: '对端插件版本较早，没有 SSH 状态接口' }
         if (reported.embeddedRunning === true) {
-          const embeddedPort = reported.embeddedPort > 0 ? reported.embeddedPort : 36222
+          const embeddedPort = reported.embeddedPort > 0 ? reported.embeddedPort : 36400
           return { text: '已开启', color: '#1a7f37', usable: true, hint: `内置通道 ${embeddedPort} 在线，点「连接」直接进入，无需密码` }
         }
         if (reported.running === true) {
@@ -3282,7 +3282,7 @@ const markdownLabels = {
           h('div', { style: styles.row },
             h('span', { style: styles.muted }, '节点通道'),
             h('span', { style: styles.mono }, local.embeddedRunning === true
-              ? `已监听 ${local.embeddedPort ?? 36222}`
+              ? `已监听 ${local.embeddedPort ?? 36400}`
               : (typeof local.embeddedError === 'string' && local.embeddedError !== '' ? local.embeddedError : '未监听')),
             h('span', { style: styles.gatewayHint }, '节点之间走这条通道：对端点「连接」即可直接进入，不需要密码。'),
           ),
