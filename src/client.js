@@ -4,6 +4,18 @@ import { SCROLL_SKIN, T, styles } from './theme.js'
 import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, terminalGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
+
+/** 节点 SSH 的文件通道权限：与 DSH 会话权限同三档、同措辞。 */
+const SSH_ACCESS_OPTIONS = [
+  { id: 'readonly', label: '仅可查看' },
+  { id: 'workspace', label: '工作区内修改' },
+  { id: 'full', label: '完全权限' },
+]
+const SSH_ACCESS_HINTS = {
+  readonly: '文件通道只读：能查看、能下载，不能写入、删除或改名。',
+  workspace: '文件通道可写：范围限定在用户主目录，越界路径会被拒绝。',
+  full: '完全权限：整台机器可读写，任何拿到密钥的人都能改这里的文件。',
+}
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
 const PROCESS_ROW_ICONS = {
   think: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"></path><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"></path><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"></path></svg>',
@@ -2286,6 +2298,18 @@ const markdownLabels = {
         }
       }, [call, notice])
 
+      /** 文件通道权限：与 DSH 会话权限同一口径，改完立刻生效（SFTP 下一个请求就按新档走）。 */
+      const setSshAccess = useCallback(async (mode) => {
+        setSshBusy('access')
+        try {
+          setSshLocal(await call('ssh/access', { mode }))
+        } catch (failure) {
+          notice(`切换权限失败：${errorText(failure)}`, false)
+        } finally {
+          setSshBusy('')
+        }
+      }, [call, notice])
+
       /**
        * 点「连接」即连：开弹窗、直接建会话，走对端的同一套内置通道（共享密钥认证），
        * 不填用户名、不填密码。
@@ -3146,6 +3170,7 @@ const markdownLabels = {
         const enabled = local.enabled === true
         const port = local.port > 0 ? local.port : 36400
         const switching = sshBusy === 'enable' || sshBusy === 'disable'
+        const access = SSH_ACCESS_OPTIONS.some((option) => option.id === local.access) ? local.access : 'readonly'
         const hosts = (local.addresses ?? [])
           .filter((item) => typeof item === 'string' && item !== '')
           .map((item) => item.split(' ')[0])
@@ -3181,6 +3206,26 @@ const markdownLabels = {
           enabled && !running && typeof local.error === 'string' && local.error !== ''
             ? h('div', { style: { ...styles.gatewayHint, color: '#c0392b' } }, local.error)
             : null,
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '权限'),
+            h('span', { style: styles.tableActions },
+              SSH_ACCESS_OPTIONS.map((option) => {
+                const active = access === option.id
+                return h('button', {
+                  key: option.id,
+                  style: active
+                    ? { ...styles.button, padding: '3px 10px', fontSize: 12, borderColor: T.pri, color: T.pri }
+                    : { ...styles.button, padding: '3px 10px', fontSize: 12, color: T.sec ?? undefined },
+                  disabled: sshBusy === 'access',
+                  onClick: () => void setSshAccess(option.id),
+                }, option.label)
+              })),
+          ),
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '文件通道'),
+            h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : '用户主目录')),
+          ),
+          h('div', { style: access === 'full' ? { ...styles.gatewayHint, color: '#c0392b' } : styles.gatewayHint }, SSH_ACCESS_HINTS[access] ?? SSH_ACCESS_HINTS.readonly),
           h('div', { style: styles.gatewayHint }, running
             ? '打开着：节点列表里显示「已开启」的节点，点「连接」就直接进入，不需要用户名和密码。'
             : '打开后，节点列表里已开启的节点点「连接」即可直接进入；本机不打开，别的节点连不进来。'),

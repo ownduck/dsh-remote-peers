@@ -3,11 +3,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createTcpServer } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
@@ -236,6 +236,8 @@ export function apply(ctx, config = {}) {
         }
         case 'ssh/disable':
           return ok(await sshToggle(false))
+        case 'ssh/access':
+          return ok(sshSetAccess(payload?.mode))
         case 'ssh/peerStatus':
           return ok(await sshPeerStatus(payload?.id))
         case 'ssh/connect': {
@@ -1020,6 +1022,8 @@ export function apply(ctx, config = {}) {
 
   /** 内置通道的运行态；`enabled` 是用户开关（会落盘，重载后自动恢复）。 */
   const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
+  /** 文件访问范围：`readonly` / `workspace` / `full`，启动时由 `ssh/access.json` 填入。 */
+  let sshAccess = 'readonly'
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
   let sshHostKeyPromise = null
 
@@ -1047,13 +1051,15 @@ export function apply(ctx, config = {}) {
     writeFileSync(sshEnabledPath(), `${JSON.stringify({ enabled })}\n`)
   }
 
-  /** 面板与对端共用的一份状态：开关、是否在监听、端口、失败原因。 */
+  /** 面板与对端共用的一份状态：开关、是否在监听、端口、失败原因、文件权限。 */
   function sshSnapshot() {
     return {
       enabled: sshServer.enabled,
       running: sshServer.running,
       port: sshServer.port > 0 ? sshServer.port : settings.sshServerPort,
       error: sshServer.error,
+      access: sshAccess,
+      root: sshHomeDir(),
       addresses: lanAddresses(),
     }
   }
@@ -1116,6 +1122,273 @@ export function apply(ctx, config = {}) {
       if (!child.killed) child.kill()
     })
   }
+  // ── SFTP：文件通道，范围由「权限」决定 ──────────────────────────────────
+  // 三档与 DSH 会话权限同口径：仅可查看 / 工作区内修改 / 完全权限。
+  // 前两档把访问锁在用户主目录（只读 vs 可写），只有完全权限才放开整台机器。
+  const sshAccessPath = () => join(sshDir, 'access.json')
+  const SSH_ACCESS_ORDER = ['readonly', 'workspace', 'full']
+  const normalizeSshAccess = (mode) => (SSH_ACCESS_ORDER.includes(mode) ? mode : 'readonly')
+
+  /** 工作区 = 当前登录用户的主目录；找不到就退回插件状态目录。 */
+  function sshHomeDir() {
+    const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
+    return home === '' ? settings.stateDir : home
+  }
+
+  function readSshAccess() {
+    try {
+      return normalizeSshAccess(parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode)
+    } catch {
+      // 没有权限文件：默认最保守的一档。
+      return 'readonly'
+    }
+  }
+
+  function writeSshAccess(mode) {
+    mkdirSync(sshDir, { recursive: true })
+    writeFileSync(sshAccessPath(), `${JSON.stringify({ mode })}\n`)
+  }
+
+  /** 正在连着的 SFTP 会话在下一次请求时就按新一档走，不需要断开重连。 */
+  sshAccess = readSshAccess()
+
+  function sshSetAccess(mode) {
+    sshAccess = normalizeSshAccess(typeof mode === 'string' ? mode : '')
+    writeSshAccess(sshAccess)
+    return sshSnapshot()
+  }
+
+  /** 客户端给的路径 → 真实路径，并在前两档挡住越界（含 `..` 绕出主目录）。 */
+  function sftpRealPath(raw) {
+    const text = String(raw ?? '').replace(/\\/gu, '/')
+    let full
+    if (/^[A-Za-z]:\//u.test(text)) full = text
+    else if (text.startsWith('/')) {
+      const rest = text.replace(/^\/+/u, '')
+      full = /^[A-Za-z]:/u.test(rest) ? rest : join(sshHomeDir(), rest)
+    } else full = join(sshHomeDir(), text)
+    const target = resolve(full)
+    if (sshAccess !== 'full') {
+      const home = resolve(sshHomeDir())
+      const lowered = target.toLowerCase()
+      const homeLowered = home.toLowerCase()
+      if (lowered !== homeLowered && !lowered.startsWith(`${homeLowered}${sep}`)) {
+        throw sshError('sftp/denied', '这个路径不在允许范围内')
+      }
+    }
+    return target
+  }
+
+  /** 回给客户端的路径：主目录显示成 `/`，边界外才给完整路径。 */
+  function sftpVirtualPath(real) {
+    const home = resolve(sshHomeDir())
+    const rel = relative(home, real)
+    if (rel === '') return '/'
+    if (!rel.startsWith('..') && !isAbsolute(rel)) return `/${rel.split(sep).join('/')}`
+    return real.split(sep).join('/')
+  }
+
+  const SFTP_ATTRS = (stats) => ({
+    mode: stats.mode,
+    uid: stats.uid ?? 0,
+    gid: stats.gid ?? 0,
+    size: stats.size,
+    atime: Math.floor(stats.atimeMs / 1000),
+    mtime: Math.floor(stats.mtimeMs / 1000),
+  })
+
+  /** 一条 SFTP 会话：句柄表留在插件进程里，每个请求都落到真实 fs。 */
+  function startSftpSession(sftp) {
+    const handles = new Map()
+    let seq = 0
+    const writable = () => sshAccess !== 'readonly'
+    const DENIED = 3
+    const FAILURE = 4
+    const MISSING = 2
+    const EOF = 1
+
+    /** 打开标志：远端 pflags → node fs 的 flag 字符串。 */
+    const openFlag = (pflags) => {
+      const WRITE = 0x02
+      const APPEND = 0x04
+      const CREAT = 0x08
+      const TRUNC = 0x10
+      const EXCL = 0x20
+      if ((pflags & TRUNC) !== 0) return 'w'
+      if ((pflags & APPEND) !== 0) return 'a'
+      if ((pflags & CREAT) !== 0) return (pflags & EXCL) !== 0 ? 'wx' : 'a'
+      if ((pflags & WRITE) !== 0) return 'r+'
+      return 'r'
+    }
+    const wantsWrite = (pflags) => (pflags & (0x02 | 0x04 | 0x08 | 0x10)) !== 0
+
+    const entryOf = (handle) => handles.get(handle.toString())
+
+    sftp.on('OPEN', (reqid, filename, pflags) => {
+      if (wantsWrite(pflags) && !writable()) { sftp.status(reqid, DENIED); return }
+      let path
+      try {
+        path = sftpRealPath(filename)
+      } catch {
+        sftp.status(reqid, DENIED)
+        return
+      }
+      fsp.open(path, openFlag(pflags)).then((handle) => {
+        seq += 1
+        handles.set(String(seq), { kind: 'file', handle, path })
+        sftp.handle(reqid, Buffer.from(String(seq)))
+      }).catch(() => sftp.status(reqid, MISSING))
+    })
+
+    sftp.on('READ', (reqid, handle, offset, length) => {
+      const entry = entryOf(handle)
+      if (entry === undefined || entry.kind !== 'file') { sftp.status(reqid, FAILURE); return }
+      const buffer = Buffer.alloc(length)
+      entry.handle.read(buffer, 0, length, offset).then(({ bytesRead }) => {
+        if (bytesRead === 0) sftp.status(reqid, EOF)
+        else sftp.data(reqid, buffer.subarray(0, bytesRead))
+      }).catch(() => sftp.status(reqid, FAILURE))
+    })
+
+    sftp.on('WRITE', (reqid, handle, offset, data) => {
+      const entry = entryOf(handle)
+      if (entry === undefined || entry.kind !== 'file') { sftp.status(reqid, FAILURE); return }
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      entry.handle.write(data, 0, data.length, offset).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+    })
+
+    sftp.on('CLOSE', (reqid, handle) => {
+      const entry = entryOf(handle)
+      if (entry === undefined) { sftp.status(reqid, FAILURE); return }
+      handles.delete(handle.toString())
+      if (entry.kind === 'file') entry.handle.close().then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+      else sftp.status(reqid, 0)
+    })
+
+    sftp.on('OPENDIR', (reqid, filename) => {
+      let path
+      try {
+        path = sftpRealPath(filename)
+      } catch {
+        sftp.status(reqid, DENIED)
+        return
+      }
+      fsp.readdir(path, { withFileTypes: true }).then((list) => {
+        seq += 1
+        handles.set(String(seq), { kind: 'dir', path, names: list.map((item) => item.name), at: 0 })
+        sftp.handle(reqid, Buffer.from(String(seq)))
+      }).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
+    })
+
+    sftp.on('READDIR', async (reqid, handle) => {
+      const entry = entryOf(handle)
+      if (entry === undefined || entry.kind !== 'dir') { sftp.status(reqid, FAILURE); return }
+      const batch = entry.names.slice(entry.at, entry.at + 32)
+      entry.at += batch.length
+      if (batch.length === 0) { sftp.status(reqid, EOF); return }
+      const names = []
+      for (const name of batch) {
+        try {
+          const stats = await fsp.lstat(join(entry.path, name))
+          names.push({ filename: name, longname: `${stats.mode.toString(8).slice(-4)} ${stats.size} ${name}`, attrs: SFTP_ATTRS(stats) })
+        } catch {
+          names.push({ filename: name, longname: name, attrs: undefined })
+        }
+      }
+      sftp.name(reqid, names)
+    })
+
+    const statOf = (method) => (reqid, filename) => {
+      let path
+      try {
+        path = sftpRealPath(filename)
+      } catch {
+        sftp.status(reqid, DENIED)
+        return
+      }
+      fsp[method](path).then((stats) => sftp.attrs(reqid, SFTP_ATTRS(stats))
+      ).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
+    }
+    sftp.on('STAT', statOf('stat'))
+    sftp.on('LSTAT', statOf('lstat'))
+
+    sftp.on('FSTAT', (reqid, handle) => {
+      const entry = entryOf(handle)
+      if (entry === undefined) { sftp.status(reqid, FAILURE); return }
+      const target = entry.kind === 'file' ? entry.handle.stat() : fsp.lstat(entry.path)
+      target.then((stats) => sftp.attrs(reqid, SFTP_ATTRS(stats))).catch(() => sftp.status(reqid, FAILURE))
+    })
+
+    sftp.on('REALPATH', (reqid, filename) => {
+      let path
+      try {
+        path = sftpRealPath(filename)
+      } catch {
+        sftp.status(reqid, DENIED)
+        return
+      }
+      const virtual = sftpVirtualPath(path)
+      sftp.name(reqid, [{ filename: virtual, longname: virtual, attrs: {} }])
+    })
+
+    sftp.on('REMOVE', (reqid, filename) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      try {
+        fsp.unlink(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
+      } catch {
+        sftp.status(reqid, DENIED)
+      }
+    })
+
+    sftp.on('RMDIR', (reqid, filename) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      try {
+        fsp.rmdir(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+      } catch {
+        sftp.status(reqid, DENIED)
+      }
+    })
+
+    sftp.on('MKDIR', (reqid, filename) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      try {
+        fsp.mkdir(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+      } catch {
+        sftp.status(reqid, DENIED)
+      }
+    })
+
+    sftp.on('RENAME', (reqid, from, to) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      try {
+        const source = sftpRealPath(from)
+        const target = sftpRealPath(to)
+        fsp.rename(source, target).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+      } catch {
+        sftp.status(reqid, DENIED)
+      }
+    })
+
+    sftp.on('SETSTAT', (reqid, filename, attrs) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      let path
+      try {
+        path = sftpRealPath(filename)
+      } catch {
+        sftp.status(reqid, DENIED)
+        return
+      }
+      const steps = []
+      if (attrs?.mode !== undefined) steps.push(fsp.chmod(path, attrs.mode))
+      if (attrs?.size !== undefined) steps.push(fsp.truncate(path, attrs.size))
+      if (attrs?.atime !== undefined || attrs?.mtime !== undefined) {
+        steps.push(fsp.utimes(path, attrs.atime ?? attrs.mtime ?? 0, attrs.mtime ?? attrs.atime ?? 0))
+      }
+      Promise.all(steps).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+    })
+
+    sftp.on('FSETSTAT', (reqid) => { sftp.status(reqid, 0) })
+  }
 
   /** 起内置 SSH 服务端；认证只认共享密钥（用户名随意，口令 = 本机 token）。 */
   async function startSshServer() {
@@ -1147,6 +1420,11 @@ export function apply(ctx, config = {}) {
             const stream = typeof acceptShell === 'function' ? acceptShell() : null
             if (stream === null) return
             runSshServerShell(stream)
+          })
+          session.on('sftp', (acceptSftp) => {
+            const sftp = typeof acceptSftp === 'function' ? acceptSftp() : null
+            if (sftp === null) return
+            startSftpSession(sftp)
           })
         })
       })
@@ -1218,6 +1496,7 @@ export function apply(ctx, config = {}) {
         outdated: false,
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
+        access: SSH_ACCESS_ORDER.includes(body?.access) ? body.access : 'readonly',
       }
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }

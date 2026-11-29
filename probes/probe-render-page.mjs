@@ -131,7 +131,7 @@ const ctx = {
             }
             if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
             if (endpoint === 'ssh/status') {
-              return { ok: true, value: { enabled: true, running: true, port: 36400, error: '', addresses: ['192.168.130.45 en0'] } }
+              return { ok: true, value: { enabled: true, running: true, port: 36400, access: 'workspace', root: 'C:\\Users\\tester', error: '', addresses: ['192.168.130.45 en0'] } }
             }
             if (endpoint === 'ssh/peerStatus') {
               return { ok: true, value: { reachable: true, outdated: false, running: true, port: 36400 } }
@@ -185,6 +185,7 @@ console.log('管理页含「进入」:', texts.includes('进入'), '| 底部残�
 console.log('连接方式块:', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
 console.log('SSH 区域:', hasText('节点 SSH') && hasText('关闭') && hasText('已开启') && hasText('0.0.0.0:36400'))
 console.log('SSH 连接入口:', hasText('连接') && hasText('已开启'))
+console.log('SSH 权限三档:', ['仅可查看', '工作区内修改', '完全权限'].every((label) => hasText(label)) && hasText('C:\\Users\\tester'))
 console.log('两种方式的状态都在:', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
 console.log('网关提示按已下载态给出:', hasText('内核已就绪') && !hasText('内核是独立的一步'))
 
