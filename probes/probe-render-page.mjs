@@ -131,10 +131,10 @@ const ctx = {
             }
             if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
             if (endpoint === 'ssh/status') {
-              return { ok: true, value: { supported: true, platform: 'win32', detected: true, installed: true, running: true, port: 22, user: 'tester', version: '9.5.0.0', source: 'inbox', addresses: ['192.168.130.45 en0'], managedBlock: true, firewallManaged: true, hostKey: true } }
+              return { ok: true, value: { supported: true, platform: 'win32', detected: true, installed: true, running: true, port: 22, user: 'tester', version: '9.5.0.0', source: 'inbox', addresses: ['192.168.130.45 en0'], managedBlock: true, firewallManaged: true, hostKey: true, embeddedRunning: true, embeddedPort: 36222 } }
             }
             if (endpoint === 'ssh/peerStatus') {
-              return { ok: true, value: { reachable: true, outdated: false, installed: true, running: true, port: 22, version: '9.5.0.0', user: 'peer' } }
+              return { ok: true, value: { reachable: true, outdated: false, installed: true, running: true, port: 22, version: '9.5.0.0', user: 'peer', embeddedRunning: true, embeddedPort: 36222 } }
             }
             if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: sessionsPayload }
             return { ok: true, value: {} }

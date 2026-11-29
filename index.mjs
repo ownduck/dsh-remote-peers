@@ -22,6 +22,7 @@ const DEFAULTS = Object.freeze({
   listenHost: '0.0.0.0',
   listenPort: 0,
   allowedCidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128'],
+  sshServerPort: 36222,
 })
 
 /** 单请求体上限，与 DSH 自己的 HTTP 载体一致（聚合图片 200 MiB 的 base64 余量）。 */
@@ -518,6 +519,10 @@ export function apply(ctx, config = {}) {
       // SSH 走第二条转发：插件端口之外再提一个本地口到对端的 sshd 端口。
       if (Number(forward.sshLocal) > 0 && Number(forward.sshRemote) > 0) {
         args.push('--port-forward', `tcp://127.0.0.1:${forward.sshLocal}/${forward.vip}:${forward.sshRemote}`)
+      }
+      // 内置通道再提一条：到对端插件的内置 SSH 端口。
+      if (Number(forward.serverLocal) > 0 && Number(forward.serverRemote) > 0) {
+        args.push('--port-forward', `tcp://127.0.0.1:${forward.serverLocal}/${forward.vip}:${forward.serverRemote}`)
       }
     }
     return args
@@ -1023,7 +1028,13 @@ export function apply(ctx, config = {}) {
 
   async function probeSshLocalStatus() {
     if (process.platform !== 'win32') {
-      return { supported: false, platform: process.platform, reason: '只有 Windows 节点可以一键开启系统 SSH 服务' }
+      return {
+        supported: false,
+        platform: process.platform,
+        embeddedRunning: sshServer.running,
+        embeddedPort: sshServer.port,
+        reason: '只有 Windows 节点可以一键开启系统 SSH 服务；其它平台仍可用内置通道互通',
+      }
     }
     const probe = await runCommand('powershell.exe', powerShellArgs(SSH_STATUS_SCRIPT), 25000)
     const parsed = parseJsonObject(probe.stdout)
@@ -1032,10 +1043,17 @@ export function apply(ctx, config = {}) {
         supported: true,
         platform: 'win32',
         detected: false,
+        embeddedRunning: sshServer.running,
+        embeddedPort: sshServer.port,
         reason: (probe.stderr || probe.stdout || '状态检测没有返回结果').trim().slice(0, 300),
       }
     }
-    return normalizeSshSnapshot(parsed)
+    return {
+      ...normalizeSshSnapshot(parsed),
+      embeddedRunning: sshServer.running,
+      embeddedPort: sshServer.port,
+      embeddedError: sshServer.error,
+    }
   }
 
   /** 把 PowerShell 的输出归一成面板直接可用的一份状态。 */
@@ -1062,6 +1080,8 @@ export function apply(ctx, config = {}) {
       firewallOpenSSH: raw.firewallOpenSSH === true,
       hostKey: raw.hostKey === true,
       adminKeyFile: typeof raw.adminKeyFile === 'string' ? raw.adminKeyFile : '',
+      embeddedRunning: raw.embeddedRunning === true,
+      embeddedPort: Number(raw.embeddedPort) > 0 ? Number(raw.embeddedPort) : 0,
       user: typeof raw.user === 'string' ? raw.user : '',
       elevated: raw.elevated === true,
       addresses: lanAddresses(),
@@ -1125,6 +1145,8 @@ export function apply(ctx, config = {}) {
         source: snapshot.source,
         user: snapshot.user,
         startType: snapshot.startType,
+        embeddedRunning: snapshot.embeddedRunning,
+        embeddedPort: snapshot.embeddedPort,
         checkedAt: snapshot.checkedAt,
       }
     } catch (error) {
@@ -1133,26 +1155,30 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 网关节点没有直达 sshd 的路由（内核以 `--no-tun` 运行），
-   * 这里给它补一条 `127.0.0.1:<本地口> → <对端 vip>:<sshd 端口>` 转发，再重启内核一次。
+   * 网关节点没有直达端口的虚拟路由（内核以 `--no-tun` 运行），
+   * 这里给它补一条 `127.0.0.1:<本地口> → <对端 vip>:<远端口>` 转发，再重启内核一次。
+   * kind='ssh' 走系统 sshd，kind='server' 走插件内置通道，两者各占一段本地端口。
    */
-  async function ensureSshForward(peerEntry, remotePort) {
+  async function ensurePortForward(peerEntry, kind, remotePort) {
+    const localKey = kind === 'server' ? 'serverLocal' : 'sshLocal'
+    const remoteKey = kind === 'server' ? 'serverRemote' : 'sshRemote'
+    const base = kind === 'server' ? GATEWAY.forwardBase + 300 : GATEWAY.forwardBase + 200
     const forward = gateway.forwards[peerEntry.id]
     if (forward === undefined) throw sshError('ssh/gateway-no-forward', '这个网关节点没有转发记录，无法建立 SSH 通道')
-    if (Number(forward.sshLocal) > 0 && Number(forward.sshRemote) === Number(remotePort) && gatewayPhase === 'running') {
-      return { host: '127.0.0.1', port: Number(forward.sshLocal) }
+    if (Number(forward[localKey]) > 0 && Number(forward[remoteKey]) === Number(remotePort) && gatewayPhase === 'running') {
+      return { host: '127.0.0.1', port: Number(forward[localKey]) }
     }
-    const used = new Set(Object.values(gateway.forwards).flatMap((item) => [Number(item.local), Number(item.sshLocal)].filter((value) => value > 0)))
-    let local = GATEWAY.forwardBase + 200
+    const used = new Set(Object.values(gateway.forwards).flatMap((item) => [Number(item.local), Number(item.sshLocal), Number(item.serverLocal)].filter((value) => value > 0)))
+    let local = base
     while (used.has(local)) local += 1
-    forward.sshLocal = local
-    forward.sshRemote = Number(remotePort)
+    forward[localKey] = local
+    forward[remoteKey] = Number(remotePort)
     saveGateway()
     try {
       await restartCore()
     } catch (error) {
-      delete forward.sshLocal
-      delete forward.sshRemote
+      delete forward[localKey]
+      delete forward[remoteKey]
       saveGateway()
       throw sshError('ssh/gateway-forward-failed', `跨域隧道重建失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1166,36 +1192,57 @@ export function apply(ctx, config = {}) {
     if (peerModeOff(peerEntry)) {
       throw sshError('ssh/mode-off', modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问')
     }
-    const username = String(payload?.username ?? '').trim()
-    const password = String(payload?.password ?? '')
-    if (username === '') throw sshError('ssh/bad-credentials', '需要填写用户名')
-    if (password === '') throw sshError('ssh/bad-credentials', '需要填写密码（Windows 账户密码）')
 
     const reported = await sshPeerStatus(peerEntry.id)
     if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
     if (reported.outdated === true) throw sshError('ssh/peer-outdated', '对端插件版本较旧，请先升级到同一版本')
-    if (reported.running !== true) throw sshError('ssh/peer-off', '对端还没有开启 SSH')
-    const port = Number(payload?.port) > 0 ? Number(payload.port) : (Number(reported.port) > 0 ? Number(reported.port) : 22)
+
+    const suppliedPassword = String(payload?.password ?? '')
+    const suppliedUser = String(payload?.username ?? '').trim()
+    // 内置通道优先：对端插件在跑就能连，认证用它自己的共享密钥，不需要任何口令。
+    const mode = reported.embeddedRunning === true && suppliedPassword === '' ? 'embedded' : 'system'
 
     let target
-    if (peerEntry.via === 'gateway') {
-      target = await ensureSshForward(peerEntry, port)
+    let port
+    let username = suppliedUser
+    let password = suppliedPassword
+    if (mode === 'embedded') {
+      port = Number(payload?.port) > 0 ? Number(payload.port) : (Number(reported.embeddedPort) > 0 ? Number(reported.embeddedPort) : settings.sshServerPort)
+      target = peerEntry.via === 'gateway'
+        ? await ensurePortForward(peerEntry, 'server', port)
+        : { host: peerEntry.host, port }
+      username = 'dsh'
+      password = String(peerEntry.token ?? '')
     } else {
-      target = { host: peerEntry.host, port }
+      if (reported.running !== true) {
+        throw sshError('ssh/needs-credentials', reported.installed === true
+          ? '对端的系统 SSH 已安装但没在运行；若要免口令连接，请对端保持插件在线（内置通道）'
+          : '对端既没开内置通道也没开系统 SSH，请在那边点「一键开启」')
+      }
+      if (username === '') username = typeof reported.user === 'string' ? reported.user : ''
+      if (password === '') throw sshError('ssh/needs-credentials', '对端的系统 SSH 需要密码：填一次账户密码，或让对端保持插件在线走内置通道')
+      if (username === '') throw sshError('ssh/bad-credentials', '需要填写用户名')
+      port = Number(payload?.port) > 0 ? Number(payload.port) : (Number(reported.port) > 0 ? Number(reported.port) : 22)
+      target = peerEntry.via === 'gateway'
+        ? await ensurePortForward(peerEntry, 'ssh', port)
+        : { host: peerEntry.host, port }
     }
 
-    const { Client } = await import('ssh2')
+    // 内置通道的「口令」就是对端共享密钥：这里必须用对端那把，不是本机的。
+    const authSecret = mode === 'embedded' ? peerEntry.token : password
+
+    const { Client } = await loadSsh2()
     const client = new Client()
     let fingerprint = ''
     const ready = new Promise((resolve, reject) => {
       client.once('ready', resolve)
       client.once('error', (error) => reject(error))
-      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([password]))
+      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([authSecret]))
       client.connect({
         host: target.host,
         port: target.port,
         username,
-        password,
+        password: authSecret,
         tryKeyboard: true,
         readyTimeout: 20000,
         keepaliveInterval: 15000,
@@ -1210,12 +1257,12 @@ export function apply(ctx, config = {}) {
       await ready
     } catch (error) {
       try { client.end() } catch { /* 握手阶段就断了 */ }
-      throw sshError('ssh/connect-failed', error instanceof Error ? error.message : String(error))
+      throw sshError(mode === 'embedded' ? 'ssh/embedded-handshake-failed' : 'ssh/connect-failed', error instanceof Error ? error.message : String(error))
     }
     const sessionId = `ssh-${randomBytes(6).toString('hex')}`
-    sshSessions.set(sessionId, { client, peerId: peerEntry.id, username, startedAt: Date.now(), fingerprint })
+    sshSessions.set(sessionId, { client, peerId: peerEntry.id, username, startedAt: Date.now(), fingerprint, mode })
     client.on('close', () => sshSessions.delete(sessionId))
-    logger.info('remote-peers: SSH 会话已建立 %s → %s@%s:%d', peerEntry.id, username, target.host, target.port)
+    logger.info('remote-peers: SSH 会话已建立 %s → %s@%s:%d (%s)', peerEntry.id, username, target.host, target.port, mode)
     return {
       sessionId,
       peerId: peerEntry.id,
@@ -1223,6 +1270,7 @@ export function apply(ctx, config = {}) {
       host: target.host,
       port: target.port,
       fingerprint,
+      mode,
       startedAt: Date.now(),
     }
   }
@@ -1281,6 +1329,138 @@ export function apply(ctx, config = {}) {
     return { closed: true }
   }
 
+  // ── 内置 SSH 服务端：节点之间的免口令通道 ──────────────────────────────
+  // 系统 sshd 在 Windows 上，管理员账户只认 administrators_authorized_keys（要提权写、ACL 只许
+  // SYSTEM/Administrators），Windows 版 OpenSSH 也不支持 AuthorizedKeysCommand —— 免密没法走系统 sshd。
+  // 这条内置通道用共享密钥当口令：对方插件在跑就能连，直接执行命令。
+  const sshServer = { running: false, port: 0, error: '', server: null }
+  const sshHostKeyFile = () => join(sshDir, 'server_host_key')
+  let sshHostKeyPromise = null
+
+  // ssh2 是 CJS：动态 import 拿到的命名导出不一定全，统一从 default 取一次。
+  let ssh2Module = null
+  async function loadSsh2() {
+    if (ssh2Module === null) {
+      const mod = await import('ssh2')
+      ssh2Module = mod.default ?? mod
+    }
+    return ssh2Module
+  }
+
+  /** 主机密钥只生成一次，重载后指纹不变。 */
+  async function ensureSshHostKey() {
+    if (sshHostKeyPromise === null) {
+      sshHostKeyPromise = (async () => {
+        mkdirSync(sshDir, { recursive: true })
+        const file = sshHostKeyFile()
+        if (existsSync(file)) {
+          const existing = readFileSync(file, 'utf8')
+          if (existing.includes('PRIVATE KEY')) return existing
+        }
+        const { utils } = await loadSsh2()
+        const pair = utils.generateKeyPairSync('ed25519')
+        writeFileSync(file, pair.private, { encoding: 'utf8', mode: 0o600 })
+        return pair.private
+      })()
+    }
+    return sshHostKeyPromise
+  }
+
+  /** 一条 exec：Windows 走 powershell，其它平台走 sh，stdout/stderr 与退出码原样回给客户端。 */
+  function runSshServerCommand(command, stream) {
+    // 子进程的 stdout 是重定向管道：先把 PowerShell 的输出编码钉到 UTF-8，中文路径才不会变成 OEM 乱码。
+    const wrapped = process.platform === 'win32'
+      ? `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${command}`
+      : command
+    const child = process.platform === 'win32'
+      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', wrapped], { cwd: settings.stateDir, windowsHide: true })
+      : spawn('/bin/sh', ['-lc', wrapped], { cwd: settings.stateDir })
+    child.stdout.on('data', (chunk) => { stream.write(chunk) })
+    child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
+    child.on('error', (error) => {
+      stream.stderr.write(`${error.message}\n`)
+      stream.exit(127)
+      stream.end()
+    })
+    child.on('close', (code) => {
+      stream.exit(code ?? 0)
+      stream.end()
+    })
+    stream.on('close', () => {
+      if (!child.killed) child.kill()
+    })
+  }
+
+  /** 一条交互 shell：stdin/stdout 直接对接子进程，供 ssh 客户端手动敲命令。 */
+  function runSshServerShell(stream) {
+    const child = process.platform === 'win32'
+      ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-Command', '-'], { cwd: settings.stateDir, windowsHide: true })
+      : spawn('/bin/sh', [], { cwd: settings.stateDir })
+    child.stdout.on('data', (chunk) => { stream.write(chunk) })
+    child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
+    stream.on('data', (chunk) => { child.stdin.write(chunk) })
+    child.on('error', (error) => { stream.stderr.write(`${error.message}\n`); stream.exit(127); stream.end() })
+    child.on('close', (code) => { stream.exit(code ?? 0); stream.end() })
+    stream.on('close', () => {
+      if (!child.killed) child.kill()
+    })
+  }
+
+  /** 起内置 SSH 服务端；认证只认共享密钥（用户名随意，口令 = 本机 token）。 */
+  async function startSshServer() {
+    if (sshServer.server !== null) return
+    const { Server } = await loadSsh2()
+    const hostKey = await ensureSshHostKey()
+    const server = new Server({ hostKeys: [hostKey] }, (client) => {
+      let attempts = 0
+      client.on('authentication', (auth) => {
+        attempts += 1
+        if (attempts > 6) {
+          client.end()
+          return
+        }
+        const accepted = auth.method === 'password' && secretEquals(String(auth.password ?? ''), currentToken)
+        if (accepted) auth.accept()
+        else auth.reject(['password'])
+      })
+      client.on('ready', () => {
+        client.on('session', (accept) => {
+          const session = accept()
+          session.on('pty', (acceptPty) => { if (typeof acceptPty === 'function') acceptPty() })
+          session.on('exec', (acceptExec, _rejectExec, info) => {
+            const stream = typeof acceptExec === 'function' ? acceptExec() : null
+            if (stream === null) return
+            runSshServerCommand(String(info?.command ?? ''), stream)
+          })
+          session.on('shell', (acceptShell) => {
+            const stream = typeof acceptShell === 'function' ? acceptShell() : null
+            if (stream === null) return
+            runSshServerShell(stream)
+          })
+        })
+      })
+      client.on('error', () => {
+        // 握手/半开连接的错误不需要上报，客户端那边会看到失败。
+      })
+    })
+    server.on('error', (error) => {
+      sshServer.error = error instanceof Error ? error.message : String(error)
+    })
+    try {
+      server.listen(settings.sshServerPort, '0.0.0.0')
+      await once(server, 'listening')
+    } catch (error) {
+      sshServer.error = error instanceof Error ? error.message : String(error)
+      try { server.close() } catch { /* 没起来就没有要关的 */ }
+      throw error
+    }
+    sshServer.server = server
+    sshServer.port = settings.sshServerPort
+    sshServer.running = true
+    sshServer.error = ''
+    logger.info('remote-peers: 内置 SSH 服务端已监听 %d', sshServer.port)
+  }
+
   try {
     ctx.effect(() => () => {
       // 插件热重载/卸载时把会话收干净：ssh2 的连接不会自己随插件消失。
@@ -1288,10 +1468,20 @@ export function apply(ctx, config = {}) {
         try { session.client.end() } catch { /* 忽略已断开的连接 */ }
       }
       sshSessions.clear()
+      if (sshServer.server !== null) {
+        try { sshServer.server.close() } catch { /* 已经关了 */ }
+        sshServer.server = null
+        sshServer.running = false
+      }
     }, 'remote-peers: ssh sessions')
   } catch (error) {
     mark(`ssh effect throw ${error?.stack ?? error}`)
   }
+
+  void startSshServer().catch((error) => {
+    sshServer.error = `内置 SSH 服务端启动失败：${error instanceof Error ? error.message : String(error)}`
+    logger.warn('remote-peers: %s', sshServer.error)
+  })
 
   // 打开与下载共用同一份本机副本：对端文件只取一次，落在 `<stateDir>/files/<peerId>/<路径摘要>/<原名>`，
   // 之后「打开」「下载」都只认这份文件是否存在 —— 不再按版本号重复取字节。
@@ -2584,10 +2774,12 @@ function resolveSettings(config) {
   const listenPort = Number.isInteger(config.listenPort) ? config.listenPort : DEFAULTS.listenPort
   const allowedCidrs = Array.isArray(config.allowedCidrs) ? config.allowedCidrs.map(String) : DEFAULTS.allowedCidrs
   const configuredDir = typeof config.stateDir === 'string' && config.stateDir !== '' ? config.stateDir : undefined
+  const sshServerPort = Number.isInteger(config.sshServerPort) && config.sshServerPort > 0 ? config.sshServerPort : DEFAULTS.sshServerPort
   return {
     listenHost,
     listenPort,
     allowedCidrs,
+    sshServerPort,
     stateDir: configuredDir ?? defaultStateDir(),
   }
 }
@@ -2660,6 +2852,16 @@ function isAbsoluteFsPath(path) {
 function basenameOf(path) {
   const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return at === -1 ? path : path.slice(at + 1)
+}
+
+/** 两个字符串等值比较（固定时间，用于口令/密钥）；空值一律不等。 */
+function secretEquals(supplied, expected) {
+  if (typeof supplied !== 'string' || typeof expected !== 'string') return false
+  if (supplied === '' || expected === '') return false
+  const left = Buffer.from(supplied)
+  const right = Buffer.from(expected)
+  if (left.length !== right.length) return false
+  return timingSafeEqual(left, right)
 }
 
 /** 固定时间比较，避免按字节提前返回。 */

@@ -2288,23 +2288,53 @@ const markdownLabels = {
         }
       }, [call, notice])
 
-      /** 打开连接弹窗：用户名与端口先用对端上报的值预填，密码只活在这个弹窗里。 */
-      const openSshDialog = useCallback((peer) => {
+      /**
+       * 一键连接：点「连接」就开弹窗并直接建会话，走对端的插件内置通道（共享密钥认证），
+       * 不填用户名、不填密码。只有内置通道不可用时才落到密码表单。
+       */
+      const connectSshPeer = useCallback(async (peer) => {
         const reported = sshPeers[peer.id]
+        const label = peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`
         setSshDialog({
           peerId: peer.id,
-          label: peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`,
-          username: typeof reported?.user === 'string' ? reported.user : '',
+          label,
+          username: '',
           password: '',
-          port: String(reported?.port ?? 22),
-          phase: 'form',
+          port: '',
+          phase: 'connecting',
           sessionId: '',
           fingerprint: '',
           host: '',
+          mode: '',
           error: '',
           output: null,
         })
-      }, [sshPeers])
+        setSshBusy('connect')
+        try {
+          const session = await call('ssh/connect', { id: peer.id })
+          setSshDialog((previous) => (previous === null || previous.peerId !== peer.id ? previous : {
+            ...previous,
+            phase: 'connected',
+            sessionId: session.sessionId,
+            fingerprint: session.fingerprint,
+            host: session.host,
+            port: session.port,
+            username: session.username,
+            mode: session.mode ?? 'embedded',
+            error: '',
+          }))
+        } catch (failure) {
+          setSshDialog((previous) => (previous === null || previous.peerId !== peer.id ? previous : {
+            ...previous,
+            phase: 'form',
+            username: typeof reported?.user === 'string' ? reported.user : '',
+            port: String(reported?.port ?? 22),
+            error: errorText(failure),
+          }))
+        } finally {
+          setSshBusy('')
+        }
+      }, [call, sshPeers])
 
       const connectSsh = useCallback(async () => {
         const dialog = sshDialog
@@ -2334,6 +2364,7 @@ const markdownLabels = {
             host: session.host,
             port: session.port,
             username: session.username,
+            mode: session.mode ?? 'system',
             password: '',
             error: '',
           }))
@@ -3135,18 +3166,22 @@ const markdownLabels = {
         )
       }
 
-      /** 对端 SSH 状态徽标：未检测 / 不可达 / 版本过旧 / 未安装 / 未开启 / 已开启。 */
+      /** 对端 SSH 状态徽标：未检测 / 不可达 / 版本过旧 / 未开通 / 已开启。 */
       function sshPeerBadgeOf(peer) {
         const reported = sshPeers[peer.id]
         if (reported === undefined) return { text: '未检测', color: T.ter, usable: false }
         if (reported.reachable === false) return { text: '不可达', color: '#c0392b', usable: false, hint: reported.reason }
         if (reported.outdated === true) return { text: '版本过旧', color: '#b26a00', usable: false, hint: '对端插件版本较早，没有 SSH 状态接口' }
+        if (reported.embeddedRunning === true) {
+          const embeddedPort = reported.embeddedPort > 0 ? reported.embeddedPort : 36222
+          return { text: '已开启', color: '#1a7f37', usable: true, hint: `内置通道 ${embeddedPort} 在线，点「连接」直接进入，无需密码` }
+        }
         if (reported.running === true) {
           const version = typeof reported.version === 'string' && reported.version !== '' ? ` ${reported.version}` : ''
-          return { text: '已开启', color: '#1a7f37', usable: true, hint: `sshd${version}，端口 ${reported.port ?? 22}` }
+          return { text: '已开启', color: '#a06a00', usable: true, hint: `系统 sshd${version} :${reported.port ?? 22}，连接需要账户密码` }
         }
-        if (reported.installed === true) return { text: '未开启', color: '#b26a00', usable: false, hint: '对端装了 sshd 但没在运行，请在那边一键开启' }
-        return { text: '未安装', color: T.ter, usable: false, hint: '对端还没有 OpenSSH Server' }
+        if (reported.installed === true) return { text: '未运行', color: '#b26a00', usable: false, hint: '对端装了 sshd 但没在运行' }
+        return { text: '未开启', color: T.ter, usable: false, hint: '对端插件内置通道没在跑，请确认插件已加载' }
       }
 
       /** 节点表里的 SSH 状态格：状态点 + 文字，悬停给一句细节。 */
@@ -3164,7 +3199,7 @@ const markdownLabels = {
           style: badge.usable ? styles.tableAction : { ...styles.tableAction, cursor: 'default', opacity: 0.5 },
           disabled: !badge.usable,
           title: badge.usable ? `用 SSH 连到 ${peer.name ?? peer.host}` : (badge.hint ?? '对端 SSH 不可用'),
-          onClick: () => openSshDialog(peer),
+          onClick: () => void connectSshPeer(peer),
         }, '连接')
       }
 
@@ -3244,12 +3279,19 @@ const markdownLabels = {
                   local.firewallManaged === true || local.firewallOpenSSH === true ? '已放行' : '未放行'),
               )
             : null,
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '节点通道'),
+            h('span', { style: styles.mono }, local.embeddedRunning === true
+              ? `已监听 ${local.embeddedPort ?? 36222}`
+              : (typeof local.embeddedError === 'string' && local.embeddedError !== '' ? local.embeddedError : '未监听')),
+            h('span', { style: styles.gatewayHint }, '节点之间走这条通道：对端点「连接」即可直接进入，不需要密码。'),
+          ),
           h('div', { style: styles.gatewayHint }, !supported
             ? (local.detected === false
                 ? '这一版还读不到 SSH 状态：重载一次插件（不必重启客户端）后即可使用。'
-                : '本机不是 Windows，暂不支持一键开启；这类主机请用系统包管理器自行安装 sshd。')
+                : '本机不是 Windows，系统 SSH 不能一键开启；节点之间仍可用上面的内置通道互通。')
             : running
-              ? '本机已作为 SSH 服务端就绪：对方用系统自带的 ssh 客户端即可连入（用户名 + Windows 账户密码）。'
+              ? '本机系统 SSH 已就绪：对方用系统自带的 ssh 客户端即可连入（用户名 + Windows 账户密码）。'
               : installed
                 ? 'sshd 已安装但没在运行：点「开启」会启动服务并设为自动，再补齐受管配置与防火墙。'
                 : '点「一键开启」会经由系统能力安装 OpenSSH Server、启动服务、写入受管配置与防火墙规则；中途需要一次管理员授权。'),
@@ -7168,15 +7210,23 @@ const markdownLabels = {
         const dialog = sshDialog
         const close = closeSshDialog
         const connected = dialog.sessionId !== ''
-        const connecting = sshBusy === 'connect'
+        const connecting = dialog.phase === 'connecting'
         const checking = sshBusy === 'exec'
 
-        const body = connected
+        const body = connecting
+          ? h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.row },
+                h('span', { style: styles.buttonBusy }, spinnerGlyph(14), '正在建立 SSH 会话…'),
+              ),
+              h('div', { style: styles.gatewayHint }, '走对端插件的内置通道，用共享密钥认证：不用输用户名，也不用输密码。'),
+            )
+          : connected
           ? h('div', { style: styles.permDialogBody },
               h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '会话'),
-                h('span', { style: styles.mono }, `${dialog.username}@${dialog.host}:${dialog.port}`),
+                h('span', { style: styles.mono }, dialog.username === 'dsh' ? `${dialog.host}:${dialog.port}` : `${dialog.username}@${dialog.host}:${dialog.port}`),
                 h('span', { style: { ...styles.sshBadge, color: '#1a7f37' } }, h('span', { style: styles.sshDot }), '已连接'),
+                h('span', { style: styles.sshBadge }, dialog.mode === 'embedded' ? '内置通道 · 免密码' : '系统 sshd · 密码'),
               ),
               h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '主机密钥'),
@@ -7204,7 +7254,7 @@ const markdownLabels = {
                 field('端口', dialog.port, (value) => { setSshDialog({ ...dialog, port: value.replace(/[^\d]/gu, ''), error: '' }) }, { width: 100, required: true }),
               ),
               field('密码', dialog.password, (value) => { setSshDialog({ ...dialog, password: value, error: '' }) }, { width: '100%', required: true, mono: true, type: 'password' }),
-              h('div', { style: styles.gatewayHint }, '连的是对方 Windows 账户的用户名与密码，只用于这一次会话，不会落盘。'),
+              h('div', { style: styles.gatewayHint }, '内置通道没连上时才需要这一步：连的是对方 Windows 账户的用户名与密码，只用于这一次会话，不会落盘。'),
               dialog.error === '' ? null : h('div', { style: styles.error }, dialog.error),
             )
 
