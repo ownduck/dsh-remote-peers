@@ -36,22 +36,10 @@ if (result?.ok !== true) {
 }
 const value = result.value
 console.log(JSON.stringify({
-  supported: value.supported,
-  platform: value.platform,
-  detected: value.detected,
-  installed: value.installed,
+  enabled: value.enabled,
   running: value.running,
-  serviceExists: value.serviceExists,
-  source: value.source,
-  version: value.version,
   port: value.port,
-  listening: value.listening,
-  configExists: value.configExists,
-  firewallManaged: value.firewallManaged,
-  firewallOpenSSH: value.firewallOpenSSH,
-  hostKey: (value.hostKey ?? '').length > 0,
-  user: value.user,
-  elevated: value.elevated,
+  error: value.error,
   addresses: value.addresses,
 }, null, 2))
 
@@ -61,7 +49,7 @@ await handler('lan/enable', {}, undefined)
 const token = readFileSync(join(stateDir, 'token'), 'utf8').trim()
 const response = await fetch('http://127.0.0.1:35778/remote-peers/ssh/status', { headers: { 'x-dsh-lan-token': token } })
 const payload = await response.json()
-console.log('HTTP 状态端点:', response.status, '| type:', payload.type, '| installed:', payload.installed, '| running:', payload.running)
+console.log('HTTP 状态端点:', response.status, '| type:', payload.type, '| enabled:', payload.enabled, '| running:', payload.running)
 await handler('lan/disable', {}, undefined)
 rmSync(stateDir, { recursive: true, force: true })
 process.exit(0)

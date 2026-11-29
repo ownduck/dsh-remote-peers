@@ -53,6 +53,8 @@ const tokenA = readFileSync(join(dirA, 'token'), 'utf8').trim()
 // 两边都开局域网监听（节点列表只呈现已启用方式下的节点）。
 await call(b, 'lan/enable')
 await call(a, 'lan/enable')
+// 节点 SSH 默认关着：B 打开开关，A 不需要做任何事。
+await call(b, 'ssh/enable')
 
 // A 把 B 记成节点。
 const saved = await call(a, 'peers/upsert', { name: 'node-b', host: '127.0.0.1', port: 35781, token: tokenB })
@@ -61,14 +63,12 @@ const peerId = saved.saved
 const peerStatus = await call(a, 'ssh/peerStatus', { id: peerId })
 console.log('对端状态:', JSON.stringify({
   reachable: peerStatus.reachable,
-  embeddedRunning: peerStatus.embeddedRunning,
-  embeddedPort: peerStatus.embeddedPort,
-  systemRunning: peerStatus.running,
+  running: peerStatus.running,
+  port: peerStatus.port,
 }))
 
 const session = await call(a, 'ssh/connect', { id: peerId })
-console.log('连接结果:', JSON.stringify({ mode: session.mode, host: session.host, port: session.port, user: session.username }))
-if (session.mode !== 'embedded') throw new Error('没有走内置通道')
+console.log('连接结果:', JSON.stringify({ host: session.host, port: session.port }))
 
 const alive = await call(a, 'ssh/exec', { sessionId: session.sessionId })
 console.log('保活:', JSON.stringify(alive))

@@ -131,10 +131,10 @@ const ctx = {
             }
             if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
             if (endpoint === 'ssh/status') {
-              return { ok: true, value: { supported: true, platform: 'win32', detected: true, installed: true, running: true, port: 22, user: 'tester', version: '9.5.0.0', source: 'inbox', addresses: ['192.168.130.45 en0'], managedBlock: true, firewallManaged: true, hostKey: true, embeddedRunning: true, embeddedPort: 36222 } }
+              return { ok: true, value: { enabled: true, running: true, port: 36400, error: '', addresses: ['192.168.130.45 en0'] } }
             }
             if (endpoint === 'ssh/peerStatus') {
-              return { ok: true, value: { reachable: true, outdated: false, installed: true, running: true, port: 22, version: '9.5.0.0', user: 'peer', embeddedRunning: true, embeddedPort: 36222 } }
+              return { ok: true, value: { reachable: true, outdated: false, running: true, port: 36400 } }
             }
             if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: sessionsPayload }
             return { ok: true, value: {} }
@@ -183,8 +183,8 @@ let texts = textOf(tree)
 const hasText = (needle, list = texts) => list.some((item) => String(item).includes(needle))
 console.log('管理页含「进入」:', texts.includes('进入'), '| 底部残留会话工具条:', texts.includes('分组：工作区') || texts.includes('关闭'))
 console.log('连接方式块:', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
-console.log('SSH 区域:', hasText('SSH') && hasText('重新检测') && hasText('已开启'))
-console.log('SSH 连接入口:', hasText('连接') && hasText('已开启'), '| 详情列:', hasText('系统内置 9.5.0.0'))
+console.log('SSH 区域:', hasText('节点 SSH') && hasText('关闭') && hasText('已开启') && hasText('0.0.0.0:36400'))
+console.log('SSH 连接入口:', hasText('连接') && hasText('已开启'))
 console.log('两种方式的状态都在:', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
 console.log('网关提示按已下载态给出:', hasText('内核已就绪') && !hasText('内核是独立的一步'))
 

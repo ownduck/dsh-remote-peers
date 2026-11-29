@@ -226,14 +226,16 @@ export function apply(ctx, config = {}) {
         case 'peers/ping':
           return ok(await pingPeer(payload?.id, signal))
         case 'ssh/status':
-          return ok(await sshLocalStatus())
+          return ok(sshSnapshot())
         case 'ssh/enable': {
           try {
-            return ok(await sshEnable())
+            return ok(await sshToggle(true))
           } catch (error) {
             return fail(error?.code ?? 'ssh/enable-failed', error instanceof Error ? error.message : String(error))
           }
         }
+        case 'ssh/disable':
+          return ok(await sshToggle(false))
         case 'ssh/peerStatus':
           return ok(await sshPeerStatus(payload?.id))
         case 'ssh/connect': {
@@ -1004,336 +1006,20 @@ export function apply(ctx, config = {}) {
     return envelope.result
   }
 
-  // ── SSH：Windows 原生 OpenSSH 服务端 + 插件内置客户端 ─────────────────────
-  // 服务端只做「检测 / 一键开启」：安装走系统可选功能，配置只追加受管块（不覆盖用户原有行），
-  // 所有写操作集中在一次提权进程里，进程把每一步结果写成 JSON 回传给面板。
+  // ── 节点 SSH：插件内置服务端，只有一条通道 ──────────────────────────────
+  // 系统 sshd 在 Windows 上要求管理员密钥文件走 administrators_authorized_keys（要提权写、ACL 只许
+  // SYSTEM/Administrators），免密做不到。所以节点之间只走这条内置通道：本插件自己监听一个 SSH
+  // 服务端，口令就是两端本来就共享的局域网密钥。对端打开开关后，这边点「连接」直接进入，无需凭据。
   const sshDir = join(settings.stateDir, 'ssh')
-  /** 运行中的 SSH 会话：sessionId → { client, peerId, username, startedAt, fingerprint }。 */
+  const sshEnabledPath = () => join(sshDir, 'enabled.json')
+  /** 运行中的 SSH 会话：sessionId → { client, peerId, startedAt, fingerprint }。 */
   const sshSessions = new Map()
-  const sshResultPath = () => join(sshDir, 'enable-result.json')
 
   /** 带错误码的失败：RPC 用例据此回 `ssh/*` 而不是笼统的内部错误。 */
   const sshError = (code, message) => Object.assign(new Error(message), { code })
 
-  /** 本机 SSH 状态的短缓存：一次面板刷新会问多遍，没必要每次都起一个 PowerShell。 */
-  let sshStatusCache = { at: 0, value: undefined }
-
-  /** 读一次本机 SSH 服务端状态（不写任何东西，不需要提权）。 */
-  async function sshLocalStatus(force = false) {
-    if (!force && sshStatusCache.value !== undefined && Date.now() - sshStatusCache.at < 5000) return sshStatusCache.value
-    const snapshot = await probeSshLocalStatus()
-    sshStatusCache = { at: Date.now(), value: snapshot }
-    return snapshot
-  }
-
-  async function probeSshLocalStatus() {
-    if (process.platform !== 'win32') {
-      return {
-        supported: false,
-        platform: process.platform,
-        embeddedRunning: sshServer.running,
-        embeddedPort: sshServer.port,
-        reason: '只有 Windows 节点可以一键开启系统 SSH 服务；其它平台仍可用内置通道互通',
-      }
-    }
-    const probe = await runCommand('powershell.exe', powerShellArgs(SSH_STATUS_SCRIPT), 25000)
-    const parsed = parseJsonObject(probe.stdout)
-    if (parsed === undefined) {
-      return {
-        supported: true,
-        platform: 'win32',
-        detected: false,
-        embeddedRunning: sshServer.running,
-        embeddedPort: sshServer.port,
-        reason: (probe.stderr || probe.stdout || '状态检测没有返回结果').trim().slice(0, 300),
-      }
-    }
-    return {
-      ...normalizeSshSnapshot(parsed),
-      embeddedRunning: sshServer.running,
-      embeddedPort: sshServer.port,
-      embeddedError: sshServer.error,
-    }
-  }
-
-  /** 把 PowerShell 的输出归一成面板直接可用的一份状态。 */
-  function normalizeSshSnapshot(raw) {
-    const port = Number(raw.port) > 0 ? Number(raw.port) : 22
-    return {
-      supported: true,
-      platform: 'win32',
-      detected: true,
-      installed: raw.inbox === true || raw.github === true || raw.serviceExists === true,
-      running: raw.running === true,
-      serviceExists: raw.serviceExists === true,
-      startType: typeof raw.startType === 'string' ? raw.startType : '',
-      source: raw.source === 'github' ? 'github' : raw.source === 'inbox' ? 'inbox' : '',
-      version: typeof raw.version === 'string' ? raw.version : '',
-      port,
-      portExplicit: raw.portExplicit === true,
-      listening: raw.listening === true,
-      configPath: typeof raw.configPath === 'string' ? raw.configPath : '',
-      configExists: raw.configExists === true,
-      managedBlock: raw.managedBlock === true,
-      sftpSubsystem: raw.sftpSubsystem === true,
-      firewallManaged: raw.firewallManaged === true,
-      firewallOpenSSH: raw.firewallOpenSSH === true,
-      hostKey: raw.hostKey === true,
-      adminKeyFile: typeof raw.adminKeyFile === 'string' ? raw.adminKeyFile : '',
-      embeddedRunning: raw.embeddedRunning === true,
-      embeddedPort: Number(raw.embeddedPort) > 0 ? Number(raw.embeddedPort) : 0,
-      user: typeof raw.user === 'string' ? raw.user : '',
-      elevated: raw.elevated === true,
-      addresses: lanAddresses(),
-      checkedAt: new Date().toISOString(),
-    }
-  }
-
-  /** 一键开启：写提权脚本 → UAC 授权 → 读回结构化结果 → 重新检测一次。 */
-  async function sshEnable() {
-    if (process.platform !== 'win32') throw sshError('ssh/unsupported', '只有 Windows 节点可以一键开启系统 SSH 服务')
-    mkdirSync(sshDir, { recursive: true })
-    const scriptPath = join(sshDir, 'enable-ssh.ps1')
-    const resultPath = sshResultPath()
-    writeFileSync(scriptPath, SSH_ENABLE_SCRIPT, 'utf8')
-    try { rmSync(resultPath, { force: true }) } catch {
-      // 没有上一次的结果文件，正常情况。
-    }
-    const launcher = [
-      "$ErrorActionPreference='Stop'",
-      'try {',
-      `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',${psQuote(scriptPath)},'-ResultPath',${psQuote(resultPath)}) -Verb RunAs -PassThru -Wait`,
-      '  exit $p.ExitCode',
-      '} catch { exit 1223 }',
-    ].join('\n')
-    const run = await runCommand('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePowerShell(launcher)], 300000)
-    const parsed = existsSync(resultPath) ? parseJsonObject(readFileSync(resultPath, 'utf8')) : undefined
-    if (parsed === undefined) {
-      if (run.code === 1223 || /cancel|canceled|cancelled|取消/iu.test(`${run.stdout}${run.stderr}`)) {
-        throw sshError('ssh/elevation-denied', '管理员授权被取消，SSH 没有做任何改动')
-      }
-      throw sshError('ssh/enable-failed', `提权进程没有产出结果：${(run.stderr || run.stdout).trim().slice(0, 240) || `退出码 ${run.code}`}`)
-    }
-    if (parsed.ok !== true) throw sshError('ssh/enable-failed', String(parsed.error ?? '安装没有完成'))
-    const snapshot = await sshLocalStatus(true)
-    return { ...snapshot, steps: Array.isArray(parsed.steps) ? parsed.steps : [] }
-  }
-
-  /** 问对端要一份 SSH 状态：走同一把共享密钥，插件端口而不是 sshd 端口。 */
-  async function sshPeerStatus(id) {
-    const peerEntry = typeof id === 'string' ? peerById(id) : undefined
-    if (peerEntry === undefined) return { reachable: false, reason: '对端记录不存在' }
-    if (peerModeOff(peerEntry)) {
-      return { reachable: false, reason: modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问' }
-    }
-    const url = upstreamUrl(peerEntry, '/remote-peers/ssh/status')
-    try {
-      const response = await fetch(url, { headers: peerHeaders(peerEntry), signal: AbortSignal.timeout(6000) })
-      if (response.status === 401) return { reachable: false, reason: '对端拒绝了共享密钥' }
-      if (response.status === 404) return { reachable: true, outdated: true, supported: false, running: false, reason: '对端插件版本较旧，还没有 SSH 状态接口' }
-      if (!response.ok) return { reachable: false, reason: `对端返回 ${response.status}` }
-      const body = await response.json()
-      const snapshot = normalizeSshSnapshot(body)
-      return {
-        reachable: true,
-        outdated: false,
-        supported: snapshot.supported,
-        installed: snapshot.installed,
-        running: snapshot.running,
-        port: snapshot.port,
-        version: snapshot.version,
-        source: snapshot.source,
-        user: snapshot.user,
-        startType: snapshot.startType,
-        embeddedRunning: snapshot.embeddedRunning,
-        embeddedPort: snapshot.embeddedPort,
-        checkedAt: snapshot.checkedAt,
-      }
-    } catch (error) {
-      return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
-    }
-  }
-
-  /**
-   * 网关节点没有直达端口的虚拟路由（内核以 `--no-tun` 运行），
-   * 这里给它补一条 `127.0.0.1:<本地口> → <对端 vip>:<远端口>` 转发，再重启内核一次。
-   * kind='ssh' 走系统 sshd，kind='server' 走插件内置通道，两者各占一段本地端口。
-   */
-  async function ensurePortForward(peerEntry, kind, remotePort) {
-    const localKey = kind === 'server' ? 'serverLocal' : 'sshLocal'
-    const remoteKey = kind === 'server' ? 'serverRemote' : 'sshRemote'
-    const base = kind === 'server' ? GATEWAY.forwardBase + 300 : GATEWAY.forwardBase + 200
-    const forward = gateway.forwards[peerEntry.id]
-    if (forward === undefined) throw sshError('ssh/gateway-no-forward', '这个网关节点没有转发记录，无法建立 SSH 通道')
-    if (Number(forward[localKey]) > 0 && Number(forward[remoteKey]) === Number(remotePort) && gatewayPhase === 'running') {
-      return { host: '127.0.0.1', port: Number(forward[localKey]) }
-    }
-    const used = new Set(Object.values(gateway.forwards).flatMap((item) => [Number(item.local), Number(item.sshLocal), Number(item.serverLocal)].filter((value) => value > 0)))
-    let local = base
-    while (used.has(local)) local += 1
-    forward[localKey] = local
-    forward[remoteKey] = Number(remotePort)
-    saveGateway()
-    try {
-      await restartCore()
-    } catch (error) {
-      delete forward[localKey]
-      delete forward[remoteKey]
-      saveGateway()
-      throw sshError('ssh/gateway-forward-failed', `跨域隧道重建失败：${error instanceof Error ? error.message : String(error)}`)
-    }
-    return { host: '127.0.0.1', port: local }
-  }
-
-  /** 建立一条 SSH 会话，成功后由 Host 常驻持有（面板随后用它发保活命令）。 */
-  async function sshConnect(payload) {
-    const peerEntry = typeof payload?.id === 'string' ? peerById(payload.id) : undefined
-    if (peerEntry === undefined) throw sshError('ssh/unknown-peer', '对端记录不存在')
-    if (peerModeOff(peerEntry)) {
-      throw sshError('ssh/mode-off', modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问')
-    }
-
-    const reported = await sshPeerStatus(peerEntry.id)
-    if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
-    if (reported.outdated === true) throw sshError('ssh/peer-outdated', '对端插件版本较旧，请先升级到同一版本')
-
-    const suppliedPassword = String(payload?.password ?? '')
-    const suppliedUser = String(payload?.username ?? '').trim()
-    // 内置通道优先：对端插件在跑就能连，认证用它自己的共享密钥，不需要任何口令。
-    const mode = reported.embeddedRunning === true && suppliedPassword === '' ? 'embedded' : 'system'
-
-    let target
-    let port
-    let username = suppliedUser
-    let password = suppliedPassword
-    if (mode === 'embedded') {
-      port = Number(payload?.port) > 0 ? Number(payload.port) : (Number(reported.embeddedPort) > 0 ? Number(reported.embeddedPort) : settings.sshServerPort)
-      target = peerEntry.via === 'gateway'
-        ? await ensurePortForward(peerEntry, 'server', port)
-        : { host: peerEntry.host, port }
-      username = 'dsh'
-      password = String(peerEntry.token ?? '')
-    } else {
-      if (reported.running !== true) {
-        throw sshError('ssh/needs-credentials', reported.installed === true
-          ? '对端的系统 SSH 已安装但没在运行；若要免口令连接，请对端保持插件在线（内置通道）'
-          : '对端既没开内置通道也没开系统 SSH，请在那边点「一键开启」')
-      }
-      if (username === '') username = typeof reported.user === 'string' ? reported.user : ''
-      if (password === '') throw sshError('ssh/needs-credentials', '对端的系统 SSH 需要密码：填一次账户密码，或让对端保持插件在线走内置通道')
-      if (username === '') throw sshError('ssh/bad-credentials', '需要填写用户名')
-      port = Number(payload?.port) > 0 ? Number(payload.port) : (Number(reported.port) > 0 ? Number(reported.port) : 22)
-      target = peerEntry.via === 'gateway'
-        ? await ensurePortForward(peerEntry, 'ssh', port)
-        : { host: peerEntry.host, port }
-    }
-
-    // 内置通道的「口令」就是对端共享密钥：这里必须用对端那把，不是本机的。
-    const authSecret = mode === 'embedded' ? peerEntry.token : password
-
-    const { Client } = await loadSsh2()
-    const client = new Client()
-    let fingerprint = ''
-    const ready = new Promise((resolve, reject) => {
-      client.once('ready', resolve)
-      client.once('error', (error) => reject(error))
-      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([authSecret]))
-      client.connect({
-        host: target.host,
-        port: target.port,
-        username,
-        password: authSecret,
-        tryKeyboard: true,
-        readyTimeout: 20000,
-        keepaliveInterval: 15000,
-        keepaliveCountMax: 3,
-        hostVerifier: (key) => {
-          fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/u, '')}`
-          return true
-        },
-      })
-    })
-    try {
-      await ready
-    } catch (error) {
-      try { client.end() } catch { /* 握手阶段就断了 */ }
-      throw sshError(mode === 'embedded' ? 'ssh/embedded-handshake-failed' : 'ssh/connect-failed', error instanceof Error ? error.message : String(error))
-    }
-    const sessionId = `ssh-${randomBytes(6).toString('hex')}`
-    sshSessions.set(sessionId, { client, peerId: peerEntry.id, username, startedAt: Date.now(), fingerprint, mode })
-    client.on('close', () => sshSessions.delete(sessionId))
-    logger.info('remote-peers: SSH 会话已建立 %s → %s@%s:%d (%s)', peerEntry.id, username, target.host, target.port, mode)
-    return {
-      sessionId,
-      peerId: peerEntry.id,
-      username,
-      host: target.host,
-      port: target.port,
-      fingerprint,
-      mode,
-      startedAt: Date.now(),
-    }
-  }
-
-  /** 保活命令：默认 `echo dsh-alive`，走 exec 通道，带回输出与耗时。 */
-  async function sshExec(payload) {
-    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
-    const session = sshSessions.get(sessionId)
-    if (session === undefined) throw sshError('ssh/no-session', '这个 SSH 会话已经断开，请重新连接')
-    const command = typeof payload?.command === 'string' && payload.command.trim() !== '' ? payload.command.trim() : 'echo dsh-alive'
-    const started = Date.now()
-    return await new Promise((resolve, reject) => {
-      let settled = false
-      let timer
-      const finish = (value, failure) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        if (failure !== undefined) reject(failure)
-        else resolve(value)
-      }
-      timer = setTimeout(() => finish(undefined, sshError('ssh/exec-timeout', '命令 10 秒内没有返回')), 10000)
-      session.client.exec(command, (error, stream) => {
-        if (error !== undefined && error !== null) {
-          finish(undefined, sshError('ssh/exec-failed', error.message))
-          return
-        }
-        let stdout = ''
-        let stderr = ''
-        stream.on('data', (chunk) => { stdout += String(chunk) })
-        stream.stderr?.on('data', (chunk) => { stderr += String(chunk) })
-        stream.on('close', (code) => {
-          finish({
-            ok: (code ?? 1) === 0,
-            code: code ?? 0,
-            command,
-            stdout: stdout.trim(),
-            stderr: stderr.trim(),
-            elapsedMs: Date.now() - started,
-          })
-        })
-      })
-    })
-  }
-
-  /** 断开一条会话；已经断开也回 `closed:false`，前端不必为此报错。 */
-  function sshClose(sessionId) {
-    const session = typeof sessionId === 'string' ? sshSessions.get(sessionId) : undefined
-    if (session === undefined) return { closed: false }
-    sshSessions.delete(sessionId)
-    try { session.client.end() } catch {
-      try { session.client.destroy() } catch {
-        // 已经断开。
-      }
-    }
-    return { closed: true }
-  }
-
-  // ── 内置 SSH 服务端：节点之间的免口令通道 ──────────────────────────────
-  // 系统 sshd 在 Windows 上，管理员账户只认 administrators_authorized_keys（要提权写、ACL 只许
-  // SYSTEM/Administrators），Windows 版 OpenSSH 也不支持 AuthorizedKeysCommand —— 免密没法走系统 sshd。
-  // 这条内置通道用共享密钥当口令：对方插件在跑就能连，直接执行命令。
-  const sshServer = { running: false, port: 0, error: '', server: null }
+  /** 内置通道的运行态；`enabled` 是用户开关（会落盘，重载后自动恢复）。 */
+  const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
   let sshHostKeyPromise = null
 
@@ -1345,6 +1031,31 @@ export function apply(ctx, config = {}) {
       ssh2Module = mod.default ?? mod
     }
     return ssh2Module
+  }
+
+  function readSshEnabled() {
+    try {
+      return parseJsonObject(readFileSync(sshEnabledPath(), 'utf8'))?.enabled === true
+    } catch {
+      // 没有开关文件：默认关着，第一次点「开启」会写出来。
+      return false
+    }
+  }
+
+  function writeSshEnabled(enabled) {
+    mkdirSync(sshDir, { recursive: true })
+    writeFileSync(sshEnabledPath(), `${JSON.stringify({ enabled })}\n`)
+  }
+
+  /** 面板与对端共用的一份状态：开关、是否在监听、端口、失败原因。 */
+  function sshSnapshot() {
+    return {
+      enabled: sshServer.enabled,
+      running: sshServer.running,
+      port: sshServer.port > 0 ? sshServer.port : settings.sshServerPort,
+      error: sshServer.error,
+      addresses: lanAddresses(),
+    }
   }
 
   /** 主机密钥只生成一次，重载后指纹不变。 */
@@ -1458,30 +1169,218 @@ export function apply(ctx, config = {}) {
     sshServer.port = settings.sshServerPort
     sshServer.running = true
     sshServer.error = ''
-    logger.info('remote-peers: 内置 SSH 服务端已监听 %d', sshServer.port)
+    logger.info('remote-peers: 节点 SSH 已监听 %d', sshServer.port)
+  }
+
+  /** 关掉监听并落盘开关；已经关着也照常返回。 */
+  function stopSshServer() {
+    for (const session of sshSessions.values()) {
+      try { session.client.end() } catch { /* 已断开 */ }
+    }
+    sshSessions.clear()
+    if (sshServer.server !== null) {
+      try { sshServer.server.close() } catch { /* 已经关了 */ }
+      sshServer.server = null
+    }
+    sshServer.running = false
+  }
+
+  /** 开关：开 = 立刻监听（不需要提权），关 = 立刻断开所有节点会话。 */
+  async function sshToggle(enabled) {
+    if (enabled === true) {
+      await startSshServer()
+      sshServer.enabled = true
+      writeSshEnabled(true)
+    } else {
+      stopSshServer()
+      sshServer.enabled = false
+      writeSshEnabled(false)
+    }
+    return sshSnapshot()
+  }
+
+  /** 问对端要一份状态：走同一把共享密钥，插件端口而不是 sshd 端口。 */
+  async function sshPeerStatus(id) {
+    const peerEntry = typeof id === 'string' ? peerById(id) : undefined
+    if (peerEntry === undefined) return { reachable: false, reason: '对端记录不存在' }
+    if (peerModeOff(peerEntry)) {
+      return { reachable: false, reason: modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问' }
+    }
+    const url = upstreamUrl(peerEntry, '/remote-peers/ssh/status')
+    try {
+      const response = await fetch(url, { headers: peerHeaders(peerEntry), signal: AbortSignal.timeout(6000) })
+      if (response.status === 401) return { reachable: false, reason: '对端拒绝了共享密钥' }
+      if (response.status === 404) return { reachable: true, outdated: true, running: false, reason: '对端插件版本较旧，没有节点 SSH 接口' }
+      if (!response.ok) return { reachable: false, reason: `对端返回 ${response.status}` }
+      const body = await response.json()
+      return {
+        reachable: true,
+        outdated: false,
+        running: body?.running === true,
+        port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
+      }
+    } catch (error) {
+      return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
+    }
+  }
+
+  /**
+   * 网关节点没有直达端口的虚拟路由（内核以 `--no-tun` 运行），
+   * 这里给它补一条 `127.0.0.1:<本地口> → <对端 vip>:<远端口>` 转发，再重启内核一次。
+   */
+  async function ensurePortForward(peerEntry, remotePort) {
+    const forward = gateway.forwards[peerEntry.id]
+    if (forward === undefined) throw sshError('ssh/gateway-no-forward', '这个网关节点没有转发记录，无法建立通道')
+    if (Number(forward.serverLocal) > 0 && Number(forward.serverRemote) === Number(remotePort) && gatewayPhase === 'running') {
+      return { host: '127.0.0.1', port: Number(forward.serverLocal) }
+    }
+    const used = new Set(Object.values(gateway.forwards).flatMap((item) => [Number(item.local), Number(item.serverLocal)].filter((value) => value > 0)))
+    let local = GATEWAY.forwardBase + 300
+    while (used.has(local)) local += 1
+    forward.serverLocal = local
+    forward.serverRemote = Number(remotePort)
+    saveGateway()
+    try {
+      await restartCore()
+    } catch (error) {
+      delete forward.serverLocal
+      delete forward.serverRemote
+      saveGateway()
+      throw sshError('ssh/gateway-forward-failed', `跨域隧道重建失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    return { host: '127.0.0.1', port: local }
+  }
+
+  /** 建立一条 SSH 会话，成功后由 Host 常驻持有（面板随后用它发保活命令）。 */
+  async function sshConnect(payload) {
+    const peerEntry = typeof payload?.id === 'string' ? peerById(payload.id) : undefined
+    if (peerEntry === undefined) throw sshError('ssh/unknown-peer', '对端记录不存在')
+    if (peerModeOff(peerEntry)) {
+      throw sshError('ssh/mode-off', modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问')
+    }
+    const reported = await sshPeerStatus(peerEntry.id)
+    if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
+    if (reported.outdated === true) throw sshError('ssh/peer-outdated', '对端插件版本较旧，请升级后再连')
+    if (reported.running !== true) throw sshError('ssh/peer-off', '对端没有开启节点 SSH：请在那边打开开关，这边就能直接连上')
+
+    const target = peerEntry.via === 'gateway'
+      ? await ensurePortForward(peerEntry, reported.port)
+      : { host: peerEntry.host, port: reported.port }
+
+    // 口令就是对端的局域网密钥：它本来就在节点记录里，不需要用户复制或填写。
+    const authSecret = String(peerEntry.token ?? '')
+    const { Client } = await loadSsh2()
+    const client = new Client()
+    let fingerprint = ''
+    const ready = new Promise((resolve, reject) => {
+      client.once('ready', resolve)
+      client.once('error', reject)
+      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([authSecret]))
+      client.connect({
+        host: target.host,
+        port: target.port,
+        username: 'dsh',
+        password: authSecret,
+        tryKeyboard: true,
+        readyTimeout: 20000,
+        keepaliveInterval: 15000,
+        keepaliveCountMax: 3,
+        hostVerifier: (key) => {
+          fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/u, '')}`
+          return true
+        },
+      })
+    })
+    try {
+      await ready
+    } catch (error) {
+      try { client.end() } catch { /* 握手阶段就断了 */ }
+      throw sshError('ssh/connect-failed', error instanceof Error ? error.message : String(error))
+    }
+    const sessionId = `ssh-${randomBytes(6).toString('hex')}`
+    sshSessions.set(sessionId, { client, peerId: peerEntry.id, startedAt: Date.now(), fingerprint })
+    client.on('close', () => sshSessions.delete(sessionId))
+    logger.info('remote-peers: SSH 会话已建立 %s → %s:%d', peerEntry.id, target.host, target.port)
+    return {
+      sessionId,
+      peerId: peerEntry.id,
+      host: target.host,
+      port: target.port,
+      fingerprint,
+      startedAt: Date.now(),
+    }
+  }
+
+  /** 保活命令：默认 `echo dsh-alive`，走 exec 通道，带回输出与耗时。 */
+  async function sshExec(payload) {
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+    const session = sshSessions.get(sessionId)
+    if (session === undefined) throw sshError('ssh/no-session', '这个 SSH 会话已经断开，请重新连接')
+    const command = typeof payload?.command === 'string' && payload.command.trim() !== '' ? payload.command.trim() : 'echo dsh-alive'
+    const started = Date.now()
+    return await new Promise((resolve, reject) => {
+      let settled = false
+      let timer
+      const finish = (value, failure) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (failure !== undefined) reject(failure)
+        else resolve(value)
+      }
+      timer = setTimeout(() => finish(undefined, sshError('ssh/exec-timeout', '命令 10 秒内没有返回')), 10000)
+      session.client.exec(command, (error, stream) => {
+        if (error !== undefined && error !== null) {
+          finish(undefined, sshError('ssh/exec-failed', error.message))
+          return
+        }
+        let stdout = ''
+        let stderr = ''
+        stream.on('data', (chunk) => { stdout += String(chunk) })
+        stream.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+        stream.on('close', (code) => {
+          finish({
+            ok: (code ?? 1) === 0,
+            code: code ?? 0,
+            command,
+            stdout: stdout.trim(),
+            stderr: stderr.trim(),
+            elapsedMs: Date.now() - started,
+          })
+        })
+      })
+    })
+  }
+
+  /** 断开一条会话；已经断开也回 `closed:false`，前端不必为此报错。 */
+  function sshClose(sessionId) {
+    const session = typeof sessionId === 'string' ? sshSessions.get(sessionId) : undefined
+    if (session === undefined) return { closed: false }
+    sshSessions.delete(sessionId)
+    try { session.client.end() } catch {
+      try { session.client.destroy() } catch {
+        // 已经断开。
+      }
+    }
+    return { closed: true }
   }
 
   try {
     ctx.effect(() => () => {
-      // 插件热重载/卸载时把会话收干净：ssh2 的连接不会自己随插件消失。
-      for (const session of sshSessions.values()) {
-        try { session.client.end() } catch { /* 忽略已断开的连接 */ }
-      }
-      sshSessions.clear()
-      if (sshServer.server !== null) {
-        try { sshServer.server.close() } catch { /* 已经关了 */ }
-        sshServer.server = null
-        sshServer.running = false
-      }
-    }, 'remote-peers: ssh sessions')
+      // 插件热重载/卸载时把监听收干净：端口不释放的话下一次 start 会撞车。
+      stopSshServer()
+    }, 'remote-peers: ssh server')
   } catch (error) {
     mark(`ssh effect throw ${error?.stack ?? error}`)
   }
 
-  void startSshServer().catch((error) => {
-    sshServer.error = `内置 SSH 服务端启动失败：${error instanceof Error ? error.message : String(error)}`
-    logger.warn('remote-peers: %s', sshServer.error)
-  })
+  sshServer.enabled = readSshEnabled()
+  if (sshServer.enabled) {
+    void startSshServer().catch((error) => {
+      sshServer.error = `节点 SSH 启动失败：${error instanceof Error ? error.message : String(error)}`
+      logger.warn('remote-peers: %s', sshServer.error)
+    })
+  }
 
   // 打开与下载共用同一份本机副本：对端文件只取一次，落在 `<stateDir>/files/<peerId>/<路径摘要>/<原名>`，
   // 之后「打开」「下载」都只认这份文件是否存在 —— 不再按版本号重复取字节。
@@ -2469,7 +2368,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
     }
 
     if (url.pathname === '/remote-peers/ssh/status' && method === 'GET') {
-      const snapshot = await sshLocalStatus()
+      const snapshot = sshSnapshot()
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/ssh-status', ...snapshot }))
       return
@@ -2573,22 +2472,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   }
 }
 
-/** PowerShell 的 `-EncodedCommand` 入参：UTF-16LE + base64，省掉引号与换行的全部转义。 */
-function encodePowerShell(script) {
-  return Buffer.from(script, 'utf16le').toString('base64')
-}
 
-/** 以不弹窗口、不读用户配置的方式跑一段 PowerShell。 */
-function powerShellArgs(script) {
-  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePowerShell(script)]
-}
-
-/** PowerShell 单引号字符串：内部单引号翻倍。 */
-function psQuote(text) {
-  return `'${String(text).replaceAll("'", "''")}'`
-}
-
-/** 从可能带杂音的 stdout 里取出第一个 JSON 对象；取不到返回 undefined。 */
 function parseJsonObject(text) {
   if (typeof text !== 'string') return undefined
   const start = text.indexOf('{')
@@ -2600,173 +2484,6 @@ function parseJsonObject(text) {
     return undefined
   }
 }
-
-/**
- * 只读的 SSH 服务端探测：能力来源、服务状态、端口、配置、防火墙、主机密钥、账户身份。
- * 全部包在 `SilentlyContinue` 里：缺哪一项就报哪一项，不让一条查询失败拖垮整份状态。
- */
-const SSH_STATUS_SCRIPT = `
-$ErrorActionPreference = 'SilentlyContinue'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$inboxPath = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
-$githubPath = 'C:\\Program Files\\OpenSSH\\sshd.exe'
-$exe = ''
-$source = ''
-if (Test-Path $githubPath) { $exe = $githubPath; $source = 'github' }
-elseif (Test-Path $inboxPath) { $exe = $inboxPath; $source = 'inbox' }
-$version = ''
-if ($exe -ne '') { $version = [string](Get-Item $exe).VersionInfo.ProductVersion }
-$svc = Get-Service -Name sshd -ErrorAction SilentlyContinue
-$running = $false
-$startType = ''
-$serviceExists = $false
-if ($null -ne $svc) {
-  $serviceExists = $true
-  $running = ($svc.Status -eq 'Running')
-  $startType = [string]$svc.StartType
-}
-$cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'
-$port = 22
-$portExplicit = $false
-$sftpSubsystem = $false
-$managedBlock = $false
-if (Test-Path $cfg) {
-  $raw = Get-Content -LiteralPath $cfg -Raw
-  if ($raw -match '# >>> dsh-remote-peers') { $managedBlock = $true }
-  if ($raw -match '(?m)^\\s*Subsystem\\s+sftp') { $sftpSubsystem = $true }
-  foreach ($line in Get-Content -LiteralPath $cfg) {
-    if ($line -match '^\\s*Port\\s+(\\d+)') { $port = [int]$Matches[1]; $portExplicit = $true }
-  }
-}
-$listening = $false
-if (@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).Count -gt 0) { $listening = $true }
-$fwManaged = $false
-$rule = Get-NetFirewallRule -Name 'dsh-remote-peers-ssh' -ErrorAction SilentlyContinue
-if ($null -ne $rule -and $rule.Enabled -eq $true) { $fwManaged = $true }
-$fwOpenSSH = $false
-$rule2 = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
-if ($null -ne $rule2 -and $rule2.Enabled -eq $true) { $fwOpenSSH = $true }
-$hostKey = Test-Path (Join-Path $env:ProgramData 'ssh\\ssh_host_ed25519_key')
-$adminKeyFile = Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'
-$adminKeyExists = Test-Path $adminKeyFile
-$isAdmin = $false
-try {
-  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-  $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-} catch {}
-@{ inbox = (Test-Path $inboxPath); github = (Test-Path $githubPath); source = $source; exe = $exe; version = $version; serviceExists = $serviceExists; running = $running; startType = $startType; port = $port; portExplicit = $portExplicit; listening = $listening; configPath = $cfg; configExists = (Test-Path $cfg); managedBlock = $managedBlock; sftpSubsystem = $sftpSubsystem; firewallManaged = $fwManaged; firewallOpenSSH = $fwOpenSSH; hostKey = $hostKey; adminKeyFile = $adminKeyFile; adminKeyExists = $adminKeyExists; user = $env:USERNAME; elevated = $isAdmin } | ConvertTo-Json -Compress
-`
-
-/**
- * 提权执行的安装脚本：装能力 → 设自启 → 追加受管配置块 → 校验 → 放行防火墙 → 重启服务。
- * 每一步写进 `steps`；失败时把异常写进 `error`，由面板原样展示。
- * 只动 `# >>> dsh-remote-peers` 标记块与自己的防火墙规则，绝不重写用户原有配置。
- */
-const SSH_ENABLE_SCRIPT = `
-param([string]$ResultPath)
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$result = [ordered]@{ ok = $false; error = ''; port = 22; steps = @() }
-function Add-Step([string]$Name, [bool]$Ok, [string]$Message) {
-  $script:result.steps += [ordered]@{ step = $Name; ok = $Ok; message = $Message }
-}
-try {
-  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-  $principal = [Security.Principal.WindowsPrincipal]$identity
-  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '需要管理员权限' }
-
-  $inboxPath = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
-  $githubPath = 'C:\\Program Files\\OpenSSH\\sshd.exe'
-
-  $capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' -ErrorAction SilentlyContinue
-  if ($null -eq $capability) {
-    Add-Step 'capability' $false '没有找到 OpenSSH.Server 能力（系统版本可能低于 Windows 10 1809）'
-  } elseif ($capability.State -ne 'Installed') {
-    Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
-    Add-Step 'capability' $true '系统可选功能已安装'
-  } else {
-    Add-Step 'capability' $true '系统已自带 OpenSSH 服务端'
-  }
-
-  $svc = Get-Service -Name sshd -ErrorAction SilentlyContinue
-  if ($null -eq $svc) { throw 'sshd 服务不存在：可选功能没有安装成功（离线环境请预先挂载 FoD 源）' }
-
-  Set-Service -Name sshd -StartupType Automatic
-  Add-Step 'autostart' $true '已设为开机自启'
-
-  $nl = [Environment]::NewLine
-  $cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'
-  $cfgDir = Split-Path $cfg
-  if (-not (Test-Path $cfgDir)) { New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null }
-  if (-not (Test-Path $cfg)) { New-Item -ItemType File -Force -Path $cfg | Out-Null }
-  $changed = $false
-  $raw = ''
-  if (Test-Path $cfg) { $raw = [System.IO.File]::ReadAllText($cfg) }
-  if ($raw -notmatch '# >>> dsh-remote-peers') {
-    Copy-Item -LiteralPath $cfg -Destination ($cfg + '.dsh-backup') -Force
-    $block = '# >>> dsh-remote-peers >>>' + $nl + 'PubkeyAuthentication yes' + $nl + 'PasswordAuthentication yes' + $nl + '# <<< dsh-remote-peers <<<' + $nl
-    [System.IO.File]::WriteAllText($cfg, ($raw.TrimEnd() + $nl + $nl + $block), (New-Object System.Text.UTF8Encoding($false)))
-    $changed = $true
-    Add-Step 'config' $true '已追加受管配置块'
-  } else {
-    Add-Step 'config' $true '受管配置块已存在'
-  }
-
-  $raw = [System.IO.File]::ReadAllText($cfg)
-  if ($raw -notmatch '(?m)^\\s*Subsystem\\s+sftp') {
-    [System.IO.File]::WriteAllText($cfg, ($raw.TrimEnd() + $nl + 'Subsystem sftp sftp-server.exe' + $nl), (New-Object System.Text.UTF8Encoding($false)))
-    $changed = $true
-    Add-Step 'sftp' $true '已启用 SFTP 子系统'
-  } else {
-    Add-Step 'sftp' $true 'SFTP 子系统已启用'
-  }
-
-  $port = 22
-  foreach ($line in Get-Content -LiteralPath $cfg) {
-    if ($line -match '^\\s*Port\\s+(\\d+)') { $port = [int]$Matches[1] }
-  }
-  $result.port = $port
-
-  $exe = ''
-  if (Test-Path $githubPath) { $exe = $githubPath } elseif (Test-Path $inboxPath) { $exe = $inboxPath }
-  if ($exe -eq '') { throw '找不到 sshd.exe' }
-  if ($changed) {
-    & $exe -t -f $cfg 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      $backup = $cfg + '.dsh-backup'
-      if (Test-Path $backup) { Copy-Item -LiteralPath $backup -Destination $cfg -Force }
-      throw '配置没有通过 sshd -t 校验，已回滚'
-    }
-    Add-Step 'validate' $true 'sshd -t 校验通过'
-  }
-
-  $ruleName = 'dsh-remote-peers-ssh'
-  $remote = @('192.168.0.0/16', '10.126.126.0/24', '127.0.0.1')
-  $existing = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-  if ($null -ne $existing) {
-    Set-NetFirewallRule -Name $ruleName -Enabled True -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress $remote -Profile Any
-  } else {
-    New-NetFirewallRule -Name $ruleName -DisplayName 'dsh-remote-peers SSH' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort $port -RemoteAddress $remote -Profile Any | Out-Null
-  }
-  Add-Step 'firewall' $true ('入站 TCP ' + $port + ' 已放行（局域网 + 跨域网段）')
-
-  $svc = Get-Service -Name sshd
-  if ($changed -or $svc.Status -ne 'Running') {
-    Restart-Service -Name sshd -Force
-    Start-Sleep -Milliseconds 800
-    Add-Step 'service' $true ('服务已重启：' + [string](Get-Service -Name sshd).Status)
-  } else {
-    Add-Step 'service' $true '服务已在运行'
-  }
-  $result.ok = $true
-} catch {
-  $result.error = $_.Exception.Message
-} finally {
-  [System.IO.File]::WriteAllText($ResultPath, ($result | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
-}
-`
 
 /** 归一化配置；缺省值只在这里出现，调用方永远拿到完整的一份。 */
 function resolveSettings(config) {

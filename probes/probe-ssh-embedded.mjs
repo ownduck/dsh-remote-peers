@@ -30,9 +30,11 @@ const ctx = {
 
 apply(ctx, { listenHost: '127.0.0.1', listenPort: 35779, stateDir, allowedCidrs: ['127.0.0.0/8'], sshServerPort: port })
 
-const status = await handler('ssh/status', {}, undefined)
-console.log('状态里的内置通道:', status.value.embeddedRunning, '| 端口:', status.value.embeddedPort)
-if (status.value.embeddedRunning !== true) throw new Error('内置 SSH 服务端没起来')
+const before = await handler('ssh/status', {}, undefined)
+console.log('默认是关着的:', before.value.enabled === false, '| 在监听:', before.value.running)
+const status = await handler('ssh/enable', {}, undefined)
+console.log('开启后:', status.value.running, '| 端口:', status.value.port)
+if (status.value.running !== true) throw new Error('节点 SSH 没起来')
 
 const token = readFileSync(join(stateDir, 'token'), 'utf8').trim()
 const { Client } = await import('ssh2')
