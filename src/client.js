@@ -968,7 +968,7 @@ const markdownLabels = {
           // 网关状态只是附加信息：读不到不影响主清单（多半是 Host 那半还没重载到新版本）。
           await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
           // SSH 是本机能力：读不到就显示「检测失败」，不挡节点清单。
-          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal(null))
+          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal({ supported: true, detected: false, reason: '插件重载后可用（当前 Host 版本还没有 SSH 接口）' }))
           setError('')
         } catch (failure) {
           setError(errorText(failure))
@@ -3175,7 +3175,7 @@ const markdownLabels = {
       function renderSshCard() {
         const badge = sshLocalBadge()
         const local = sshLocal ?? {}
-        const supported = local.supported !== false
+        const supported = local.supported !== false && local.detected !== false
         const running = local.running === true
         const installed = local.installed === true
         const enabling = sshBusy === 'enable'
@@ -3244,11 +3244,10 @@ const markdownLabels = {
                   local.firewallManaged === true || local.firewallOpenSSH === true ? '已放行' : '未放行'),
               )
             : null,
-          local.detected === false
-            ? h('div', { style: styles.error }, `SSH 状态检测失败：${local.reason ?? '未知原因'}`)
-            : null,
           h('div', { style: styles.gatewayHint }, !supported
-            ? '本机不是 Windows，暂不支持一键开启；这类主机请用系统包管理器自行安装 sshd。'
+            ? (local.detected === false
+                ? '这一版还读不到 SSH 状态：重载一次插件（不必重启客户端）后即可使用。'
+                : '本机不是 Windows，暂不支持一键开启；这类主机请用系统包管理器自行安装 sshd。')
             : running
               ? '本机已作为 SSH 服务端就绪：对方用系统自带的 ssh 客户端即可连入（用户名 + Windows 账户密码）。'
               : installed
