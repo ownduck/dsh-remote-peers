@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
@@ -430,6 +430,18 @@ const markdownLabels = {
       const [stopBusy, setStopBusy] = useState(false)
       /** 对端正在跑的这一轮起始时间（ms），0 表示空闲；用来画「正在分析请求 / 正在思考，用时 N 秒…」。 */
       const [turnStartedAt, setTurnStartedAt] = useState(0)
+      /** 对端 `inbox.next-turn` 的原始待发消息（排队栏的唯一来源，见 `spliceInbox`）。 */
+      const [inboxItems, setInboxItems] = useState([])
+      /** 队列交互的瞬时状态：正在操作的条目 id、编辑中的 `{ id, text }`、是否展开、是否折叠。 */
+      const [queueBusyId, setQueueBusyId] = useState('')
+      const [queueEdit, setQueueEdit] = useState(null)
+      const [queueExpanded, setQueueExpanded] = useState(false)
+      /* 正在编辑的那条被对端消费（splice 撤掉）时，编辑态跟着收掉，不留一个飘着的输入框。 */
+      useEffect(() => {
+        if (queueEdit === null) return
+        if (inboxItems.some((item) => item.id === queueEdit.id)) return
+        setQueueEdit(null)
+      }, [inboxItems, queueEdit])
       /** 每秒 +1，只为让「用时 N 秒」这行重新渲染一次。 */
       const [clockTick, setClockTick] = useState(0)
       /** 对端请求的审批/提问（forwarded waterfall）。 */
@@ -1372,6 +1384,7 @@ const markdownLabels = {
             olderStateRef.current = { loading: false, hasMore: frame.hasMore === true }
             setHistoryMore(frame.hasMore === true)
             setMessages(collected)
+            setInboxItems(foldInbox(snapshotEvents))
             setRawEvents(snapshotEvents)
             // 窗口关掉再进来时对端那一轮可能还在跑：快照里「有 turn/start 没有 turn/end」就是
             // 仍在进行的轮次，把它的起始时间接回来，否则界面会当成已经收尾（动作行与用量直接挂上）。
@@ -1403,26 +1416,13 @@ const markdownLabels = {
               if (typeof turn === 'number') changesRef.current.set(turn, frame.event.seq)
               return
             }
-            // 队列插话：`inserted` 是新塞进队列的待发提问，`removedCount` 是它被消费（真正
-            // 成为 `user/message`）后撤回的条数。排队的提问不占轮次，只有真正提交的那条
-            // 才带轮次号 —— 混为一谈会让提问挂到上一轮，刻度跳转整排错位。
+            // 排队栏：`next-turn` 的插入/撤回与 `next-step` 的通知分流（原生 QueueDock 只读
+            // `next-turn`）。排队的提问不再进正文 —— 原生它们只活在输入卡上方的 dock 里，
+            // 真正被消费时才以 `user/message` 落进 transcript。
             if (frame.event?.type === 'agent/inbox/spliced') {
               const data = frame.event.data ?? {}
-              const removed = typeof data.removedCount === 'number' ? data.removedCount : 0
-              const added = pendingPromptsOf(data.inserted)
-              if (removed === 0 && added.length === 0) return
-              setMessages((previous) => {
-                let next = previous
-                if (removed > 0) {
-                  let left = removed
-                  next = next.filter((entry) => {
-                    if (entry.role !== 'user' || entry.pending !== true || left <= 0) return true
-                    left -= 1
-                    return false
-                  })
-                }
-                return added.length === 0 ? next : [...next, ...added]
-              })
+              if (data.target !== 'next-turn') return
+              setInboxItems((previous) => spliceInbox(previous, data))
               return
             }
             if (frame.event?.type === 'turn/start') {
@@ -1663,6 +1663,10 @@ const markdownLabels = {
         setUsageDialog(null)
         setStatDialog(null)
         snapshotSessionRef.current = ''
+        /* 排队栏是会话级的：换会话先清空，等这一次的 follow 快照从头折叠回来。 */
+        setInboxItems([])
+        setQueueEdit(null)
+        setQueueExpanded(false)
         try {
           const result = await call('proxy', {
             id: peerId,
@@ -1886,7 +1890,7 @@ const markdownLabels = {
        * @param attachments - 已就位的附件收据（`{ type: 'file', receiptId }`），与原生同一个 content 数组
        * @returns 是否已被对端接受（失败时调用方保留草稿与附件）
        */
-      const sendPrompt = useCallback(async (peerId, sessionId, text, attachments = []) => {
+      const sendPrompt = useCallback(async (peerId, sessionId, text, attachments = [], mode = 'queue') => {
         const line = text.trim()
         if (line === '' && attachments.length === 0) return false
         // 发出去就回到尾部（原生发消息即沉底），免得新回复与思考长在可视区之外。
@@ -1913,7 +1917,7 @@ const markdownLabels = {
                 request: {
                   requestId,
                   sessionId,
-                  mode: 'queue',
+                  mode,
                   // 与原生 `sendSession` 同序：附件收据在前、正文在后。
                   content: [...attachments, ...(line === '' ? [] : [{ type: 'text', text }])],
                   clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -5215,6 +5219,26 @@ const markdownLabels = {
       }
 
       /**
+       * 排队行里的一张小缩略图（原生 `QueueThumb` 24×24）：仍走 `session/attachment` 取字节，
+       * 取不到就留空占位（正文里同一条图会有自己的读取错误提示）。
+       */
+      function QueueThumb({ file, peerId, sessionId }) {
+        const attachment = file.attachment
+        const attachmentId = attachment?.attachmentId
+        const key = `${peerId}:${String(attachmentId)}`
+        const [url, setUrl] = useState(() => PEER_IMAGE_READY.get(key) ?? null)
+        useEffect(() => {
+          if (typeof attachmentId !== 'string' || PEER_IMAGE_READY.has(key)) return undefined
+          let live = true
+          void peerImageUrl(peerId, sessionId, attachment).then((next) => { if (live) setUrl(next) }).catch(() => {})
+          return () => { live = false }
+        }, [peerId, sessionId, attachmentId])
+        return url === null
+          ? h('span', { style: styles.queueThumb, 'aria-hidden': 'true' })
+          : h('img', { src: url, alt: file.name, style: styles.queueThumb })
+      }
+
+      /**
        * 灯箱 —— 原生 `ImageLightbox`：整屏半透明遮罩（背景画面仍可见）+ 居中原图（圆角、投影），
        * 右上角浮起圆角按钮组（「全屏」＋「关闭 ✕」），点遮罩或 Esc 关闭，按钮组不吃点击。
        */
@@ -6311,6 +6335,180 @@ const markdownLabels = {
         )
       }
 
+      /**
+       * 一条排队消息的三种操作（原生 `session/updateQueue` 的 `QueueAction`）。
+       * `session/steer-unavailable`（对端已不在跑）与 `session/queue-item-not-found`（已被消费）
+       * 和原生一样静默收敛 —— 跟随流里的 splice 会把这一行自己撤掉。
+       * @param itemId - 排队项 id（编辑会换新 id）
+       * @param action - `{kind:'edit'|'remove'|'steer'}` + `content`
+       * @param failureText - 真失败时给用户看的文案
+       * @returns 对端是否接受
+       */
+      async function updateQueue(itemId, action, failureText) {
+        if (queueBusyId !== '') return false
+        setQueueBusyId(itemId)
+        try {
+          const result = await call('proxy', {
+            id: activePeer,
+            method: 'session/updateQueue',
+            payload: { args: { request: { sessionId: openSession, itemId, action } } },
+          })
+          const envelope = result?.result
+          if (envelope?.ok === true) return true
+          const code = envelope?.error?.code
+          if (code === 'session/steer-unavailable' || code === 'session/queue-item-not-found') return false
+          throw new Error(envelope?.error?.message ?? failureText)
+        } catch (failure) {
+          setError(errorText(failure))
+          return false
+        } finally {
+          setQueueBusyId('')
+        }
+      }
+
+      /** 保存行内编辑：只接受非空纯文本（原生同一道门）。 */
+      async function saveQueueEdit() {
+        if (queueEdit === null) return
+        const text = queueEdit.text.trim()
+        if (text === '') return
+        const saved = await updateQueue(queueEdit.id, { kind: 'edit', content: [{ type: 'text', text }] }, '没能保存这条排队消息，请重试。')
+        if (saved) setQueueEdit(null)
+      }
+
+      /** 插话发送全部排队消息（原生 `steerQueue`）：按队列顺序逐条 steer，遇错即停。 */
+      async function steerQueue() {
+        for (const row of queueRowsOf(inboxItems)) {
+          if (!await updateQueue(row.id, { kind: 'steer' }, '插话发送失败，请重试。')) return
+        }
+      }
+
+      /** 行内编辑框按内容长高（原生 InlineEditor 的 `scrollHeight + 边框`，封顶由 maxHeight 兜）。 */
+      function growQueueEditor(node) {
+        node.style.height = 'auto'
+        node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`
+      }
+
+      /** 三个行内动作钮：原生 `.action` 的 28×28 圆形，hover/disabled 由 CSS 收口。 */
+      function queueActionButton(key, label, glyph, onClick, options = {}) {
+        return h('button', {
+          key,
+          type: 'button',
+          'data-rp-queue-action': '',
+          'aria-label': label,
+          title: options.title ?? label,
+          disabled: queueBusyId !== '' || options.disabled === true,
+          style: styles.queueAction,
+          onClick,
+        }, glyph)
+      }
+
+      /**
+       * 排队栏（原生 `QueueDock`）：单条时该行自带队列图标、直接露出；多条默认折叠成
+       * 「N 条排队消息」header，点 header 展开；编辑/操作进行中强制展开。
+       * @param cardWidth - 输入卡片宽度（dock 比它再内缩 8px）
+       * @param running - 对端是否正在跑（steer 的前提）
+       */
+      function renderQueueDock(cardWidth, running) {
+        const rows = queueRowsOf(inboxItems)
+        if (rows.length === 0) return null
+        const single = rows.length === 1
+        const interlocked = queueBusyId !== '' || queueEdit !== null
+        const open = single || queueExpanded || interlocked
+        return h('div', { style: { ...styles.queueDock, maxWidth: cardWidth } },
+          h('div', { 'data-rp-queue-panel': '', style: styles.queuePanel },
+            rows.length > 1
+              ? h('button', {
+                  type: 'button',
+                  style: styles.queueHeader,
+                  disabled: interlocked,
+                  'aria-expanded': open,
+                  onClick: () => setQueueExpanded((previous) => !previous),
+                },
+                h('span', { style: styles.queueLead }, queueGlyph()),
+                h('span', { style: styles.queueCount }, `${rows.length} 条排队消息`),
+                h('span', { style: styles.queueChevron }, chevronGlyph(open)),
+                )
+              : null,
+            open
+              ? h('ul', { style: styles.queueList }, rows.map((row, index) => renderQueueRow(row, single, index, running)))
+              : null,
+          ),
+        )
+      }
+
+      /** 一条排队行：附件 chip / 文本预览（或行内编辑框）+ 编辑·删除·插话发送三钮。 */
+      function renderQueueRow(row, single, index, running) {
+        const editing = queueEdit !== null && queueEdit.id === row.id
+        return h('li', {
+          key: row.id,
+          style: index === 0 ? styles.queueRow : { ...styles.queueRow, ...styles.queueRowDivider },
+        },
+          single ? h('span', { style: styles.queueLead }, queueGlyph()) : null,
+          editing
+            ? h('textarea', {
+                autoFocus: true,
+                rows: 1,
+                'data-rp-queue-editor': '',
+                className: 'rp-queue-editor',
+                style: styles.queueEditor,
+                'aria-label': '编辑排队消息',
+                value: queueEdit.text,
+                ref: (node) => { if (node !== null) growQueueEditor(node) },
+                onChange: (event) => {
+                  setQueueEdit({ id: row.id, text: event.target.value })
+                  growQueueEditor(event.target)
+                },
+                onKeyDown: (event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setQueueEdit(null)
+                    return
+                  }
+                  if (event.key !== 'Enter' || event.shiftKey) return
+                  // IME 组合中的回车不提交（原生同一条判断）。
+                  if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+                  event.preventDefault()
+                  void saveQueueEdit()
+                },
+              })
+            : h(react.Fragment, null,
+                row.files.length === 0
+                  ? null
+                  : h('span', { style: styles.queueAttachments },
+                      row.files.map((file, at) => file.kind === 'image'
+                        ? h(QueueThumb, { key: `${row.id}:${at}`, file, peerId: activePeer, sessionId: openSession })
+                        : h('span', { key: `${row.id}:${at}`, style: styles.queueFile, title: file.name },
+                            h('span', { style: { display: 'inline-flex', flex: 'none', width: 16, height: 16 } }, fileGlyph(16)),
+                            h('span', { style: styles.queueFileName }, file.name),
+                            typeof file.bytes === 'number' ? h('span', { style: styles.queueFileSize }, formatBytes(file.bytes)) : null,
+                          )),
+                    ),
+                h('span', { style: styles.queuePreview }, row.text),
+              ),
+          h('div', { style: styles.queueActions },
+            editing
+              ? [
+                  queueActionButton('save', '保存排队消息', checkOutlineGlyph(), () => void saveQueueEdit(), { disabled: queueEdit.text.trim() === '' }),
+                  queueActionButton('cancel', '取消编辑', closeOutlineGlyph(), () => setQueueEdit(null)),
+                ]
+              : [
+                  queueActionButton('edit', '编辑排队消息', editOutlineGlyph(), () => {
+                    if (row.editable) setQueueEdit({ id: row.id, text: row.text })
+                  }, {
+                    disabled: !row.editable,
+                    // 附件行不弹 tooltip：原生在不支持的编辑钮上挂这条 title。
+                    title: row.editable ? '编辑排队消息' : '这条排队消息含附件，暂不支持编辑',
+                  }),
+                  queueActionButton('remove', '删除排队消息', trashGlyph(), () => void updateQueue(row.id, { kind: 'remove' }, '没能删掉这条排队消息，请重试。')),
+                  queueActionButton('steer', '插话发送', sendOutlineGlyph(), () => void updateQueue(row.id, { kind: 'steer' }, '插话发送失败，请重试。'), {
+                    disabled: !running,
+                    title: running ? '插话发送' : '当前没有正在跑的轮次',
+                  }),
+                ],
+          ),
+        )
+      }
+
       /** 底部输入区：药丸容器 + 模型/推理等级 + 状态行。 */
       function renderComposer() {
         /* 权限 chip 常显（原生 PermissionSelect 只要拿到目录就一直在）：
@@ -6320,25 +6518,39 @@ const markdownLabels = {
           ?? permissionDefault
           ?? permissionOptions[0]?.value
           ?? null
+        /* 原生 InputBar 的判定：草稿为空且对端在跑 → 主钮变停止；
+           草稿非空时另给一个停止钮，发送保持原样。 */
+        const draftEmpty = promptText.trim() === '' && pendingCommand === null && pendingFiles.length === 0
+        const running = turnStartedAt !== 0
+        const queued = queueRowsOf(inboxItems).length
+        const placeholder = draftEmpty && running && queued > 0
+          ? 'Cmd/Ctrl+Enter 插话发送全部排队消息'
+          : (pendingCommand === null ? '发消息或创建任务' : '')
         /** 输入框共用属性：受控值 + 自适应高度 + Enter 提交（Shift+Enter 换行）。 */
-        const inputProps = (style, placeholder) => ({
-          ref: inputRef, className: 'rp-composer-input', style, rows: 1, value: promptText, placeholder,
+        const inputProps = (style, tip) => ({
+          ref: inputRef, className: 'rp-composer-input', style, rows: 1, value: promptText, placeholder: tip,
           onChange: (event) => { setPromptText(event.target.value); growComposer(event.target) },
           /* 聚焦时按当前内容重量（切回会话、草稿被灌进来之后才拿得到真实 scrollHeight）。 */
           onFocus: (event) => growComposer(event.currentTarget),
           /* 粘贴带文件就收下来（原生 PASTE_COMMAND：先吃附件，只有纯文本才走默认粘贴）。 */
           onPaste: (event) => { takePaste(event) },
+          /* 原生 submission-policy：运行中 plain Enter 走偏好值（默认排队），
+             Ctrl/Cmd+Enter 走相反值（默认插话）；空草稿 + 有排队时那个 chord 是「插话发送全部」。 */
           onKeyDown: (event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault()
-              void submitComposer()
+            if (event.key !== 'Enter' || event.shiftKey) return
+            if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+            event.preventDefault()
+            if (event.ctrlKey || event.metaKey) {
+              if (draftEmpty && running && queued > 0) {
+                void steerQueue()
+                return
+              }
+              void submitComposer(true)
+              return
             }
+            void submitComposer(false)
           },
         })
-        /* 原生 InputBar 的判定：草稿为空且对端在跑 → 主钮变停止；
-           草稿非空时另给一个停止钮，发送保持原样。 */
-        const draftEmpty = promptText.trim() === '' && pendingCommand === null && pendingFiles.length === 0
-        const running = turnStartedAt !== 0
         const primaryStops = running && !sending && draftEmpty
         return h('div', { style: styles.composerWrap },
           /* 沉底按钮锚在输入卡右上：右侧内缩 16、底边离卡片顶 16（原生 `.toBottom`） */
@@ -6358,6 +6570,9 @@ const markdownLabels = {
               ),
             )),
           ),
+          /* 排队栏压在输入卡上方（原生 conversation.input.dock，order 20）：只在这里出现，
+             正文里不再有 pending 气泡。 */
+          renderQueueDock(cardWidth, running),
           h('div', { style: { ...styles.composerPill, maxWidth: cardWidth, '--dsw-elevation-stroke-color': 'var(--dsw-alias-border-l2, #e3e4e6)' } },
             h('div', { style: styles.overlayAnchor }, plusOpen ? renderPlusMenu() : null),
             renderStagedAttachments(),
@@ -6405,7 +6620,7 @@ const markdownLabels = {
                 h('textarea', {
                   ...inputProps(
                     { ...styles.composerInput, width: '100%', textIndent: `${chipWidth}px` },
-                    pendingCommand === null ? '发消息或创建任务' : '',
+                    placeholder,
                   ),
                   onScroll: (event) => setChipScrolled(event.currentTarget.scrollTop > 0),
                 }),
@@ -6511,8 +6726,9 @@ const markdownLabels = {
       /**
        * 发送：带待插入指令时拼成完整命令行；附件按 receiptId 一起交给对端（原生同一个 content 数组）。
        * 还在上传或上传失败时先拦住 —— 原生也是「等所有附件就绪才发」。
+       * @param steer - Ctrl/Cmd+Enter 的相反策略：运行中才真正插话，空闲时仍按排队
        */
-      async function submitComposer() {
+      async function submitComposer(steer = false) {
         const prefix = pendingCommand?.prefix ?? ''
         const line = `${prefix}${promptText}`.trim()
         if (pendingFiles.some((file) => file.status === 'uploading')) {
@@ -6527,7 +6743,9 @@ const markdownLabels = {
           .filter((file) => file.receiptId !== '')
           .map((file) => ({ type: 'file', receiptId: file.receiptId }))
         if (line === '' && receipts.length === 0) return
-        const sent = await sendPrompt(activePeer, openSession, line, receipts)
+        // 原生 `resolveSubmitMode`：没在跑时插话一律退化成排队。
+        const mode = steer && turnStartedAt !== 0 ? 'steer' : 'queue'
+        const sent = await sendPrompt(activePeer, openSession, line, receipts, mode)
         if (sent) releaseStaged()
       }
 
@@ -7339,25 +7557,57 @@ const markdownLabels = {
     }
 
     /** 从一条 Session 事件抽出可读文本：用户输入或助手回复。 */
-    /** 队列插入项 → 待发提问；工具通知、审批策略变更这些 `next-step` 通知不算。 */
-    function pendingPromptsOf(inserted) {
-      const out = []
-      for (const entry of inserted ?? []) {
-        if (entry?.source?.kind !== 'user') continue
-        const text = textOf(entry?.content)
-        const files = attachmentsOf(entry?.content)
-        if (text === '' && files.length === 0) continue
-        out.push({ role: 'user', text, files, pending: true })
+    /**
+     * `agent/inbox/spliced` 的 splice 语义（与 Host 的 `inboxProjection` 同一套）：
+     * 在 `start` 处删掉 `removedCount` 条、插入 `inserted`，得到新的 `next-turn` 数组。
+     * @param inbox - 上一次折叠出的待发消息
+     * @param data - 事件载荷
+     * @returns 折叠后的待发消息
+     */
+    function spliceInbox(inbox, data) {
+      const start = Number.isSafeInteger(data?.start) ? Math.max(0, data.start) : inbox.length
+      const removed = Number.isSafeInteger(data?.removedCount) ? Math.max(0, data.removedCount) : 0
+      const inserted = Array.isArray(data?.inserted) ? data.inserted : []
+      return [...inbox.slice(0, start), ...inserted, ...inbox.slice(start + removed)]
+    }
+
+    /** 快照里从头折叠 `next-turn`：窗口内所有 splice 依次应用一次。 */
+    function foldInbox(events) {
+      let inbox = []
+      for (const event of events) {
+        if (event?.type !== 'agent/inbox/spliced' || event.data?.target !== 'next-turn') continue
+        inbox = spliceInbox(inbox, event.data)
       }
-      return out
+      return inbox
+    }
+
+    /**
+     * 一条待发消息 → 排队行。`id` 是 `session/updateQueue` 的句柄（编辑会换成新 id）；
+     * 含非 text 块（图/文件）的行不可编辑 —— 与原生 `textOf() === null` 同一条判定。
+     */
+    function queueRowOf(message) {
+      const id = typeof message?.id === 'string' ? message.id : ''
+      if (id === '') return undefined
+      const content = message.content
+      return {
+        id,
+        text: textOf(content),
+        files: attachmentsOf(content),
+        editable: Array.isArray(content) && content.every((block) => block?.type === 'text'),
+      }
+    }
+
+    /** @param inbox - 待发消息 @returns 排队栏的行 */
+    function queueRowsOf(inbox) {
+      return inbox.map(queueRowOf).filter((row) => row !== undefined)
     }
 
     /** 斜杠命令 id → 名字：command/run 记下，command/done 用来补名字。 */
     const commandNames = new Map()
     function messageOf(event) {
       // 正常提问落的是 `user/message`（`data.content` + `source.kind==='user'`）。
-      // `agent/inbox/spliced` 不在这里出正文：它是队列插入/撤回，属于「待发」状态，
-      // 由 `pendingPromptsOf()` 单独收（混进来会让同一条提问出现两次且轮次错位）。
+      // `agent/inbox/spliced` 不在这里出正文：它是队列插入/撤回，只进输入卡上方的排队栏
+      // （混进来会让同一条提问出现两次且轮次错位）。
       if (event?.type === 'user/message') {
         const content = event.data?.content
         const text = textOf(content)
@@ -7403,7 +7653,6 @@ const markdownLabels = {
       const changes = new Map()
       const starts = new Map()
       const ends = new Map()
-      const queued = []
       let currentTurn = null
       for (const record of records) {
         if (record?.type !== 'event') continue
@@ -7421,14 +7670,8 @@ const markdownLabels = {
           changes.set(event.data?.turn, event.seq)
           continue
         }
-        // 排队中的提问：`inserted` 入队、`removedCount` 表示被消费后撤回。它们没有轮次，
-        // 只在窗口末尾作为「待发」露出来；真正提交的那条会以 `user/message` 再出现一次。
-        if (event?.type === 'agent/inbox/spliced') {
-          const removed = typeof event.data?.removedCount === 'number' ? event.data.removedCount : 0
-          if (removed > 0) queued.splice(0, removed)
-          queued.push(...pendingPromptsOf(event.data?.inserted))
-          continue
-        }
+        // 排队中的提问不进 transcript：它们只活在输入卡上方的排队栏（见 `foldInbox`）。
+        if (event?.type === 'agent/inbox/spliced') continue
         const files = presentOf(event)
         if (files !== undefined) {
           presents.set(event.data?.turn, { files, seq: event.seq })
@@ -7440,7 +7683,6 @@ const markdownLabels = {
           messages.push(item)
         }
       }
-      messages.push(...queued)
       // 卡片挂到该轮最后一条助手消息上：正文 → 卡片 → 动作行（原生 turn-tail 顺序）。
       const tailAssistant = new Map()
       messages.forEach((item, at) => {

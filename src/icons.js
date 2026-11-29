@@ -279,6 +279,76 @@ export function stopGlyph() {
     h('rect', { x: 3, y: 3, width: 10, height: 10, rx: 3, fill: 'currentColor' }))
 }
 
+/** 排队行左侧 `queue-outline`（14px，regular 线重）。 */
+export function queueGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M5 6.75H11', stroke: 'currentColor' }),
+    h('path', { d: 'M5 9H8', stroke: 'currentColor' }),
+    h('path', {
+      d: 'M2.37067 11.2497C1.5872 9.89252 1.32042 8.29798 1.61945 6.7597C1.91847 5.22141 2.76317 3.84293 3.99801 2.87809C5.23285 1.91325 6.7747 1.427 8.33964 1.50888C9.90458 1.59076 11.3873 2.23526 12.5147 3.32369C13.6422 4.41232 14.3384 5.8717 14.4751 7.43304C14.6118 8.99438 14.1797 10.5525 13.2585 11.8205C12.3372 13.0885 10.9889 13.9809 9.4617 14.3334C8.18666 14.6277 6.8587 14.529 5.64964 14.0601C5.17095 13.8745 4.76937 13.4929 4.26509 13.3963C3.67389 13.2832 2.95232 13.5595 2.0377 14.3334',
+      stroke: 'currentColor',
+    }))
+}
+
+/** 排队行的「编辑排队消息」：原生 `edit-outline`（方框 + 斜笔，方框部分填充）。 */
+export function editOutlineGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', {
+      d: 'M8.85596 2.69971H4.19971C3.37141 2.69971 2.69992 3.37146 2.69971 4.19971V11.8003C2.69992 12.6285 3.37141 13.3003 4.19971 13.3003H11.8003C12.6283 13.2999 13.3001 12.6283 13.3003 11.8003V7.89893H14.3003V11.8003C14.3001 13.1806 13.1806 14.2999 11.8003 14.3003H4.19971C2.81913 14.3003 1.69992 13.1808 1.69971 11.8003V4.19971C1.69992 2.81918 2.81913 1.69971 4.19971 1.69971H8.85596V2.69971Z',
+      fill: 'currentColor',
+    }),
+    h('path', { d: 'M7.7849 8.23878L13.888 2.13574', stroke: 'currentColor' }))
+}
+
+/** 排队行的「删除排队消息」：原生 `trash-outline`（描边版垃圾桶）。 */
+export function trashGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M1.28149 3.88831H14.7187', stroke: 'currentColor' }),
+    h('path', {
+      d: 'M5.41602 3.88833V2.47962C5.41602 2.29282 5.52492 2.11366 5.71876 1.98157C5.9126 1.84948 6.17551 1.77527 6.44964 1.77527H9.55053C9.82466 1.77527 10.0876 1.84948 10.2814 1.98157C10.4753 2.11366 10.5842 2.29282 10.5842 2.47962V3.88833',
+      stroke: 'currentColor',
+    }),
+    h('path', {
+      d: 'M2.57349 3.88831L3.19366 13.2943C3.21937 13.5502 3.33952 13.7872 3.53065 13.9593C3.72178 14.1313 3.97016 14.2259 4.22729 14.2246H11.7728C12.0299 14.2259 12.2783 14.1313 12.4694 13.9593C12.6605 13.7872 12.7807 13.5502 12.8064 13.2943L13.4266 3.88831',
+      stroke: 'currentColor',
+    }),
+    h('path', { d: 'M6.44946 6.98926V11.1238', stroke: 'currentColor' }),
+    h('path', { d: 'M9.55054 6.98926V11.1238', stroke: 'currentColor' }))
+}
+
+/** 排队行的「插话发送」：原生 `send-outline`（描边箭头，区别于 composer 的实心 sendGlyph）。 */
+export function sendOutlineGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', {
+      d: 'M6.97211 1.94476C7.55785 1.35914 8.50767 1.35919 9.09343 1.94476L13.921 6.77228L13.2138 7.47939L8.38632 2.65187C8.19108 2.45682 7.87443 2.45677 7.67922 2.65187L2.74397 7.58711L2.03687 6.88L6.97211 1.94476Z',
+      fill: 'currentColor',
+    }),
+    h('path', { d: 'M7.97571 14.5732L8.02421 2.34139', stroke: 'currentColor' }))
+}
+
+/** 编辑态的「保存排队消息」：原生 `check-outline`。 */
+export function checkOutlineGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M2.25 8.5L5.49732 11.7473C5.90519 12.1552 6.57263 12.1344 6.95426 11.7018L13.75 4', stroke: 'currentColor' }))
+}
+
+/** 编辑态的「取消编辑」：原生 `close-outline`。 */
+export function closeOutlineGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M2.5 2.5L13.5 13.5', stroke: 'currentColor' }),
+    h('path', { d: 'M13.5 2.5L2.5 13.5', stroke: 'currentColor' }))
+}
+
+/** 队列折叠 header 的 chevron：原生 `chevron-down-outline` / `chevron-up-outline`。 */
+export function chevronGlyph(expanded, size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', {
+      d: expanded ? 'M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6'
+        : 'M12 10L8.70711 6.70711C8.31658 6.31658 7.68342 6.31658 7.29289 6.70711L4 10',
+      stroke: 'currentColor',
+    }))
+}
+
 /** 按钮内的转圈指示器：底环 + 旋转弧，沿用原生 1.5s 周期。 */
 export function spinnerGlyph(size = 12) {
   const box = { display: 'block', flex: 'none' }

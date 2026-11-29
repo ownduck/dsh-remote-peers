@@ -21,6 +21,13 @@ export const SCROLL_SKIN = [
   + ' background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.06)); }',
   '[data-rp-change-header]:hover { background: var(--dsw-alias-card-fill-hover, #f2f3f5); }',
   '[data-rp-change-header]:hover [data-rp-change-hint] { display: inline; }',
+  /* 排队行的三个动作钮 hover / disabled：原生 `QueueDock.module.css .action` */
+  '[data-rp-queue-action]:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05)); }',
+  '[data-rp-queue-action]:disabled { cursor: default; opacity: 0.45; }',
+  /* 排队行编辑框聚焦：原生 `InlineEditor.module.css .editor:focus` */
+  '[data-rp-queue-editor]:focus { border-color: var(--dsw-alias-state-business-primary, #3964FE); }',
+  '[data-rp-queue-action]:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid'
+  + ' var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #3964FE)); outline-offset: -2px; }',
   /* 会话树行：hover 全部交给 CSS（原生就是 `:hover`）。行在指针底下被移除/插入时，浏览器会把 hover
      直接交给现在占位的行；用 React 的 hover 状态则收不到 mouseenter（鼠标没动），会出现「上面一行
      被归档后消失，下一行不亮而浮在里层的按钮还在」的错位。 */
@@ -572,8 +579,40 @@ scrollbarGutter: 'stable',
   composerWrap: { padding: '0 16px 4px', display: 'flex', flexDirection: 'column', gap: 0 },
   convApprovals: { display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 'calc(clamp(680px, 64%, 920px) + 32px)', margin: '0 auto', width: '100%' },
   approvalCard: { border: '1px solid var(--dsw-alias-border-l2, #e5e5e5)', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 },
-  /* 输入卡片：照 InputBar.module.css 的 .card —— panel 圆角、input-major 底色、soft 阴影、8px 顶距、12px 内间距 */
-  composerPill: {
+  /* 排队栏（原生 QueueDock.module.css）：dock 用卡片宽度内缩 8px、向上探出 3px 压进输入卡，
+     panel 只留上圆角、底部不描边（由输入卡自己收口），背景是同款菜单材质 + 背景模糊。 */
+  queueDock: { boxSizing: 'border-box', flex: 'none', width: '100%', margin: '6px auto -3px', padding: '0 8px' },
+  queuePanel: {
+    position: 'relative',
+    overflow: 'hidden',
+    boxSizing: 'border-box',
+    width: '100%',
+    padding: '2px 0',
+    border: '0.5px solid var(--dsw-alias-border-l1, #e8e9eb)',
+    borderBottom: 'none',
+    borderRadius: 'var(--dsw-radius-lg, 10px) var(--dsw-radius-lg, 10px) 0 0',
+    background: 'var(--dsw-specific-menu, rgba(252, 253, 252, 0.92))',
+    backdropFilter: T.menuBlur,
+  },
+  queueHeader: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 10, width: '100%', height: 36, padding: '4px 12px', border: 'none', borderRadius: T.radiusMd, background: 'transparent', color: T.pri, textAlign: 'left', cursor: 'pointer' },
+  queueLead: { display: 'grid', flex: 'none', placeItems: 'center', color: T.ter },
+  queueCount: { flex: '1 1 auto', minWidth: 0, fontFamily: 'Inter, var(--dsw-font-family)', fontSize: 13, fontWeight: 500, lineHeight: '24px' },
+  queueChevron: { display: 'grid', flex: 'none', placeItems: 'center', width: 14, height: 14, color: T.ter },
+  queueList: { display: 'block', maxHeight: 180, overflowY: 'auto', margin: 0, padding: 0, listStyle: 'none' },
+  queueRow: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: 36, padding: '4px 5px 4px 12px', borderRadius: T.radiusMd },
+  /* `.row + .row` 的分隔线：内阴影压 1px，不占盒高 */
+  queueRowDivider: { boxShadow: 'inset 0 1px 0 var(--dsw-alias-border-l1, #e8e9eb)' },
+  queueAttachments: { display: 'flex', flex: 'none', gap: 4, minWidth: 0, maxWidth: '55%', overflow: 'hidden' },
+  queueFile: { display: 'inline-flex', flex: '0 1 180px', alignItems: 'center', gap: 4, minWidth: 74, height: 24, padding: '0 6px', overflow: 'hidden', boxSizing: 'border-box', border: '0.5px solid var(--dsw-alias-border-l1, #e8e9eb)', borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'var(--dsw-alias-bg-base, #fff)' },
+  queueFileName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'Inter, var(--dsw-font-family)', fontSize: 13, color: 'var(--dsw-alias-label-primary-dimmed, #5f6368)' },
+  queueFileSize: { flex: 'none', fontSize: 10, color: T.ter, whiteSpace: 'nowrap' },
+  queueThumb: { flex: 'none', width: 24, height: 24, boxSizing: 'border-box', border: '0.5px solid var(--dsw-alias-border-l1, #e8e9eb)', borderRadius: 'var(--dsw-radius-xs, 4px)', background: 'var(--dsw-alias-bg-base, #fff)', objectFit: 'cover' },
+  queuePreview: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontFamily: 'Inter, var(--dsw-font-family)', fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-primary-dimmed, #5f6368)' },
+  queueActions: { display: 'flex', flex: 'none', alignItems: 'center', gap: 8 },
+  queueAction: { display: 'grid', flex: 'none', placeItems: 'center', width: 28, height: 28, padding: 0, border: 'none', borderRadius: 999, cornerShape: 'round', background: 'transparent', color: T.ter, cursor: 'pointer' },
+  /* 行内编辑框（原生 InlineEditor.module.css）：单行 28、最多 6 行 127 后滚动 */
+  queueEditor: { boxSizing: 'border-box', flex: '1 1 auto', minWidth: 0, minHeight: 28, maxHeight: 127, margin: 0, padding: '3px 8px', border: '0.5px solid var(--dsw-alias-border-l4, #dcdde0)', borderRadius: 'var(--dsw-radius-sm, 6px)', outline: 'none', background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, fontFamily: 'Inter, var(--dsw-font-family)', fontSize: 13, lineHeight: '20px', overflowY: 'auto', resize: 'none' },
+  /* 输入卡片：照 InputBar.module.css 的 .card —— panel 圆角、input-major 底色、soft 阴影、8px 顶距、12px 内间距 */  composerPill: {
     position: 'relative',
     maxWidth: 'calc(clamp(680px, 64%, 920px) + 32px)',
     width: '100%',
