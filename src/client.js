@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
@@ -427,6 +427,7 @@ const markdownLabels = {
       }
       function setPromptText(value) { setPromptTextFor(activePeer, openSession, value) }
       const [sending, setSending] = useState(false)
+      const [stopBusy, setStopBusy] = useState(false)
       /** 对端正在跑的这一轮起始时间（ms），0 表示空闲；用来画「正在分析请求 / 正在思考，用时 N 秒…」。 */
       const [turnStartedAt, setTurnStartedAt] = useState(0)
       /** 每秒 +1，只为让「用时 N 秒」这行重新渲染一次。 */
@@ -6334,6 +6335,11 @@ const markdownLabels = {
             }
           },
         })
+        /* 原生 InputBar 的判定：草稿为空且对端在跑 → 主钮变停止；
+           草稿非空时另给一个停止钮，发送保持原样。 */
+        const draftEmpty = promptText.trim() === '' && pendingCommand === null && pendingFiles.length === 0
+        const running = turnStartedAt !== 0
+        const primaryStops = running && !sending && draftEmpty
         return h('div', { style: styles.composerWrap },
           /* 沉底按钮锚在输入卡右上：右侧内缩 16、底边离卡片顶 16（原生 `.toBottom`） */
           h('div', { style: { position: 'relative', width: '100%', maxWidth: cardWidth, height: 0, margin: '0 auto', zIndex: 9, pointerEvents: 'none' } },
@@ -6463,13 +6469,21 @@ const markdownLabels = {
                 ),
                 pickerOpen && catalog !== null ? renderModelPicker() : null,
               ),
+              /* 运行中且草稿非空：保持发送，左侧再给一个同款停止圆钮（原生 interruptible）。
+                 草稿为空时不额外挂钮——主钮自己就是停止。 */
+              running && !draftEmpty ? h('button', {
+                style: stopBusy ? { ...styles.sendCircle, opacity: 0.6 } : styles.sendCircle,
+                disabled: stopBusy,
+                onClick: () => void cancelTurn(),
+                title: '停止',
+                }, stopGlyph()) : null,
               h('button', {
                 /* 有附件也能发（原生 enable = 非空正文 或 有附件） */
-                style: sending ? styles.sendCircle : (promptText.trim() === '' && pendingCommand === null && pendingFiles.length === 0 ? { ...styles.sendCircle, opacity: 0.4, cursor: 'default' } : styles.sendCircle),
-                disabled: sending || (promptText.trim() === '' && pendingCommand === null && pendingFiles.length === 0),
-                onClick: () => void submitComposer(),
-                title: '发送',
-                }, sending ? sendingGlyph() : sendGlyph()),
+                style: sending || primaryStops ? styles.sendCircle : (draftEmpty ? { ...styles.sendCircle, opacity: 0.4, cursor: 'default' } : styles.sendCircle),
+                disabled: primaryStops ? stopBusy : (sending || draftEmpty),
+                onClick: () => { if (primaryStops) { void cancelTurn(); return } void submitComposer() },
+                title: primaryStops ? '停止' : '发送',
+                }, primaryStops ? stopGlyph() : sending ? sendingGlyph() : sendGlyph()),
             ),
           ),
           renderStatusLine(),
@@ -6515,6 +6529,25 @@ const markdownLabels = {
         if (line === '' && receipts.length === 0) return
         const sent = await sendPrompt(activePeer, openSession, line, receipts)
         if (sent) releaseStaged()
+      }
+
+      /** 中断对端正在跑的这一轮（原生 `session/cancel`，Host 收尾后回 `turn/end`）。 */
+      async function cancelTurn() {
+        if (stopBusy) return
+        setStopBusy(true)
+        try {
+          const result = await call('proxy', {
+            id: activePeer,
+            method: 'session/cancel',
+            payload: { args: { request: { sessionId: openSession } } },
+          })
+          envelopeOf(result, '对端拒绝了这次停止')
+          setError('')
+        } catch (failure) {
+          setError(errorText(failure))
+        } finally {
+          setStopBusy(false)
+        }
       }
 
 

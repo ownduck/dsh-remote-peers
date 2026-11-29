@@ -273,6 +273,12 @@ export function sendGlyph() {
     }))
 }
 
+/** 停止：照搬 InputBar 的 16px 实心方块（rect 3,3 10×10, rx 3）。 */
+export function stopGlyph() {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', style: { display: 'block' } },
+    h('rect', { x: 3, y: 3, width: 10, height: 10, rx: 3, fill: 'currentColor' }))
+}
+
 /** 按钮内的转圈指示器：底环 + 旋转弧，沿用原生 1.5s 周期。 */
 export function spinnerGlyph(size = 12) {
   const box = { display: 'block', flex: 'none' }
