@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, terminalGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
@@ -401,6 +401,14 @@ const markdownLabels = {
         setImageUrls((previous) => (Object.keys(previous).length === 0 ? previous : {}))
       }, [activePeer])
       const [ping, setPing] = useState({})
+      /** 本机 SSH 服务端状态；null 表示还没读到。 */
+      const [sshLocal, setSshLocal] = useState(null)
+      /** SSH 动作的忙碌标记：`enable` / `status` / `peer:<id>` / `connect` / `exec`。 */
+      const [sshBusy, setSshBusy] = useState('')
+      /** 对端 SSH 状态的快照：peerId → `ssh/peerStatus` 的返回。 */
+      const [sshPeers, setSshPeers] = useState({})
+      /** SSH 连接弹窗：null 表示关着。 */
+      const [sshDialog, setSshDialog] = useState(null)
       const [sessions, setSessions] = useState([])
       const [openSession, setOpenSession] = useState(null)
       const [messages, setMessages] = useState([])
@@ -959,6 +967,8 @@ const markdownLabels = {
           if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(list.peers ?? [], next?.active))
           // 网关状态只是附加信息：读不到不影响主清单（多半是 Host 那半还没重载到新版本）。
           await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
+          // SSH 是本机能力：读不到就显示「检测失败」，不挡节点清单。
+          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal(null))
           setError('')
         } catch (failure) {
           setError(errorText(failure))
@@ -968,6 +978,23 @@ const markdownLabels = {
       }, [call, onPeersChanged])
 
       useEffect(() => { void refresh() }, [refresh])
+
+      /* 打开管理页就把当前方式下的节点问一遍 SSH 状态：连接按钮的可用性依赖它。 */
+      useEffect(() => {
+        const visible = peersForMode(peers, mode)
+        if (visible.length === 0) return undefined
+        let cancelled = false
+        for (const peer of visible) {
+          call('ssh/peerStatus', { id: peer.id }).then((result) => {
+            if (cancelled) return
+            setSshPeers((previous) => ({ ...previous, [peer.id]: result }))
+          }).catch((failure) => {
+            if (cancelled) return
+            setSshPeers((previous) => ({ ...previous, [peer.id]: { reachable: false, reason: errorText(failure) } }))
+          })
+        }
+        return () => { cancelled = true }
+      }, [peers, mode, call])
 
       const closeStream = useCallback(() => {
         if (streamRef.current !== null) {
@@ -2243,6 +2270,130 @@ const markdownLabels = {
       }, [call])
 
       /**
+       * 一键开启本机 SSH：Host 弹一次管理员授权，一次把能力/服务/配置/防火墙都做完；
+       * 成功或失败都回一份最新状态，卡片据此重画。
+       */
+      const enableSsh = useCallback(async () => {
+        setSshBusy('enable')
+        try {
+          const next = await call('ssh/enable')
+          setSshLocal(next)
+          notice('本机 SSH 已开启', true)
+        } catch (failure) {
+          const message = errorText(failure)
+          if (message.includes('管理员授权被取消')) notice('已取消管理员授权，SSH 未做改动', false)
+          else notice(`开启失败：${message}`, false)
+        } finally {
+          setSshBusy('')
+        }
+      }, [call, notice])
+
+      /** 打开连接弹窗：用户名与端口先用对端上报的值预填，密码只活在这个弹窗里。 */
+      const openSshDialog = useCallback((peer) => {
+        const reported = sshPeers[peer.id]
+        setSshDialog({
+          peerId: peer.id,
+          label: peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`,
+          username: typeof reported?.user === 'string' ? reported.user : '',
+          password: '',
+          port: String(reported?.port ?? 22),
+          phase: 'form',
+          sessionId: '',
+          fingerprint: '',
+          host: '',
+          error: '',
+          output: null,
+        })
+      }, [sshPeers])
+
+      const connectSsh = useCallback(async () => {
+        const dialog = sshDialog
+        if (dialog === null || sshBusy !== '') return
+        if (dialog.username.trim() === '') {
+          setSshDialog((previous) => (previous === null ? previous : { ...previous, error: '请填写用户名' }))
+          return
+        }
+        if (dialog.password === '') {
+          setSshDialog((previous) => (previous === null ? previous : { ...previous, error: '请填写密码' }))
+          return
+        }
+        setSshBusy('connect')
+        setSshDialog((previous) => (previous === null ? previous : { ...previous, phase: 'connecting', error: '' }))
+        try {
+          const session = await call('ssh/connect', {
+            id: dialog.peerId,
+            username: dialog.username.trim(),
+            password: dialog.password,
+            port: Number(dialog.port) || undefined,
+          })
+          setSshDialog((previous) => (previous === null ? previous : {
+            ...previous,
+            phase: 'connected',
+            sessionId: session.sessionId,
+            fingerprint: session.fingerprint,
+            host: session.host,
+            port: session.port,
+            username: session.username,
+            password: '',
+            error: '',
+          }))
+        } catch (failure) {
+          setSshDialog((previous) => (previous === null ? previous : { ...previous, phase: 'form', error: errorText(failure) }))
+        } finally {
+          setSshBusy('')
+        }
+      }, [call, sshBusy, sshDialog])
+
+      /** 可用性检测：在同一条会话上执行一次 `echo dsh-alive`，把输出与耗时贴出来。 */
+      const checkSshAlive = useCallback(async () => {
+        const dialog = sshDialog
+        if (dialog === null || dialog.sessionId === '' || sshBusy !== '') return
+        setSshBusy('exec')
+        try {
+          const result = await call('ssh/exec', { sessionId: dialog.sessionId })
+          setSshDialog((previous) => (previous === null ? previous : { ...previous, output: result }))
+        } catch (failure) {
+          setSshDialog((previous) => (previous === null ? previous : {
+            ...previous,
+            phase: 'form',
+            sessionId: '',
+            output: null,
+            error: errorText(failure),
+          }))
+        } finally {
+          setSshBusy('')
+        }
+      }, [call, sshBusy, sshDialog])
+
+      const closeSshDialog = useCallback(() => {
+        const sessionId = sshDialog?.sessionId ?? ''
+        if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
+        setSshDialog(null)
+      }, [call, sshDialog])
+
+      /** 单独重读本机 SSH 状态（卡片右上角「重新检测」）。 */
+      const refreshSsh = useCallback(async () => {
+        setSshBusy('status')
+        try {
+          setSshLocal(await call('ssh/status'))
+        } catch (failure) {
+          setSshLocal({ supported: true, detected: false, reason: errorText(failure) })
+        } finally {
+          setSshBusy('')
+        }
+      }, [call])
+
+      /** 本机 SSH 卡片的状态徽标：一眼看出「没装 / 没开 / 已开」。 */
+      function sshLocalBadge() {
+        if (sshLocal === null) return { text: '检测中', color: T.ter }
+        if (sshLocal.supported === false) return { text: '仅 Windows 可开启', color: T.ter }
+        if (sshLocal.detected === false) return { text: '检测失败', color: '#c0392b' }
+        if (sshLocal.running === true) return { text: '已开启', color: '#1a7f37' }
+        if (sshLocal.installed === true) return { text: '已安装，未运行', color: '#b26a00' }
+        return { text: '未开启', color: T.ter }
+      }
+
+      /**
        * 在本机打开对端文件：`open-local` 先按 `/api/file` 把字节拉回本机缓存目录，
        * 再交给系统关联程序（`action: 'reveal'` 只在资源管理器里定位并选中）。
        * 注意不能用对端的 `session/openWorkspacePath`——那会在对端桌面上开窗口。
@@ -2507,6 +2658,7 @@ const markdownLabels = {
         error === '' ? null : h('div', { style: styles.error }, error),
 
         isFocused ? null : renderConnectionModes(),
+        isFocused ? null : renderSshCard(),
 
         isFocused ? null : h('div', { style: styles.card },
           h('div', { style: styles.row },
@@ -2523,6 +2675,7 @@ const markdownLabels = {
                   h('th', { style: styles.th }, '名称'),
                   h('th', { style: styles.th }, '地址'),
                   h('th', { style: styles.th }, '状态'),
+                  h('th', { style: styles.th }, 'SSH'),
                   h('th', { style: styles.th }, ''),
                 )),
                 h('tbody', null, shownPeers.map((peer) => h('tr', { key: peer.id },
@@ -2538,6 +2691,7 @@ const markdownLabels = {
                       : ping[peer.id].ok
                         ? h('span', { style: { color: '#1a7f37' } }, '在线')
                         : h('span', { style: styles.error }, `不可用：${ping[peer.id].reason}`)),
+                  h('td', { style: { ...styles.td, width: 96 } }, sshPeerCell(peer)),
                   h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
                     h('div', { style: styles.tableActions },
                       h('button', {
@@ -2549,6 +2703,7 @@ const markdownLabels = {
                           void loadSessions(peer.id)
                         },
                       }, '进入'),
+                      sshConnectButton(peer),
                       h('button', {
                         style: busy === `ping:${peer.id}` ? { ...styles.tableAction, cursor: 'default', opacity: 0.7 } : styles.tableAction,
                         disabled: busy === `ping:${peer.id}`,
@@ -2564,6 +2719,7 @@ const markdownLabels = {
               ),
           peerDelete === null ? null : renderPeerDeleteDialog(),
         tokenResetAsk ? renderTokenResetDialog() : null,
+        sshDialog === null ? null : renderSshDialog(),
         downloadCancelAsk === null ? null : renderDownloadCancelDialog(),
 
         editing === null ? null : h('div', { style: { ...styles.card, background: 'var(--dsh-surface-weak, #fafafa)' } },
@@ -2979,6 +3135,128 @@ const markdownLabels = {
         )
       }
 
+      /** 对端 SSH 状态徽标：未检测 / 不可达 / 版本过旧 / 未安装 / 未开启 / 已开启。 */
+      function sshPeerBadgeOf(peer) {
+        const reported = sshPeers[peer.id]
+        if (reported === undefined) return { text: '未检测', color: T.ter, usable: false }
+        if (reported.reachable === false) return { text: '不可达', color: '#c0392b', usable: false, hint: reported.reason }
+        if (reported.outdated === true) return { text: '版本过旧', color: '#b26a00', usable: false, hint: '对端插件版本较早，没有 SSH 状态接口' }
+        if (reported.running === true) {
+          const version = typeof reported.version === 'string' && reported.version !== '' ? ` ${reported.version}` : ''
+          return { text: '已开启', color: '#1a7f37', usable: true, hint: `sshd${version}，端口 ${reported.port ?? 22}` }
+        }
+        if (reported.installed === true) return { text: '未开启', color: '#b26a00', usable: false, hint: '对端装了 sshd 但没在运行，请在那边一键开启' }
+        return { text: '未安装', color: T.ter, usable: false, hint: '对端还没有 OpenSSH Server' }
+      }
+
+      /** 节点表里的 SSH 状态格：状态点 + 文字，悬停给一句细节。 */
+      function sshPeerCell(peer) {
+        const badge = sshPeerBadgeOf(peer)
+        return h('span', { style: { ...styles.sshBadge, color: badge.color }, title: badge.hint },
+          h('span', { style: styles.sshDot }),
+          badge.text)
+      }
+
+      /** 节点表里的「连接」钮：对端 SSH 没开就置灰，并用 title 说明原因。 */
+      function sshConnectButton(peer) {
+        const badge = sshPeerBadgeOf(peer)
+        return h('button', {
+          style: badge.usable ? styles.tableAction : { ...styles.tableAction, cursor: 'default', opacity: 0.5 },
+          disabled: !badge.usable,
+          title: badge.usable ? `用 SSH 连到 ${peer.name ?? peer.host}` : (badge.hint ?? '对端 SSH 不可用'),
+          onClick: () => openSshDialog(peer),
+        }, '连接')
+      }
+
+      /**
+       * 本机 SSH 服务端卡片：只读状态 + 一个「一键开启」。
+       * 状态全部来自 Host 的只读探测；开启动作由 Host 拉起一次管理员授权后回填结果。
+       */
+      function renderSshCard() {
+        const badge = sshLocalBadge()
+        const local = sshLocal ?? {}
+        const supported = local.supported !== false
+        const running = local.running === true
+        const installed = local.installed === true
+        const enabling = sshBusy === 'enable'
+        const probing = sshBusy === 'status'
+        const port = local.port ?? 22
+        const version = typeof local.version === 'string' && local.version !== '' ? local.version : '—'
+        const source = local.source === 'github' ? 'GitHub 版' : local.source === 'inbox' ? '系统内置' : '—'
+        const hosts = (local.addresses ?? [])
+          .filter((item) => typeof item === 'string' && item !== '')
+          .map((item) => item.split(' ')[0])
+        const endpoints = hosts.length === 0 ? [`${local.user ?? '—'}@本机地址:${port}`] : hosts.map((item) => `${local.user ?? '—'}@${item}:${port}`)
+
+        const action = running
+          ? h('button', {
+              style: probing ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
+              disabled: probing,
+              onClick: () => void refreshSsh(),
+            }, probing ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检测中') : '重新检测')
+          : h('button', {
+              style: supported && !enabling ? { ...styles.primary, width: 88 } : { ...styles.primary, width: 88, cursor: 'default', opacity: 0.7 },
+              disabled: !supported || enabling,
+              onClick: () => void enableSsh(),
+            }, enabling
+              ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '开启中')
+              : installed ? '开启' : '一键开启')
+
+        return h('div', { style: styles.card },
+          h('div', { style: styles.row },
+            h('h3', { style: styles.title },
+              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { display: 'inline-flex', color: T.ter } }, terminalGlyph(15)),
+                'SSH')),
+            h('span', { style: { ...styles.sshBadge, color: badge.color } },
+              h('span', { style: styles.sshDot }),
+              badge.text),
+            h('div', { style: { flex: 1 } }),
+            action,
+          ),
+          running
+            ? h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '连接'),
+                h('span', { style: styles.addressList },
+                  endpoints.map((item) => {
+                    const done = copiedAddress === item
+                    return h('span', { key: item, style: styles.addressChip },
+                      h('span', { style: styles.mono }, item),
+                      h('button', {
+                        type: 'button',
+                        title: done ? '已复制' : '复制',
+                        'aria-label': done ? `已复制 ${item}` : `复制 ${item}`,
+                        style: done ? styles.addressCopyDone : styles.addressCopy,
+                        onClick: () => void copyAddress(item),
+                      }, done ? checkGlyph(13) : copyGlyph(13)))
+                  }),
+                ),
+              )
+            : null,
+          running
+            ? h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '版本'),
+                h('span', { style: styles.mono }, `${source} ${version}`),
+                h('span', { style: styles.muted }, '认证'),
+                h('span', { style: styles.mono }, local.managedBlock === true ? '密码 + 公钥' : '系统默认'),
+                h('span', { style: styles.muted }, '防火墙'),
+                h('span', { style: styles.mono },
+                  local.firewallManaged === true || local.firewallOpenSSH === true ? '已放行' : '未放行'),
+              )
+            : null,
+          local.detected === false
+            ? h('div', { style: styles.error }, `SSH 状态检测失败：${local.reason ?? '未知原因'}`)
+            : null,
+          h('div', { style: styles.gatewayHint }, !supported
+            ? '本机不是 Windows，暂不支持一键开启；这类主机请用系统包管理器自行安装 sshd。'
+            : running
+              ? '本机已作为 SSH 服务端就绪：对方用系统自带的 ssh 客户端即可连入（用户名 + Windows 账户密码）。'
+              : installed
+                ? 'sshd 已安装但没在运行：点「开启」会启动服务并设为自动，再补齐受管配置与防火墙。'
+                : '点「一键开启」会经由系统能力安装 OpenSSH Server、启动服务、写入受管配置与防火墙规则；中途需要一次管理员授权。'),
+        )
+      }
+
       /** 相对时间（原生左栏口径：刚刚 / N分钟 / N小时 / N天，超一周给日期）。 */
       function relativeTimeText(value) {
         if (value === 0 || value === '' || value === null || value === undefined) return ''
@@ -2991,7 +3269,6 @@ const markdownLabels = {
         if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}天`
         return new Date(stamp).toLocaleDateString()
       }
-
       /**
        * 树行的通用外壳：缩进按层级、右侧列固定不挤。行本体是 div（行内还要放按钮，
        * 原生这两层也是 div + role=button），键盘 Enter/Space 与点击同效。
@@ -6887,6 +7164,68 @@ const markdownLabels = {
           h('button', { style: styles.ghostButton, onClick: onClose }, '×'))
       }
 
+      /** SSH 连接弹窗：填凭据 → 建会话 → 在同一会话上跑一次保活命令。 */
+      function renderSshDialog() {
+        const dialog = sshDialog
+        const close = closeSshDialog
+        const connected = dialog.sessionId !== ''
+        const connecting = sshBusy === 'connect'
+        const checking = sshBusy === 'exec'
+
+        const body = connected
+          ? h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '会话'),
+                h('span', { style: styles.mono }, `${dialog.username}@${dialog.host}:${dialog.port}`),
+                h('span', { style: { ...styles.sshBadge, color: '#1a7f37' } }, h('span', { style: styles.sshDot }), '已连接'),
+              ),
+              h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '主机密钥'),
+                h('span', { style: { ...styles.mono, wordBreak: 'break-all' } }, dialog.fingerprint === '' ? '—' : dialog.fingerprint),
+              ),
+              h('div', { style: styles.row },
+                h('button', {
+                  style: checking ? { ...styles.tableAction, width: 96, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 96 },
+                  disabled: checking,
+                  onClick: () => void checkSshAlive(),
+                }, checking ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检测中') : '检测可用性'),
+                h('span', { style: styles.gatewayHint }, '在同一条会话上执行一次 echo 保活命令，返回码 0 即链路可用。'),
+              ),
+              dialog.output === null
+                ? null
+                : h('pre', { style: styles.sshOutput },
+                    `${dialog.output.ok ? '✓' : '✗'} ${dialog.output.command}\n`
+                    + `${(dialog.output.stdout ?? '').trim() === '' ? '(无输出)' : String(dialog.output.stdout).trim()}\n`
+                    + `${(dialog.output.stderr ?? '').trim() === '' ? '' : String(dialog.output.stderr).trim()}\n`
+                    + `退出码 ${dialog.output.code ?? '—'}　耗时 ${dialog.output.elapsedMs ?? '—'}ms`),
+            )
+          : h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.row },
+                field('用户名', dialog.username, (value) => { setSshDialog({ ...dialog, username: value, error: '' }) }, { width: 180, required: true, placeholder: 'Windows 账户名' }),
+                field('端口', dialog.port, (value) => { setSshDialog({ ...dialog, port: value.replace(/[^\d]/gu, ''), error: '' }) }, { width: 100, required: true }),
+              ),
+              field('密码', dialog.password, (value) => { setSshDialog({ ...dialog, password: value, error: '' }) }, { width: '100%', required: true, mono: true, type: 'password' }),
+              h('div', { style: styles.gatewayHint }, '连的是对方 Windows 账户的用户名与密码，只用于这一次会话，不会落盘。'),
+              dialog.error === '' ? null : h('div', { style: styles.error }, dialog.error),
+            )
+
+        const footer = connected
+          ? h('div', { style: styles.permDialogFooter },
+              h('button', { style: styles.darkButton, onClick: close }, '断开'))
+          : h('div', { style: styles.permDialogFooter },
+              h('button', { style: styles.permCancel, onClick: close }, '取消'),
+              h('button', {
+                style: connecting ? { ...styles.darkButton, cursor: 'default', opacity: 0.7 } : styles.darkButton,
+                disabled: connecting,
+                onClick: () => void connectSsh(),
+              }, connecting ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '连接中') : '连接'))
+
+        return dialogShell(close, 'min(440px, 100%)',
+          dialogHead(h('span', { style: { display: 'inline-flex', color: T.ter } }, terminalGlyph(15)), `SSH · ${dialog.label === '' ? '节点' : dialog.label}`, close),
+          body,
+          footer)
+      }
+
       /** 导出的提示弹窗（与原生一致：标题 + 说明 + 关闭）。 */
       function renderExportNotice() {
         const close = () => setExportNotice(null)
@@ -7410,6 +7749,7 @@ const markdownLabels = {
             ...(invalid ? styles.inputInvalid : null),
           },
           value: value ?? '',
+          type: options.type ?? 'text',
           placeholder: options.placeholder ?? '',
           'aria-required': options.required === true ? 'true' : undefined,
           onChange: (event) => onChange(event.target.value),

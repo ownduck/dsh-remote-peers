@@ -371,6 +371,14 @@ export function toBottomGlyph() {
     h('path', { d: 'M4 6.4L8 10.4L12 6.4' }))
 }
 
+/** SSH 区域用的终端图标：圆角方框 + 提示符与光标（regular 线重 1）。 */
+export function terminalGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+    h('rect', { x: 1.5, y: 2.5, width: 13, height: 11, rx: 2 }),
+    h('path', { d: 'M4.5 6.2L6.6 8.2L4.5 10.2' }),
+    h('path', { d: 'M8.6 10.2H11.4' }))
+}
+
 /** 「+」控件图标：照搬 ui-primitives plus-outline（16px、stroke 1）。 */
 export function plusGlyph() {
   return h('svg', {

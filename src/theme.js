@@ -149,6 +149,11 @@ export const styles = {
   /** 连接码：一行等宽、过长省略，右侧留给复制钮。 */
   gatewayCode: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #4b5563)' },
   gatewayHint: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
+  /** SSH 状态徽标：与网关角标同一档，只多一个状态点。 */
+  sshBadge: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, height: 18, padding: '0 6px', borderRadius: 4, background: 'var(--dsw-alias-fill-tag, #eef1f6)', fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
+  sshDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'currentColor' },
+  /** 保活命令的输出：等宽、可换行、最多 160 高。 */
+  sshOutput: { boxSizing: 'border-box', margin: '4px 0 0', padding: '8px 12px', borderRadius: 8, background: 'var(--dsw-alias-bg-sunken, #f6f7f9)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, #4b5563)', whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 160, overflow: 'auto' },
   /** 连接方式小节标题：比卡片主标题低一级，和状态文字同一行。 */
   modeTitle: { flex: 'none', margin: 0, fontSize: 13.5, fontWeight: 500, color: 'var(--dsw-alias-label-primary, #1f2329)' },
   /** 两种连接方式之间的分隔线：0.5px，与原生 separator 同色。 */
