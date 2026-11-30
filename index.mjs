@@ -965,14 +965,17 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 向每个已知网关节点公告本机身份，并把对方回的名单扩成节点。
-   * 加入方知道建网方的地址与口令、建网方却不知道加入方，这条公告就是补平那半边：
-   * 谁先有记录谁先喊话；喊到之后双方名单里都有对方（本机自己除外），多台加入者之间也互相有转发口。
+   * 向已知网关节点公告本机身份，并把对方回的名单扩成节点。
+   * 只喊建网方（虚拟地址固定 `.1`）：其余节点从建网方的名单里拿，避免 N 个节点互喊成 N²。
+   * 建网方自己不用喊，它靠收公告与推送把名单发给别人。
    */
   async function syncGatewayPresence() {
     if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
+    const hub = `${GATEWAY.ipv4Prefix}1`
+    if (gateway.vip === hub) return
     const self = selfIdentity()
-    const targets = peers.filter((item) => item.via === 'gateway')
+    const targets = peers.filter((item) => item.via === 'gateway' && item.gateway.vip === hub)
+    if (targets.length === 0) return
     for (const target of targets) {
       try {
         // 走本地转发口，别用虚拟地址：内核没开 TUN，虚拟地址在本机不可路由。
@@ -988,6 +991,28 @@ export function apply(ctx, config = {}) {
         for (const node of nodes) await ensureGatewayPeer(node)
       } catch {
         // 对端暂时不可达（重启中/未启动）：名单留给下一轮，不刷日志。
+      }
+    }
+  }
+
+  /**
+   * 名单有变化时主动推给其他节点：新节点加入只需建网方推一遍，
+   * 别人不用等下一轮公告，也不必彼此直呼。
+   */
+  async function pushRoster(excludeId) {
+    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
+    const nodes = gatewayRoster()
+    for (const target of peers) {
+      if (target.id === excludeId || target.via !== 'gateway') continue
+      try {
+        await fetch(`http://127.0.0.1:${target.port}/remote-peers/roster`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [TOKEN_HEADER]: target.token },
+          body: JSON.stringify({ nodes }),
+          signal: AbortSignal.timeout(6000),
+        })
+      } catch {
+        // 对端离线：它下次公告时自然补齐。
       }
     }
   }
@@ -3001,8 +3026,19 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       }
       await ensureGatewayPeer(entry)
       logger.info('remote-peers: 网关节点接入 %s（%s:%d）', entry.name, entry.vip, entry.port)
+      // 名单变了：立刻推给其他节点，别让他们等到下一轮。
+      void pushRoster(entry.id)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/roster' && method === 'POST') {
+      const body = await readJsonBody(req).catch(() => undefined)
+      const nodes = Array.isArray(body?.nodes) ? body.nodes.map(announceEntry).filter((node) => node !== undefined) : []
+      for (const node of nodes) await ensureGatewayPeer(node)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/roster-ack', count: nodes.length }))
       return
     }
 

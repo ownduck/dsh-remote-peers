@@ -66,6 +66,18 @@ if (guestRow.gateway.vip !== '10.126.126.166') throw new Error('来客的虚拟�
 const roster = await (await fetch(`${base}/remote-peers/roster`, { headers: { 'x-dsh-lan-token': token } })).json()
 if (roster.nodes.length !== 2) throw new Error('roster 接口与公告口径不一致')
 
+// 建网方推名单：一次推两条，接收方各自落地，不必两两互喊。
+const pushed = await post('/remote-peers/roster', {
+  nodes: [
+    { id: 'probe-guest', name: 'CHINAMI-GMLCIL5', vip: '10.126.126.166', port: 35776, token: 'guest-token-0123456789abcdef' },
+    { id: 'probe-guest-2', name: 'NODE-C', vip: '10.126.126.77', port: 35776, token: 'guest-token-0123456789abcdef' },
+  ],
+})
+const pushedBody = await pushed.json()
+const afterPush = (await handler('peers/list', {}, undefined)).value.peers
+console.log('推送 HTTP:', pushed.status, '|', JSON.stringify(pushedBody), '| 节点数:', afterPush.length)
+if (pushed.status !== 200 || afterPush.length !== 2) throw new Error('推送名单没有全部落地')
+
 const bad = await post('/remote-peers/announce', { id: 'x', vip: '', port: 0, token: 'short' })
 console.log('坏公告 HTTP:', bad.status)
 
