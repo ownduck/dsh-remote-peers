@@ -2703,8 +2703,7 @@ const markdownLabels = {
                 )),
                 h('tbody', null, shownPeers.map((peer) => h('tr', { key: peer.id },
                   h('td', { style: styles.td },
-                    peer.name === undefined || peer.name === '' ? h('span', { style: styles.muted }, '（未命名）') : peer.name,
-                    peer.via === 'gateway' ? h('span', { style: styles.gatewayBadge, title: '经跨域网关接入' }, '网关') : null),
+                    peer.name === undefined || peer.name === '' ? h('span', { style: styles.muted }, '（未命名）') : peer.name),
                   h('td', { style: { ...styles.td, ...styles.mono } }, peer.via === 'gateway'
                     ? `${peer.gateway?.vip ?? ''}:${peer.gateway?.port ?? ''}`
                     : `${peer.host}:${peer.port}`),
