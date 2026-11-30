@@ -2201,15 +2201,23 @@ const markdownLabels = {
         addressCopiedTimer.current = setTimeout(() => setCopiedAddress(''), 1400)
       }, [])
 
+      /** 「192.168.5.159 (WLAN)」→ 地址与网卡名分开，复制仍只给地址。 */
+      const splitAddress = (raw) => {
+        const match = /^(\S+)\s+\((.+)\)$/.exec(String(raw).trim())
+        return match === null ? { host: String(raw).trim().split(' ')[0], iface: '' } : { host: match[1], iface: match[2] }
+      }
+
       /** 一串「地址:端口 + 复制钮」：局域网卡和节点 SSH 卡共用同一副样貌。 */
-      const addressChips = (hosts, port) => (hosts.length === 0
+      const addressChips = (items, port) => (items.length === 0
         ? h('span', { style: styles.muted }, '未检测到非回环网卡')
         : h('span', { style: styles.addressList },
-            hosts.map((host) => {
+            items.map((raw) => {
+              const { host, iface } = splitAddress(raw)
               const address = `${host}:${port}`
               const done = copiedAddress === address
               return h('span', { key: address, style: styles.addressChip },
                 h('span', { style: styles.mono }, address),
+                iface === '' ? null : h('span', { style: { ...styles.muted, fontSize: 11 } }, iface),
                 h('button', {
                   type: 'button',
                   title: done ? '已复制' : '复制',
@@ -3061,7 +3069,7 @@ const markdownLabels = {
           lanEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '监听'),
-                addressChips((status?.addresses ?? []).map((item) => item.split(' ')[0]), status?.port ?? 0),
+                addressChips(status?.addresses ?? [], status?.port ?? 0),
               )
             : h('div', { style: styles.gatewayHint }, '启用后本机才开始监听，局域网里的其它机器才能用下面的地址与密钥接入。'),
           lanEnabled
@@ -3215,7 +3223,6 @@ const markdownLabels = {
         const access = SSH_ACCESS_OPTIONS.some((option) => option.id === local.access) ? local.access : 'workspace'
         const hosts = (local.addresses ?? [])
           .filter((item) => typeof item === 'string' && item !== '')
-          .map((item) => item.split(' ')[0])
 
         const action = h('button', {
           style: !switching ? { ...styles.tableAction, width: 64 } : { ...styles.tableAction, width: 64, cursor: 'default', opacity: 0.7 },
