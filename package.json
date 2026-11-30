@@ -71,7 +71,8 @@
     "build": "node ./scripts/build.mjs",
     "probe": "node ./probes/probe-render-page.mjs",
     "audit": "node ./scripts/audit-dead.mjs src/client.js && node ./scripts/audit-dupe.mjs src/client.js",
-    "prepublishOnly": "node ./scripts/build.mjs"
+    "prepublishOnly": "node ./scripts/build.mjs",
+    "pack": "node ./scripts/pack.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
