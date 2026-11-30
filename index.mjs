@@ -246,6 +246,10 @@ export function apply(ctx, config = {}) {
           return ok(rotateToken())
         case 'peers/list':
           return ok({ peers })
+        case 'peers/sync':
+          // 手动刷新：不等下一轮 3 秒，立刻读内核表、补转发口，再回最新清单。
+          await syncGatewayNodes()
+          return ok({ peers })
         case 'pin/list':
           return ok({ pinned })
         case 'pin/set': {

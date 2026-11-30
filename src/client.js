@@ -2312,6 +2312,26 @@ const markdownLabels = {
         if (await gatewayAction('gateway/join', { code }, '加入')) setGatewayInput('')
       }, [gatewayInput, gatewayAction])
 
+      /**
+       * 主动刷新：让 Host 立刻读一次内核表（顺带补齐转发口），
+       * 再把面板的节点表、左栏固定入口和网关状态都对齐到这份最新清单。
+       */
+      const refreshPeers = useCallback(async () => {
+        setBusy('peers')
+        setError('')
+        try {
+          const list = await call('peers/sync')
+          const incoming = list.peers ?? []
+          setPeers(incoming)
+          if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(incoming, mode))
+          await call('gateway/status').then(setGateway).catch(() => {})
+        } catch (failure) {
+          setError(`刷新失败：${errorText(failure)}`)
+        } finally {
+          setBusy('')
+        }
+      }, [call, mode, onPeersChanged])
+
       const checkPeer = useCallback(async (id) => {
         setBusy(`ping:${id}`)
         try {
@@ -2704,6 +2724,12 @@ const markdownLabels = {
             mode === 'lan'
               ? h('button', { style: styles.primary, onClick: () => setEditing({ name: '', host: '', port: '', token: '' }) }, '添加')
               : null,
+            h('button', {
+              style: busy === 'peers' ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
+              disabled: busy === 'peers',
+              title: '刷新节点列表',
+              onClick: () => void refreshPeers(),
+            }, busy === 'peers' ? spinnerGlyph(12) : refreshGlyph(13)),
           ),
           shownPeers.length === 0
             ? h('div', { style: styles.muted }, emptyText)
@@ -2758,9 +2784,7 @@ const markdownLabels = {
                   ),
                 ))),
               ),
-          shownPeers.length === 0 ? null : h('div', { style: styles.muted }, `点行首图钉可把节点固定到左栏；左栏只列固定过的${PEER_NOUN}。`),
-          peerDelete === null ? null : renderPeerDeleteDialog(),
-        tokenResetAsk ? renderTokenResetDialog() : null,
+          peerDelete === null ? null : renderPeerDeleteDialog(),        tokenResetAsk ? renderTokenResetDialog() : null,
         sshDialog === null ? null : renderSshDialog(),
         downloadCancelAsk === null ? null : renderDownloadCancelDialog(),
 
