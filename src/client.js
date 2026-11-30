@@ -2740,7 +2740,8 @@ const markdownLabels = {
                       pin === undefined ? null : h('button', {
                         style: pinnedPeerIds.has(peer.id) ? styles.pinActionOn : styles.pinAction,
                         title: pinnedPeerIds.has(peer.id) ? '已固定到左栏，点击取消' : '固定到左栏',
-                        onClick: () => void pin.set(peer.id, !pinnedPeerIds.has(peer.id)),
+                        onClick: () => void pin.set(peer.id, !pinnedPeerIds.has(peer.id))
+                          .catch((failure) => setError(`固定到左栏失败：${errorText(failure)}`)),
                       }, pinGlyph(14, pinnedPeerIds.has(peer.id))),
                       h('button', {
                         style: styles.tableAction,
