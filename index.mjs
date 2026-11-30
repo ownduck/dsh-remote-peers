@@ -1347,7 +1347,7 @@ export function apply(ctx, config = {}) {
     const MISSING = 2
     const EOF = 1
 
-    /** 打开标志：远端 pflags → node fs 的 flag 字符串。 */
+    /** 打开标志：远端 pflags → node fs 的 flag 字符串。`CREAT` 不带 `TRUNC` 时要保留原内容，用 `r+` 而不是 `a`（`a` 会忽略 offset 一路追加）。 */
     const openFlag = (pflags) => {
       const WRITE = 0x02
       const APPEND = 0x04
@@ -1356,7 +1356,7 @@ export function apply(ctx, config = {}) {
       const EXCL = 0x20
       if ((pflags & TRUNC) !== 0) return 'w'
       if ((pflags & APPEND) !== 0) return 'a'
-      if ((pflags & CREAT) !== 0) return (pflags & EXCL) !== 0 ? 'wx' : 'a'
+      if ((pflags & CREAT) !== 0) return (pflags & EXCL) !== 0 ? 'wx' : 'r+'
       if ((pflags & WRITE) !== 0) return 'r+'
       return 'r'
     }
@@ -1373,7 +1373,11 @@ export function apply(ctx, config = {}) {
         sftp.status(reqid, DENIED)
         return
       }
-      fsp.open(path, openFlag(pflags)).then((handle) => {
+      fsp.open(path, openFlag(pflags)).catch((error) => {
+        // `r+` 只在文件已存在时成立；OpenSSH 的 scp 先 `CREAT` 打开，新文件要退回 `w` 建出来。
+        if (error?.code === 'ENOENT' && openFlag(pflags) === 'r+') return fsp.open(path, 'w')
+        throw error
+      }).then((handle) => {
         seq += 1
         handles.set(String(seq), { kind: 'file', handle, path })
         sftp.handle(reqid, Buffer.from(String(seq)))
@@ -1403,6 +1407,15 @@ export function apply(ctx, config = {}) {
       handles.delete(handle.toString())
       if (entry.kind === 'file') entry.handle.close().then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
       else sftp.status(reqid, 0)
+    })
+
+    // 客户端发 EOF 表示它不再发请求了；这里必须把通道收掉，否则 OpenSSH 的 scp/sftp 会一直挂着等我们关闭。
+    sftp.on('end', () => {
+      for (const entry of handles.values()) {
+        if (entry.kind === 'file') entry.handle.close().catch(() => undefined)
+      }
+      handles.clear()
+      try { sftp.end() } catch { /* 通道已经关了 */ }
     })
 
     sftp.on('OPENDIR', (reqid, filename) => {
@@ -1527,7 +1540,18 @@ export function apply(ctx, config = {}) {
       Promise.all(steps).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
     })
 
-    sftp.on('FSETSTAT', (reqid) => { sftp.status(reqid, 0) })
+    sftp.on('FSETSTAT', (reqid, handle, attrs) => {
+      const entry = entryOf(handle)
+      if (entry === undefined || entry.kind !== 'file') { sftp.status(reqid, FAILURE); return }
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      // OpenSSH 的 scp 用 `FSETSTAT size` 来截断目标文件，忽略它就会把旧内容留在前面。
+      const steps = []
+      if (attrs?.size !== undefined) steps.push(entry.handle.truncate(attrs.size))
+      if (attrs?.atime !== undefined || attrs?.mtime !== undefined) {
+        steps.push(entry.handle.utimes(attrs.atime ?? attrs.mtime ?? 0, attrs.mtime ?? attrs.atime ?? 0))
+      }
+      Promise.all(steps).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+    })
   }
 
   /** 起内置 SSH 服务端；认证只认共享密钥（用户名随意，口令 = 本机 token）。 */
