@@ -3093,7 +3093,7 @@ const markdownLabels = {
           gatewayEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '虚拟地址'),
-                h('span', { style: styles.mono }, gateway?.vip === '' ? '—' : gateway.vip),
+                h('span', { style: styles.mono }, gateway?.vip === '' ? '—' : `${gateway.vip}:${status?.port ?? 0}`),
                 h('span', { style: styles.muted }, '网络'),
                 h('span', { style: styles.mono }, gateway?.networkName === '' ? '—' : gateway.networkName),
               )
