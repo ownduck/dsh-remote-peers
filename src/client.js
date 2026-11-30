@@ -369,6 +369,8 @@ const markdownLabels = {
       const [peerFormError, setPeerFormError] = useState('')
       /** 局域网地址逐条复制的回执：记下刚复制的那一条。 */
       const [copiedAddress, setCopiedAddress] = useState('')
+      /** 需要确认的破坏性动作：关闭连接方式、切到完全权限。 */
+      const [confirmAsk, setConfirmAsk] = useState(null)
       /** 「打开 / 显示位置」的结果提示：动作发生在对端桌面，本机必须给一句回执。 */
       const [openNotice, setOpenNotice] = useState(null)
       const openNoticeTimer = useRef(0)
@@ -2695,6 +2697,8 @@ const markdownLabels = {
 
         error === '' ? null : h('div', { style: styles.error }, error),
 
+        renderConfirmAsk(),
+
         isFocused ? null : renderConnectionModes(),
         isFocused ? null : renderSshCard(),
 
@@ -3037,7 +3041,12 @@ const markdownLabels = {
             ? h('button', {
                 style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
                 disabled: busyHere,
-                onClick: () => void gatewayAction('gateway/disable', {}, '关闭'),
+                onClick: () => setConfirmAsk({
+                  title: '关闭跨域网关？',
+                  body: '关闭后本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留，重新启用即可恢复。',
+                  confirmLabel: '关闭',
+                  run: () => gatewayAction('gateway/disable', {}, '关闭'),
+                }),
               }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中') : '关闭')
             : !downloaded
               ? h('button', {
@@ -3058,7 +3067,14 @@ const markdownLabels = {
                 ? (lanBusyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 })
                 : (lanBusyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary),
               disabled: lanBusyHere || refreshing,
-              onClick: () => void lanAction(lanEnabled ? 'lan/disable' : 'lan/enable', lanEnabled ? '关闭' : '启用'),
+              onClick: () => (lanEnabled
+                ? setConfirmAsk({
+                    title: '关闭局域网连接？',
+                    body: '关闭后本机停止监听，正在连着的节点会断开；节点记录会保留，重新启用即可恢复。',
+                    confirmLabel: '关闭',
+                    run: () => lanAction('lan/disable', '关闭'),
+                  })
+                : void lanAction('lan/enable', '启用')),
             }, lanBusyHere
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中')
               : (lanEnabled ? '关闭' : '启用')),
@@ -3186,6 +3202,28 @@ const markdownLabels = {
         }, '连接')
       }
 
+      /** 破坏性动作的确认：关闭一种连接方式、切到完全权限，都先问一句再动手。 */
+      function renderConfirmAsk() {
+        if (confirmAsk === null) return null
+        const close = () => setConfirmAsk(null)
+        const run = () => {
+          const action = confirmAsk.run
+          setConfirmAsk(null)
+          void action()
+        }
+        return dialogShell(close, null,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), confirmAsk.title, close),
+            h('div', { style: styles.permDialogBody },
+              h('p', { style: { margin: 0 } }, confirmAsk.body),
+            ),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
+            h('button', { style: styles.permConfirm, onClick: run }, confirmAsk.confirmLabel),
+          ))
+      }
+
       /**
        * 本机节点 SSH 卡片：一个开关 + 监听地址。
        * 打开就是在插件进程里起一个 SSH 服务端，没有安装、没有管理员授权。
@@ -3241,7 +3279,18 @@ const markdownLabels = {
                   key: option.id,
                   style: active ? styles.segOn : styles.segOff,
                   disabled: sshBusy === 'access',
-                  onClick: () => void setSshAccess(option.id),
+                  onClick: () => {
+                    if (option.id === 'full' && !active) {
+                      setConfirmAsk({
+                        title: '启用完全权限？',
+                        body: '完全权限下，任何拿到本机密钥的人都能读写整台机器上的文件，不再限制在默认工作区。',
+                        confirmLabel: '启用完全权限',
+                        run: () => setSshAccess('full'),
+                      })
+                      return
+                    }
+                    void setSshAccess(option.id)
+                  },
                 }, option.label)
               })),
           ),

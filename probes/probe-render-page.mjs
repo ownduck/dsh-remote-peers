@@ -120,11 +120,14 @@ const exportsObject = captured.factory((name) => {
 
 let capturedMain = null
 let capturedPeerMain = null
+/** 记录每次 RPC 端点，用来断言「确认前没有真的动手」。 */
+const rpcCalls = []
 const ctx = {
   get: (name) => (name === 'connection'
     ? {
         rpc: {
           call: async (_scope, endpoint, payload) => {
+            rpcCalls.push(endpoint)
             if (endpoint === 'peers/list') return { ok: true, value: { peers } }
             if (endpoint === 'status') {
               return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45 en0'], token: 't'.repeat(43), allowedCidrs: ['192.168.0.0/16'] } }
@@ -196,6 +199,27 @@ const accessOff = nodesWhere(tree, (node) => node.type === 'button' && node.prop
 console.log('非当前权限不置灰:', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
 console.log('两种方式的状态都在:', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
 console.log('网关提示按已下载态给出:', hasText('内核已就绪') && !hasText('内核是独立的一步'))
+
+// 破坏性动作先确认：点「完全权限」只弹窗，不落盘。
+rpcCalls.length = 0
+findButton(tree, '完全权限').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+console.log('完全权限先弹确认:', hasText('启用完全权限？'), '| 确认前没调接口:', !rpcCalls.includes('ssh/access'))
+findButton(tree, '启用完全权限').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+console.log('确认后才切档:', rpcCalls.includes('ssh/access'))
+// 关闭连接方式同样先确认。
+rpcCalls.length = 0
+findButton(tree, '关闭').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+console.log('关闭先弹确认:', hasText('关闭局域网连接？') || hasText('关闭跨域网关？'), '| 确认前没调接口:', !rpcCalls.includes('lan/disable') && !rpcCalls.includes('gateway/disable'))
+findButton(tree, '取消').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+console.log('取消后回到原状:', !hasText('关闭局域网连接？') && !hasText('关闭跨域网关？'))
 
 const enterButton = findButton(tree, '进入')
 if (enterButton === undefined) throw new Error('管理页没有找到「进入」按钮')
