@@ -3082,7 +3082,6 @@ const markdownLabels = {
           lanEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '监听'),
-                h('span', { style: styles.mono }, `${status?.host ?? '0.0.0.0'}:${status?.port ?? '—'}`),
                 addressChips((status?.addresses ?? []).map((item) => item.split(' ')[0]), status?.port ?? 0),
               )
             : h('div', { style: styles.gatewayHint }, '启用后本机才开始监听，局域网里的其它机器才能用下面的地址与密钥接入。'),
@@ -3263,7 +3262,6 @@ const markdownLabels = {
           running
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '监听'),
-                h('span', { style: styles.mono }, `0.0.0.0:${port}`),
                 addressChips(hosts, port),
               )
             : null,
