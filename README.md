@@ -25,6 +25,8 @@ dsh plugin --profile desktop add dsh-remote-peers
 
 Restart DSH, then open the **Remote peers** entry in the sidebar.
 
+The package ships `ssh2` and its pure-JS dependencies inside its own `node_modules`, so a pnpm install runs no dependency build scripts and never asks to approve `cpu-features` or `ssh2` (the optional native crypto binding is absent; ssh2 falls back to its JS implementation).
+
 ```powershell
 dsh plugin --profile desktop remove dsh-remote-peers
 ```
