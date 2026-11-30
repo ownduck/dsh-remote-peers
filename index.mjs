@@ -773,7 +773,7 @@ export function apply(ctx, config = {}) {
       ? []
       : parseCliTable((await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)).stdout)
     const online = rows
-      .filter((row) => String(row.cost ?? '').toLowerCase() !== 'local')
+      .filter((row) => String(row.cost ?? '').toLowerCase() !== 'local' && String(row.ipv4 ?? '').trim() !== '')
       .map((row) => ({ vip: String(row.ipv4 ?? ''), host: String(row.hostname ?? ''), latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
     return {
       enabled: gateway.enabled,

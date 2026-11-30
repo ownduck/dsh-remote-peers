@@ -991,6 +991,30 @@ const markdownLabels = {
 
       useEffect(() => { void refresh() }, [refresh])
 
+      /**
+       * 网关内核是独立进程，节点随时进出：每 3 秒读一次状态，卡片跟着实际网络走。
+       * 只读 `gateway/status`（一次 cli 调用），不动节点清单，避免整页闪 busy。
+       */
+      useEffect(() => {
+        if (mode !== 'gateway') return undefined
+        let stopped = false
+        const tick = async () => {
+          if (stopped || document.visibilityState === 'hidden') return
+          try {
+            const next = await call('gateway/status')
+            if (!stopped) setGateway(next)
+          } catch (error) {
+            /* 内核刚重启时这一读会失败：保持上一次状态，等下一轮。 */
+            void error
+          }
+        }
+        const timer = setInterval(() => { void tick() }, 3000)
+        return () => {
+          stopped = true
+          clearInterval(timer)
+        }
+      }, [mode, call])
+
       /* 打开管理页就把当前方式下的节点问一遍 SSH 状态：连接按钮的可用性依赖它。 */
       useEffect(() => {
         const visible = peersForMode(peers, mode)
@@ -2954,7 +2978,8 @@ const markdownLabels = {
         const downloaded = gateway?.downloaded === true || gateway?.coreReady === true
         const downloading = gateway?.downloading === true
         const phase = gateway?.phase ?? 'off'
-        const online = (gateway?.online ?? []).length
+        // 内核的 peer 表里混着中转服务器（没有虚拟地址），只数真有地址的节点。
+        const online = (gateway?.online ?? []).filter((entry) => String(entry.vip ?? '') !== '').length
         const code = gateway?.code ?? ''
         const busyHere = gatewayBusy !== ''
 
