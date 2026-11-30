@@ -934,12 +934,23 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * 同步每 3 秒都跑；只有「这次为什么没产出节点」这类状态变化才记一行，避免刷日志。
+   */
+  let lastSyncSkip = ''
+  function skipSync(reason) {
+    if (lastSyncSkip === reason) return
+    lastSyncSkip = reason
+    mark(`同步跳过 ${reason}`)
+  }
+
+  /**
    * 唯一的节点发现：读内核 peer 表，按约定算出端口，给每个节点开一条本地转发口。
    * 零消息——谁在线只有内核知道，端口由虚拟地址算出、口令由 secret 派生，不需要彼此打招呼。
    * 内核以 `--no-tun` 运行，虚拟地址在本机不可路由，所以一律落在 `127.0.0.1:<转发口>`。
    */
   async function syncGatewayNodes() {
-    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
+    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return skipSync(`mode=${activeMode} phase=${gatewayPhase}`)
+    lastSyncSkip = ''
     const rows = await peerRows()
     const nodes = []
     for (const row of rows) {
@@ -964,6 +975,7 @@ export function apply(ctx, config = {}) {
     }))
     // 局域网那批原样保留；网关这批整块由内核表推导，节点消失即从列表消失。
     const next = [...peers.filter((item) => item.via !== 'gateway'), ...built]
+    if (built.length === 0 && rows.length > 0) skipSync(`内核行 ${rows.length} 全被过滤`)
     if (JSON.stringify(next) === JSON.stringify(peers)) return
     peers = next
     // 名单只在真变化时落一行：面板空着时，靠这行分辨是「内核没节点」还是「同步没跑」。
