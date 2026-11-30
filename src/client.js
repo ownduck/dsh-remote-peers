@@ -2722,12 +2722,19 @@ const markdownLabels = {
                     ? `${peer.gateway?.vip ?? ''}:${peer.gateway?.port ?? ''}`
                     : `${peer.host}:${peer.port}`),
                   h('td', { style: { ...styles.td, ...styles.statusCell }, title: ping[peer.id]?.ok === false ? `不可用：${ping[peer.id].reason}` : undefined },
-                    ping[peer.id] === undefined
-                      ? h('span', { style: styles.muted }, '未检测')
-                      : ping[peer.id].ok
-                        ? h('span', { style: { color: '#1a7f37' } }, '在线')
-                        : h('span', { style: styles.error }, `不可用：${ping[peer.id].reason}`)),
-                  h('td', { style: { ...styles.td, width: 96 } }, sshPeerCell(peer)),
+                    h('div', { style: styles.cellActions },
+                      ping[peer.id] === undefined
+                        ? h('span', { style: styles.muted }, '未检测')
+                        : ping[peer.id].ok
+                          ? h('span', { style: { color: '#1a7f37' } }, '在线')
+                          : h('span', { style: styles.error }, `不可用：${ping[peer.id].reason}`),
+                      h('button', {
+                        style: busy === `ping:${peer.id}` ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
+                        disabled: busy === `ping:${peer.id}`,
+                        title: '检测连通性',
+                        onClick: () => void checkPeer(peer.id),
+                      }, busy === `ping:${peer.id}` ? spinnerGlyph(12) : gaugeGlyph(13)))),
+                  h('td', { style: { ...styles.td, width: 128 } }, sshPeerCell(peer)),
                   h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
                     h('div', { style: styles.tableActions },
                       pin === undefined ? null : h('button', {
@@ -2743,15 +2750,7 @@ const markdownLabels = {
                           setSessions([])
                           void loadSessions(peer.id)
                         },
-                      }, '进入'),
-                      sshConnectButton(peer),
-                      h('button', {
-                        style: busy === `ping:${peer.id}` ? { ...styles.tableAction, cursor: 'default', opacity: 0.7 } : styles.tableAction,
-                        disabled: busy === `ping:${peer.id}`,
-                        onClick: () => void checkPeer(peer.id),
-                      }, busy === `ping:${peer.id}`
-                        ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检测中')
-                        : '检测'),
+                      }, '会话'),
                       peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
                       h('button', { style: styles.tableAction, onClick: () => setPeerDelete(peer) }, '删除'),
                     ),
@@ -3198,23 +3197,19 @@ const markdownLabels = {
         return { text: '未开启', color: T.ter, usable: false, hint: '对端没有打开节点 SSH 开关' }
       }
 
-      /** 节点表里的 SSH 状态格：状态点 + 文字，悬停给一句细节。 */
+      /** 节点表里的 SSH 格：状态点 + 文字，右侧一个连接钮（终端图标）。 */
       function sshPeerCell(peer) {
         const badge = sshPeerBadgeOf(peer)
-        return h('span', { style: { ...styles.sshBadge, color: badge.color }, title: badge.hint },
-          h('span', { style: styles.sshDot }),
-          badge.text)
-      }
-
-      /** 节点表里的「连接」钮：对端没开就置灰，并用 title 说明原因。 */
-      function sshConnectButton(peer) {
-        const badge = sshPeerBadgeOf(peer)
-        return h('button', {
-          style: badge.usable ? styles.tableAction : { ...styles.tableAction, cursor: 'default', opacity: 0.5 },
-          disabled: !badge.usable,
-          title: badge.usable ? `连到 ${peer.name ?? peer.host}` : (badge.hint ?? '对端节点 SSH 不可用'),
-          onClick: () => void connectSshPeer(peer),
-        }, '连接')
+        return h('div', { style: styles.cellActions },
+          h('span', { style: { ...styles.sshBadge, color: badge.color }, title: badge.hint },
+            h('span', { style: styles.sshDot }),
+            badge.text),
+          h('button', {
+            style: badge.usable ? styles.iconAction : { ...styles.iconAction, cursor: 'default', opacity: 0.5 },
+            disabled: !badge.usable,
+            title: badge.usable ? `连到 ${peer.name ?? peer.host}` : (badge.hint ?? '对端节点 SSH 不可用'),
+            onClick: () => void connectSshPeer(peer),
+          }, terminalGlyph(13)))
       }
 
       /** 破坏性动作的确认：关闭一种连接方式、切到完全权限，都先问一句再动手。 */

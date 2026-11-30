@@ -103,6 +103,9 @@ export const styles = {
   /* 图钉开关：固定到左栏 / 已固定。与同排动作钮同高，方形不占宽度。 */
   pinAction: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-text-muted, #8a8a8a)' },
   pinActionOn: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid transparent', background: 'var(--dsh-accent-weak, #eaf1ff)', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-accent, #1f6feb)' },
+  /* 格子内的图标钮：「状态」旁检测、「SSH」旁连接。比动作钮小一号，贴文字右缘。 */
+  cellActions: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  iconAction: { boxSizing: 'border-box', width: 24, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 6, cursor: 'pointer', color: 'var(--dsh-text-secondary, #4b5563)' },
   /* 状态列定宽：在线 ↔ 不可用：<原因> 切换时不再让整张表重排；过长原因省略，全文挂 title。 */
   statusCell: { width: 200, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
   primary: { border: '1px solid transparent', background: 'var(--dsh-accent, #1f6feb)', color: '#fff', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
