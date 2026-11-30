@@ -964,7 +964,10 @@ export function apply(ctx, config = {}) {
     }))
     // 局域网那批原样保留；网关这批整块由内核表推导，节点消失即从列表消失。
     const next = [...peers.filter((item) => item.via !== 'gateway'), ...built]
-    if (JSON.stringify(next) !== JSON.stringify(peers)) peers = next
+    if (JSON.stringify(next) === JSON.stringify(peers)) return
+    peers = next
+    // 名单只在真变化时落一行：面板空着时，靠这行分辨是「内核没节点」还是「同步没跑」。
+    mark(`网关节点 ${built.length} / 内核行 ${rows.length}`)
   }
 
   if (activeMode === 'gateway') {
