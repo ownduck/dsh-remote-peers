@@ -3113,7 +3113,11 @@ const markdownLabels = {
           gatewayEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '连接码'),
-                h('span', { style: styles.gatewayCode, title: code }, code === '' ? '—' : code),
+                h('span', {
+                  style: styles.gatewayCode,
+                  title: '点击复制完整连接码',
+                  onClick: () => void copyGatewayCode(code),
+                }, code === '' ? '—' : code),
                 h('button', {
                   style: gatewayCopied ? styles.buttonCopied : styles.button,
                   disabled: code === '',
