@@ -3000,6 +3000,9 @@ const markdownLabels = {
         // 内核的 peer 表里混着中转服务器（没有虚拟地址），只数真有地址的节点。
         const online = (gateway?.online ?? []).filter((entry) => String(entry.vip ?? '') !== '').length
         const code = gateway?.code ?? ''
+        // 连接码是一整串 base64：缺了 DSHG1- 前缀就是没粘全，别等宿主报错。
+        const joinCode = gatewayInput.trim()
+        const joinCodeIncomplete = joinCode !== '' && !joinCode.startsWith('DSHG1-')
         const busyHere = gatewayBusy !== ''
 
         const lanStatus = lanEnabled ? '已启用' : mode === 'gateway' ? '未启用（当前为跨域网关）' : '未启用'
@@ -3136,12 +3139,16 @@ const markdownLabels = {
             }),
             h('button', {
               style: gatewayBusy === '加入' ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
-              disabled: gatewayBusy === '加入' || gatewayInput.trim() === '' || unavailable || !downloaded,
+              disabled: gatewayBusy === '加入' || gatewayInput.trim() === '' || unavailable || !downloaded || joinCodeIncomplete,
               onClick: joinNow,
             }, gatewayBusy === '加入'
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '连接中')
               : '加入'),
           ),
+          joinCodeIncomplete
+            ? h('div', { style: { ...styles.gatewayHint, color: '#c0392b' } },
+                '连接码不完整：要以 DSHG1- 开头。请用上面那串旁边的「复制」按钮整段复制，别手动拖选。')
+            : null,
           h('div', { style: styles.gatewayHint }, unavailable
             ? '这一版网关接口还没在宿主里生效：重载一次插件（不必重启客户端）后即可使用。'
             : gatewayEnabled
