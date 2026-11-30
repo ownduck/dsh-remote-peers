@@ -186,6 +186,14 @@ console.log('连接方式块:', hasText('局域网') && hasText('跨域网关') 
 console.log('SSH 区域:', hasText('节点 SSH') && hasText('关闭') && hasText('已开启') && hasText('0.0.0.0:36400'))
 console.log('SSH 连接入口:', hasText('连接') && hasText('已开启'))
 console.log('SSH 权限三档:', ['仅可查看', '工作区内修改', '完全权限'].every((label) => hasText(label)) && hasText('C:\\Users\\tester'))
+const sshHintsGone = !hasText('文件通道只读') && !hasText('外部客户端') && !hasText('打开着：')
+console.log('SSH 说明文案已删:', sshHintsGone)
+const copyChips = nodesWhere(tree, (node) => node.type === 'button' && String(node.props?.['aria-label'] ?? '').startsWith('复制 '))
+console.log('地址旁的复制按钮:', copyChips.length, '| 含 SSH 地址:', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:36400')), '| 含局域网地址:', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:35776')))
+const accessOn = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '工作区内修改')[0]
+console.log('当前权限为实心高亮:', accessOn?.props?.style?.color === '#fff' && String(accessOn?.props?.style?.background).includes('business-primary'))
+const accessOff = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '仅可查看')[0]
+console.log('非当前权限不置灰:', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
 console.log('两种方式的状态都在:', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
 console.log('网关提示按已下载态给出:', hasText('内核已就绪') && !hasText('内核是独立的一步'))
 

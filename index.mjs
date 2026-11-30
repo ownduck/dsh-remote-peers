@@ -1144,7 +1144,7 @@ export function apply(ctx, config = {}) {
   /** 内置通道的运行态；`enabled` 是用户开关（会落盘，重载后自动恢复）。 */
   const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
   /** 文件访问范围：`readonly` / `workspace` / `full`，启动时由 `ssh/access.json` 填入。 */
-  let sshAccess = 'readonly'
+  let sshAccess = 'workspace'
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
   let sshHostKeyPromise = null
 
@@ -1368,7 +1368,7 @@ export function apply(ctx, config = {}) {
   // 前两档把访问锁在 DSH 的默认工作区（只读 vs 可写），只有完全权限才放开整台机器。
   const sshAccessPath = () => join(sshDir, 'access.json')
   const SSH_ACCESS_ORDER = ['readonly', 'workspace', 'full']
-  const normalizeSshAccess = (mode) => (SSH_ACCESS_ORDER.includes(mode) ? mode : 'readonly')
+  const normalizeSshAccess = (mode) => (SSH_ACCESS_ORDER.includes(mode) ? mode : 'workspace')
 
   /** DSH 的应用数据主目录；SFTP 只借它找注册表，不作为访问根。 */
   function dshHomeDir() {
@@ -1398,10 +1398,16 @@ export function apply(ctx, config = {}) {
 
   function readSshAccess() {
     try {
-      return normalizeSshAccess(parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode)
+      const stored = parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode
+      // 旧默认是 readonly；没被人主动改过就按新默认升到「工作区内修改」并落盘，免得面板还停在旧档。
+      if (stored === 'readonly') {
+        writeSshAccess('workspace')
+        return 'workspace'
+      }
+      return normalizeSshAccess(stored)
     } catch {
-      // 没有权限文件：默认最保守的一档。
-      return 'readonly'
+      // 没有权限文件：默认「工作区内修改」。
+      return 'workspace'
     }
   }
 
@@ -1833,7 +1839,7 @@ export function apply(ctx, config = {}) {
         outdated: false,
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
-        access: SSH_ACCESS_ORDER.includes(body?.access) ? body.access : 'readonly',
+        access: SSH_ACCESS_ORDER.includes(body?.access) ? body.access : 'workspace',
       }
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }

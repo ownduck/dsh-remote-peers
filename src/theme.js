@@ -103,6 +103,10 @@ export const styles = {
   /* 状态列定宽：在线 ↔ 不可用：<原因> 切换时不再让整张表重排；过长原因省略，全文挂 title。 */
   statusCell: { width: 200, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
   primary: { border: '1px solid transparent', background: 'var(--dsh-accent, #1f6feb)', color: '#fff', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
+  /** 分段选择的当前项：实心主色，白字，与其他项一眼分开。 */
+  segOn: { border: '1px solid transparent', background: 'var(--dsw-alias-state-business-primary, #3964FE)', color: '#fff', borderRadius: 8, padding: '4px 12px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 },
+  /** 分段选择的非当前项：白底细边，正常文字色，不置灰。 */
+  segOff: { border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', color: 'var(--dsw-alias-label-secondary, #4b5563)', borderRadius: 8, padding: '4px 12px', cursor: 'pointer', fontSize: 12.5 },
   /** 按钮内「转圈 + 文案」的横向排布。 */
   buttonBusy: { display: 'inline-flex', alignItems: 'center', gap: 5 },
   /** 复制成功回执：绿色文字 + 弹一下。 */
