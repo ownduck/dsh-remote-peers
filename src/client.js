@@ -3034,11 +3034,18 @@ const markdownLabels = {
           ? h('button', { style: { ...styles.primary, cursor: 'default', opacity: 0.7 }, disabled: true },
               downloading ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '下载中') : '启用')
           : gatewayEnabled
-            ? h('button', {
-                style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
-                disabled: busyHere,
-                onClick: () => ask('关闭跨域网关？', '关闭后本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留，重新启用即可恢复。', '关闭', () => gatewayAction('gateway/disable', {}, '关闭')),
-              }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中') : '关闭')
+            ? h('div', { style: { display: 'flex', gap: 8 } },
+                h('button', {
+                  style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+                  disabled: busyHere,
+                  title: '退出当前网络并新建一张网',
+                  onClick: () => ask('重置跨域网关？', `退出当前的 ${gateway?.networkName === '' ? '' : gateway.networkName}，并生成新的网络名与密钥：已发出的连接码全部作废，网内其它节点立刻看不到你。`, '重置', () => gatewayAction('gateway/reset', {}, '重置')),
+                }, '重置'),
+                h('button', {
+                  style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
+                  disabled: busyHere,
+                  onClick: () => ask('关闭跨域网关？', '关闭后本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留，重新启用即可恢复。', '关闭', () => gatewayAction('gateway/disable', {}, '关闭')),
+                }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中') : '关闭'))
             : !downloaded
               ? h('button', {
                   style: busyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,

@@ -421,6 +421,8 @@ export function apply(ctx, config = {}) {
           return ok(await disableGateway())
         case 'gateway/join':
           return ok(await joinGateway(payload?.code))
+        case 'gateway/reset':
+          return ok(await resetGateway())
         case 'lan/enable':
           return ok(await enableLan())
         case 'lan/disable':
@@ -872,6 +874,26 @@ export function apply(ctx, config = {}) {
     gatewayPhase = 'off'
     gatewayPortHint = 0
     if (activeMode === '') await stopListener()
+    return await gatewayStatusOf()
+  }
+
+  /**
+   * 换一张新网：旧网络名、密钥、虚拟地址全部作废（已发出的连接码立刻失效），按新网重新开局。
+   * 网关开着就当场切过去；关着只落盘，开的时候自然进新网。
+   */
+  async function resetGateway() {
+    await stopCore()
+    gatewayPhase = 'off'
+    gatewayError = ''
+    gateway.network = { name: `dsh-${randomBytes(4).toString('hex')}`, secret: randomBytes(24).toString('base64url') }
+    gateway.role = 'host'
+    gateway.vip = `${GATEWAY.ipv4Prefix}1`
+    hiddenVips.clear()
+    saveGateway()
+    if (activeMode !== 'gateway') return await gatewayStatusOf()
+    await applyGatewayIdentity()
+    await startCore()
+    await syncGatewayNodes()
     return await gatewayStatusOf()
   }
 
