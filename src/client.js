@@ -3710,7 +3710,7 @@ const markdownLabels = {
         setViewMenu(null)
       }
 
-      /** 远程端主界面头部：醒目的「返回远程端列表」胶囊 + 该端标题与地址。 */
+      /** 远程端主界面头部：醒目的「返回节点列表」胶囊 + 该端标题与地址。 */
       function renderPeerPageHeader(peer) {
         const hoverOn = (event) => {
           event.currentTarget.style.background = T.hover
@@ -3727,7 +3727,7 @@ const markdownLabels = {
             onMouseEnter: hoverOn,
             onMouseLeave: hoverOff,
             onClick: backToPeerList,
-          }, backArrowGlyph(16), h('span', null, '返回远程端列表')),
+          }, backArrowGlyph(16), h('span', null, '返回节点列表')),
           h('div', null,
             h('h2', { style: styles.peerTitle }, peer.name || `${peer.host}:${peer.port}`),
             h('div', { style: styles.muted }, `${peer.host}:${peer.port}`)),

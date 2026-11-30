@@ -239,12 +239,12 @@ enterButton.props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
 console.log('进入后连接方式区收起:', hasText('同一时间只启用一种连接方式') === false)
-console.log('主界面含「返回远程端列表」:', texts.includes('返回远程端列表'))
+console.log('主界面含「返回节点列表」:', texts.includes('返回节点列表'))
 console.log('主界面含「会话」标题:', texts.includes('会话'))
 console.log('节点行只剩图钉/会话/删除，连接与检测改为图标:', texts.includes('检测') === false && texts.includes('连接') === false)
 
 const peerTree = capturedPeerMain === null ? tree : await settle(capturedPeerMain)
-console.log('focusPeer 主界面含「返回远程端列表」:', textOf(peerTree).includes('返回远程端列表'))
+console.log('focusPeer 主界面含「返回节点列表」:', textOf(peerTree).includes('返回节点列表'))
 
 // 搜索：点开后就地出现输入框，且只有一个取消钮
 const searchButton = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '搜索')[0]
@@ -297,15 +297,15 @@ if (viewButton !== undefined) {
   console.log('没有找到「视图选项」按钮')
 }
 
-// 返回远程端列表
-const backButton = findButton(tree, '返回远程端列表')
+// 返回节点列表
+const backButton = findButton(tree, '返回节点列表')
 if (backButton !== undefined) {
   backButton.props.onClick()
   tree = await settle(capturedMain)
   const backTexts = textOf(tree)
-console.log('返回后回到管理页:', backTexts.some((item) => String(item).includes('同一时间只启用一种连接方式')), '| 不再有返回按钮:', !backTexts.includes('返回远程端列表'))
+console.log('返回后回到管理页:', backTexts.some((item) => String(item).includes('同一时间只启用一种连接方式')), '| 不再有返回按钮:', !backTexts.includes('返回节点列表'))
 } else {
-  console.log('没有找到「返回远程端列表」按钮')
+  console.log('没有找到「返回节点列表」按钮')
 }
 
 // 下载进度轮询是常驻的（真实环境也这么跑），探针断言跑完直接退出。
