@@ -2745,13 +2745,13 @@ const markdownLabels = {
                   h('td', { style: { ...styles.td, ...styles.mono } }, peer.via === 'gateway'
                     ? `${peer.gateway?.vip ?? ''}:${peer.gateway?.port ?? ''}`
                     : `${peer.host}:${peer.port}`),
-                  h('td', { style: { ...styles.td, ...styles.statusCell }, title: ping[peer.id]?.ok === false ? `不可用：${ping[peer.id].reason}` : undefined },
+                  h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
                       ping[peer.id] === undefined
-                        ? h('span', { style: styles.muted }, '未检测')
+                        ? statePill('未检测', T.ter)
                         : ping[peer.id].ok
-                          ? h('span', { style: { color: '#1a7f37' } }, '在线')
-                          : h('span', { style: styles.error }, `不可用：${ping[peer.id].reason}`),
+                          ? statePill('在线', '#1a7f37')
+                          : statePill('不通', '#c0392b', ping[peer.id].reason),
                       h('button', {
                         style: busy === `ping:${peer.id}` ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
                         disabled: busy === `ping:${peer.id}`,
@@ -3209,16 +3209,19 @@ const markdownLabels = {
       }
 
       /** 对端状态徽标：未检测 / 不可达 / 未开启 / 已开启。 */
+      /** 两列共用的状态胶囊：一个点 + 一句白话，异常原因挂 title。 */
+      function statePill(text, color, hint) {
+        return h('span', { style: { ...styles.sshBadge, color }, title: hint },
+          h('span', { style: styles.sshDot }),
+          text)
+      }
+
       function sshPeerBadgeOf(peer) {
         const reported = sshPeers[peer.id]
         if (reported === undefined) return { text: '未检测', color: T.ter }
-        if (reported.reachable === false) return { text: '不可达', color: '#c0392b', hint: reported.reason }
-        if (reported.usable === false) return { text: '不可用', color: '#c0392b', hint: reported.reason }
-        if (reported.running === true) {
-          const port = reported.port > 0 ? reported.port : 36400
-          return { text: '已开启', color: '#1a7f37', usable: true, hint: `节点 SSH ${port} 已连通` }
-        }
-        return { text: '未开启', color: T.ter, hint: '对端没有打开节点 SSH 开关' }
+        if (reported.reachable === false || reported.usable === false) return { text: '不通', color: '#c0392b', hint: reported.reason }
+        if (reported.running !== true) return { text: '未开启', color: T.ter, hint: '对端没有打开节点 SSH 开关' }
+        return { text: '已开启', color: '#1a7f37', hint: `节点 SSH ${reported.port > 0 ? reported.port : 36400} 已连通` }
       }
 
       /** 节点表里的 SSH 格：状态点 + 文字，右侧一个检测钮（勾选图标）。 */
@@ -3226,9 +3229,7 @@ const markdownLabels = {
         const badge = sshPeerBadgeOf(peer)
         const probing = busy === `ssh:${peer.id}`
         return h('div', { style: styles.cellActions },
-          h('span', { style: { ...styles.sshBadge, color: badge.color }, title: badge.hint },
-            h('span', { style: styles.sshDot }),
-            badge.text),
+          statePill(badge.text, badge.color, badge.hint),
           h('button', {
             style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
             disabled: probing,
