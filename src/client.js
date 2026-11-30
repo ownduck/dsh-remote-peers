@@ -371,6 +371,8 @@ const markdownLabels = {
       const [copiedAddress, setCopiedAddress] = useState('')
       /** 需要确认的破坏性动作：关闭连接方式、切到完全权限。 */
       const [confirmAsk, setConfirmAsk] = useState(null)
+      /** 弹确认的唯一入口：正文说清代价，确认后才执行。 */
+      const ask = (title, body, confirmLabel, run) => setConfirmAsk({ title, body, confirmLabel, run })
       /** 「打开 / 显示位置」的结果提示：动作发生在对端桌面，本机必须给一句回执。 */
       const [openNotice, setOpenNotice] = useState(null)
       const openNoticeTimer = useRef(0)
@@ -3006,12 +3008,7 @@ const markdownLabels = {
 
         /** 加入对方网络也会切走当前方式，所以局域网开着时先问一句。 */
         const joinNow = () => (lanEnabled
-          ? setConfirmAsk({
-              title: '加入对方的网络？',
-              body: '加入会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。',
-              confirmLabel: '加入',
-              run: () => joinByCode(),
-            })
+          ? ask('加入对方的网络？', '加入会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。', '加入', () => joinByCode())
           : void joinByCode())
         const phase = gateway?.phase ?? 'off'
         // 内核的 peer 表里混着中转服务器（没有虚拟地址），只数真有地址的节点。
@@ -3051,12 +3048,7 @@ const markdownLabels = {
             ? h('button', {
                 style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
                 disabled: busyHere,
-                onClick: () => setConfirmAsk({
-                  title: '关闭跨域网关？',
-                  body: '关闭后本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留，重新启用即可恢复。',
-                  confirmLabel: '关闭',
-                  run: () => gatewayAction('gateway/disable', {}, '关闭'),
-                }),
+                onClick: () => ask('关闭跨域网关？', '关闭后本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留，重新启用即可恢复。', '关闭', () => gatewayAction('gateway/disable', {}, '关闭')),
               }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中') : '关闭')
             : !downloaded
               ? h('button', {
@@ -3068,12 +3060,7 @@ const markdownLabels = {
                   style: busyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
                   disabled: busyHere,
                   onClick: () => (lanEnabled
-                    ? setConfirmAsk({
-                        title: '切换到跨域网关？',
-                        body: '会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。',
-                        confirmLabel: '切换',
-                        run: () => gatewayAction('gateway/enable', {}, '启用'),
-                      })
+                    ? ask('切换到跨域网关？', '会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。', '切换', () => gatewayAction('gateway/enable', {}, '启用'))
                     : void gatewayAction('gateway/enable', {}, '启用')),
                 }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '启用中') : '启用')
 
@@ -3085,19 +3072,9 @@ const markdownLabels = {
                 : (lanBusyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary),
               disabled: lanBusyHere || refreshing,
               onClick: () => (lanEnabled
-                ? setConfirmAsk({
-                    title: '关闭局域网连接？',
-                    body: '关闭后本机停止监听，正在连着的节点会断开；节点记录会保留，重新启用即可恢复。',
-                    confirmLabel: '关闭',
-                    run: () => lanAction('lan/disable', '关闭'),
-                  })
+                ? ask('关闭局域网连接？', '关闭后本机停止监听，正在连着的节点会断开；节点记录会保留，重新启用即可恢复。', '关闭', () => lanAction('lan/disable', '关闭'))
                 : gatewayEnabled
-                  ? setConfirmAsk({
-                      title: '切换到局域网？',
-                      body: '会先关闭跨域网关：本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留。',
-                      confirmLabel: '切换',
-                      run: () => lanAction('lan/enable', '启用'),
-                    })
+                  ? ask('切换到局域网？', '会先关闭跨域网关：本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留。', '切换', () => lanAction('lan/enable', '启用'))
                   : void lanAction('lan/enable', '启用')),
             }, lanBusyHere
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中')
@@ -3303,12 +3280,7 @@ const markdownLabels = {
                   disabled: sshBusy === 'access',
                   onClick: () => {
                     if (option.id === 'full' && !active) {
-                      setConfirmAsk({
-                        title: '启用完全权限？',
-                        body: '完全权限下，任何拿到本机密钥的人都能读写整台机器上的文件，不再限制在默认工作区。',
-                        confirmLabel: '启用完全权限',
-                        run: () => setSshAccess('full'),
-                      })
+                      ask('启用完全权限？', '完全权限下，任何拿到本机密钥的人都能读写整台机器上的文件，不再限制在默认工作区。', '启用完全权限', () => setSshAccess('full'))
                       return
                     }
                     void setSshAccess(option.id)

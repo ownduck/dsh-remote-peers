@@ -35,11 +35,12 @@ const GATEWAY = Object.freeze({
   ipv4Prefix: '10.126.126.',
   listenPort: 11010,
   rpcPort: 25890,
-  forwardBase: 36001,
   /** 插件端口 = 37000 + 虚拟地址末段（.1 → 37001，.166 → 37166）。 */
   portBase: 37000,
   /** 到某节点的本地转发口 = 37500 + 末段（.166 → 37666）。 */
   forwardPortBase: 37500,
+  /** 到对端节点 SSH 的本地口 = 37700 + 末段（.166 → 37866）。 */
+  sshPortBase: 37700,
   /** 网关口令的派生参数：同网同 secret 必然算出同一把，所以不需要交换。 */
   tokenMessage: 'dsh-remote-peers/v1/gateway-token',
 })
@@ -255,18 +256,8 @@ export function apply(ctx, config = {}) {
           const removed = peers.find((item) => item.id === id)
           peers = peers.filter((item) => item.id !== id)
           writePeers(peersFile, peers)
-          if (removed?.via === 'gateway' && removed.gateway !== undefined) {
-            // 网关节点由内核表推导：记一笔「不要再加回来」，不为此重启内核。
-            hiddenVips.add(removed.gateway.vip)
-            delete gateway.forwards[id]
-            saveGateway()
-            return ok({ peers })
-          }
-          if (gateway.forwards[id] !== undefined) {
-            delete gateway.forwards[id]
-            saveGateway()
-            if (gatewayPhase === 'running') void restartCore().catch((failure) => hostDiag(`gateway restart ${String(failure)}`))
-          }
+          // 网关节点由内核表推导：只记一笔「不要再加回来」，下一轮同步自然跳过。
+          if (removed?.via === 'gateway' && removed.gateway !== undefined) hiddenVips.add(removed.gateway.vip)
           return ok({ peers })
         }
         case 'peers/ping':
@@ -534,7 +525,6 @@ export function apply(ctx, config = {}) {
       listenPort: GATEWAY.listenPort,
       rpcPort: GATEWAY.rpcPort,
       corePath: '',
-      forwards: {},
       pid: 0,
     }
     const parsed = existsSync(file) ? safeParse(readFileSync(file, 'utf8')) : undefined
@@ -549,7 +539,6 @@ export function apply(ctx, config = {}) {
       listenPort: Number(parsed.listenPort) || GATEWAY.listenPort,
       rpcPort: Number(parsed.rpcPort) || GATEWAY.rpcPort,
       corePath: typeof parsed.corePath === 'string' ? parsed.corePath : '',
-      forwards: parsed.forwards !== null && typeof parsed.forwards === 'object' ? parsed.forwards : {},
       pid: Number(parsed.pid) || 0,
     }
   }
@@ -574,17 +563,7 @@ export function apply(ctx, config = {}) {
       '--rpc-portal', `127.0.0.1:${gateway.rpcPort}`,
     ]
     for (const relay of gateway.relay) if (relay.trim() !== '') args.push('-p', relay.trim())
-    for (const forward of Object.values(gateway.forwards)) {
-      args.push('--port-forward', `tcp://127.0.0.1:${forward.local}/${forward.vip}:${forward.remote}`)
-      // SSH 走第二条转发：插件端口之外再提一个本地口到对端的 sshd 端口。
-      if (Number(forward.sshLocal) > 0 && Number(forward.sshRemote) > 0) {
-        args.push('--port-forward', `tcp://127.0.0.1:${forward.sshLocal}/${forward.vip}:${forward.sshRemote}`)
-      }
-      // 内置通道再提一条：到对端插件的内置 SSH 端口。
-      if (Number(forward.serverLocal) > 0 && Number(forward.serverRemote) > 0) {
-        args.push('--port-forward', `tcp://127.0.0.1:${forward.serverLocal}/${forward.vip}:${forward.serverRemote}`)
-      }
-    }
+    // 转发口一律在运行中按约定动态加：内核重启后由同步循环补回来，不必写进启动参数。
     return args
   }
 
@@ -682,6 +661,8 @@ export function apply(ctx, config = {}) {
   }
 
   async function startCore() {
+    // 转发规则挂在运行中的内核上：换一次进程就清一次账，由同步循环按约定补回来。
+    forwardedVips.clear()
     if (gateway.network.name === '') {
       gateway.network = { name: `dsh-${randomBytes(4).toString('hex')}`, secret: randomBytes(24).toString('base64url') }
     }
@@ -733,11 +714,6 @@ export function apply(ctx, config = {}) {
     }
     gateway.pid = 0
     saveGateway()
-  }
-
-  async function restartCore() {
-    await stopCore()
-    await startCore()
   }
 
   /**
@@ -819,11 +795,16 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  async function gatewayStatusOf() {
+  /** 内核 peer 表：节点发现的唯一来源，面板与同步循环共用。 */
+  async function peerRows() {
     const cli = cliPathOf()
-    const rows = cli === undefined || gatewayPhase !== 'running'
-      ? []
-      : parseCliTable((await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)).stdout)
+    if (cli === undefined || gatewayPhase !== 'running') return []
+    const result = await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)
+    return parseCliTable(result.stdout)
+  }
+
+  async function gatewayStatusOf() {
+    const rows = await peerRows()
     const online = rows
       .filter((row) => String(row.cost ?? '').toLowerCase() !== 'local' && String(row.ipv4 ?? '').trim() !== '')
       .map((row) => ({ vip: String(row.ipv4 ?? '').trim().split('/')[0], host: String(row.hostname ?? ''), latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
@@ -842,7 +823,6 @@ export function apply(ctx, config = {}) {
       coreVersion: GATEWAY.version,
       online,
       code: gateway.enabled ? buildCode() : '',
-      forwards: Object.entries(gateway.forwards).map(([id, forward]) => ({ id, local: forward.local, vip: forward.vip, remote: forward.remote })),
     }
   }
 
@@ -909,36 +889,25 @@ export function apply(ctx, config = {}) {
     return statusOf()
   }
 
-  async function disableLan() {
-    if (activeMode === 'lan') {
-      settleMode('')
-      gatewayPortHint = 0
-      stopListener()
-    }
-    return statusOf()
-  }
-
-  /** 把一条连接码接进来：同网络只换监听口，换了网络就连内核一起换凭证重启。 */
+  /** 把一条连接码接进来：换了网络就连内核一起换凭证重启，同一张网只补一次节点表。 */
   async function joinGateway(text) {
     requireCore()
     const code = parseCode(text)
     if (code === undefined) throw new Error('连接码无法识别，请整段复制对方「跨域网关」里的连接码')
     const sameNetwork = code.net === gateway.network.name && code.secret === gateway.network.secret
-    if (!sameNetwork) await stopCore()
     settleMode('gateway')
     if (!sameNetwork) {
+      await stopCore()
+      gatewayPhase = 'off'
       gateway.network = { name: code.net, secret: code.secret }
       gateway.role = 'joiner'
       if (gateway.relay.length === 0 && code.relay.length > 0) gateway.relay = code.relay
       // 本机虚拟 IP 不能和对方撞：撞了就重新散列一个。
       if (gateway.vip === '' || gateway.vip === code.vip) gateway.vip = pickVip()
-      // 换了张网：旧网的节点与转发口全部作废。
-      gateway.forwards = {}
-      forwardedVips.clear()
       hiddenVips.clear()
     }
     await applyGatewayIdentity()
-    await restartCore()
+    if (gatewayPhase !== 'running') await startCore()
     // 节点由内核 peer 表推导，先跑一次，省得第一次打开面板是空的。
     await syncGatewayNodes()
     await warmGatewayPeers(8000)
@@ -954,11 +923,11 @@ export function apply(ctx, config = {}) {
   /** 动态加一条内核转发口：不重启内核，已连的节点不受影响。 */
   async function addForwardRule(local, vip, remote) {
     const cli = cliPathOf()
-    if (cli === undefined) return
+    if (cli === undefined) return false
     const result = await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'port-forward', 'add', 'tcp', `127.0.0.1:${local}`, `${vip}:${remote}`], 6000)
-    if (result.code !== 0 && !/exist|already/iu.test(`${result.stdout}${result.stderr}`)) {
-      mark(`forward add failed ${local}->${vip}:${remote} ${result.stderr.trim()}`)
-    }
+    if (result.code === 0 || /exist|already/iu.test(`${result.stdout}${result.stderr}`)) return true
+    mark(`forward add failed ${local}->${vip}:${remote} ${result.stderr.trim()}`)
+    return false
   }
 
   /**
@@ -968,9 +937,7 @@ export function apply(ctx, config = {}) {
    */
   async function syncGatewayNodes() {
     if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
-    const cli = cliPathOf()
-    if (cli === undefined) return
-    const rows = parseCliTable((await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)).stdout)
+    const rows = await peerRows()
     const nodes = []
     for (const row of rows) {
       const vip = String(row.ipv4 ?? '').trim().split('/')[0]
@@ -979,22 +946,8 @@ export function apply(ctx, config = {}) {
       nodes.push({ vip, name: String(row.hostname ?? '').trim() || vip })
     }
     for (const node of nodes) {
-      if (!forwardedVips.has(node.vip)) {
-        await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))
-        forwardedVips.add(node.vip)
-      }
-      const id = `gateway-${node.vip}`
-      // 转发口是推导出来的，只留 SSH 那几条额外转发（它们要重启内核才生效）。
-      gateway.forwards[id] = {
-        ...gateway.forwards[id],
-        local: forwardPortOf(node.vip),
-        vip: node.vip,
-        remote: gatewayPortOf(node.vip),
-      }
-    }
-    const live = new Set(nodes.map((node) => `gateway-${node.vip}`))
-    for (const id of Object.keys(gateway.forwards)) {
-      if (id.startsWith('gateway-') && !live.has(id)) delete gateway.forwards[id]
+      if (forwardedVips.has(node.vip)) continue
+      if (await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))) forwardedVips.add(node.vip)
     }
     const token = effectiveToken()
     const built = nodes.map((node) => ({
@@ -1847,28 +1800,15 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 网关节点没有直达端口的虚拟路由（内核以 `--no-tun` 运行），
-   * 这里给它补一条 `127.0.0.1:<本地口> → <对端 vip>:<远端口>` 转发，再重启内核一次。
+   * 网关节点没有直达路由（内核以 `--no-tun` 运行）：按虚拟地址末段算一个固定本地口，
+   * 动态加一条 `127.0.0.1:<本地口> → <对端 vip>:<sshd 口>` 转发，不重启内核。
    */
   async function ensurePortForward(peerEntry, remotePort) {
-    const forward = gateway.forwards[peerEntry.id]
-    if (forward === undefined) throw sshError('ssh/gateway-no-forward', '这个网关节点没有转发记录，无法建立通道')
-    if (Number(forward.serverLocal) > 0 && Number(forward.serverRemote) === Number(remotePort) && gatewayPhase === 'running') {
-      return { host: '127.0.0.1', port: Number(forward.serverLocal) }
-    }
-    const used = new Set(Object.values(gateway.forwards).flatMap((item) => [Number(item.local), Number(item.serverLocal)].filter((value) => value > 0)))
-    let local = GATEWAY.forwardBase + 300
-    while (used.has(local)) local += 1
-    forward.serverLocal = local
-    forward.serverRemote = Number(remotePort)
-    saveGateway()
-    try {
-      await restartCore()
-    } catch (error) {
-      delete forward.serverLocal
-      delete forward.serverRemote
-      saveGateway()
-      throw sshError('ssh/gateway-forward-failed', `跨域隧道重建失败：${error instanceof Error ? error.message : String(error)}`)
+    const vip = peerEntry.gateway?.vip
+    if (typeof vip !== 'string' || vip === '') throw sshError('ssh/gateway-no-forward', '这个网关节点没有虚拟地址，无法建立通道')
+    const local = GATEWAY.sshPortBase + vipIndex(vip)
+    if (!(await addForwardRule(local, vip, Number(remotePort)))) {
+      throw sshError('ssh/gateway-forward-failed', `到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
     }
     return { host: '127.0.0.1', port: local }
   }

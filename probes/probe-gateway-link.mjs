@@ -74,7 +74,7 @@ const raw = await new Promise((resolve) => {
 console.log('裸 socket 经转发:', raw)
 
 const bStatus = await b.call('gateway/status')
-console.log('B 网关在线节点数:', bStatus.online.length, '| 转发表', JSON.stringify(bStatus.forwards))
+console.log('B 网关在线节点数:', bStatus.online.length)
 
 await b.call('gateway/disable')
 await a.call('gateway/disable')

@@ -17,7 +17,6 @@ writeFileSync(join(stateDir, 'gateway.json'), JSON.stringify({
   listenPort: 36415,
   rpcPort: 25899,
   corePath: '',
-  forwards: {},
 }))
 
 let handler
