@@ -462,8 +462,6 @@ export function apply(ctx, config = {}) {
   const gatewayBin = join(settings.stateDir, 'easytier', GATEWAY.version)
   const gatewayLog = join(settings.stateDir, 'easytier-core.log')
   let gateway = loadGateway(gatewayFile)
-  // 旧版只把开关存在 gateway.json 里：读到了就当成「跨域网关」已启用。
-  if (gateway.enabled && activeMode !== 'gateway') activeMode = 'gateway'
   let gatewayChild = undefined
   let gatewayPhase = 'off'
   let gatewayError = ''
@@ -819,7 +817,6 @@ export function apply(ctx, config = {}) {
       vip: gateway.vip,
       networkName: gateway.network.name,
       relay: gateway.relay,
-      coreReady: corePathOf() !== undefined,
       coreVersion: GATEWAY.version,
       online,
       code: gateway.enabled ? buildCode() : '',
@@ -1351,13 +1348,7 @@ export function apply(ctx, config = {}) {
 
   function readSshAccess() {
     try {
-      const stored = parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode
-      // 旧默认是 readonly；没被人主动改过就按新默认升到「工作区内修改」并落盘，免得面板还停在旧档。
-      if (stored === 'readonly') {
-        writeSshAccess('workspace')
-        return 'workspace'
-      }
-      return normalizeSshAccess(stored)
+      return normalizeSshAccess(parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode)
     } catch {
       // 没有权限文件：默认「工作区内修改」。
       return 'workspace'
@@ -1784,15 +1775,13 @@ export function apply(ctx, config = {}) {
     try {
       const response = await fetch(url, { headers: peerHeaders(peerEntry), signal: AbortSignal.timeout(6000) })
       if (response.status === 401) return { reachable: false, reason: '对端拒绝了共享密钥' }
-      if (response.status === 404) return { reachable: true, outdated: true, running: false, reason: '对端插件版本较旧，没有节点 SSH 接口' }
       if (!response.ok) return { reachable: false, reason: `对端返回 ${response.status}` }
       const body = await response.json()
       return {
         reachable: true,
-        outdated: false,
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
-        access: SSH_ACCESS_ORDER.includes(body?.access) ? body.access : 'workspace',
+        access: normalizeSshAccess(body?.access),
       }
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
@@ -1822,7 +1811,6 @@ export function apply(ctx, config = {}) {
     }
     const reported = await sshPeerStatus(peerEntry.id)
     if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
-    if (reported.outdated === true) throw sshError('ssh/peer-outdated', '对端插件版本较旧，请升级后再连')
     if (reported.running !== true) throw sshError('ssh/peer-off', '对端没有开启节点 SSH：请在那边打开开关，这边就能直接连上')
 
     const target = peerEntry.via === 'gateway'
@@ -2050,7 +2038,7 @@ export function apply(ctx, config = {}) {
 
   /**
    * 对端这份文件的「大小 / 是否已经不在了」。只有 `workspaceFiles/stat` 或 `/api/file`
-   * 明确回 not-found / 404 才判 missing，超时、旧版本端点缺失一律不下结论（免得误伤可下载的文件）。
+   * 明确回 not-found / 404 才判 missing；超时或答不上来一律不下结论（免得误伤可下载的文件）。
    * @returns `{ size?: number, missing?: true }`
    */
   async function remoteProbeOf(peerEntry, source, sessionId, signal) {

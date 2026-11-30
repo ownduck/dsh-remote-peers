@@ -72,7 +72,7 @@ const PROCESS_ROW_ICONS = {
     }
 
     /**
-     * 下载失败的文案：Host 旧版本只回裸的 HTTP 码，这里补成人能读的说明
+     * 下载失败的文案：把裸的 HTTP 码补成人能读的说明
      * （404 就是对端那份文件已经不在了，通常是清理 / 移动过）。
      */
     function downloadFailureText(failure) {
@@ -720,7 +720,7 @@ const markdownLabels = {
             }
           }
           const next = [...LIVE_DOWNLOADS.values()].map((job) => `${job.key}|${job.phase}|${job.loaded}|${job.total}`).join(',')
-          // 兜底：点了「下载」但 Host 始终没有认领出这条任务（对端已无此文件、Host 仍在旧版本、
+          // 兜底：点了「下载」但 Host 始终没有认领出这条任务（对端已无此文件、
           // 或记账键对不上）。超时就撤掉 loading，卡片恢复成可点的「下载」，绝不一直转圈。
           for (const [localKey, job] of [...STARTING.entries()]) {
             if (Date.now() - (Number(job?.startedAt) || 0) < STARTING_TIMEOUT_MS) continue
@@ -976,10 +976,10 @@ const markdownLabels = {
           const list = await call('peers/list')
           setPeers(list.peers ?? [])
           if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(list.peers ?? [], next?.active))
-          // 网关状态只是附加信息：读不到不影响主清单（多半是 Host 那半还没重载到新版本）。
+          // 网关状态只是附加信息：读不到不影响主清单。
           await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
           // SSH 是本机能力：读不到就显示「检测失败」，不挡节点清单。
-          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal({ supported: true, detected: false, reason: '插件重载后可用（当前 Host 版本还没有 SSH 接口）' }))
+          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal({ running: false, enabled: false, error: '读不到节点 SSH 状态' }))
           setError('')
         } catch (failure) {
           setError(errorText(failure))
@@ -1305,28 +1305,8 @@ const markdownLabels = {
 
       /**
        * 卡片上的文件大小：**视口驱动 + 批量**。卡片进（或贴近）视口时才登记需求，
-       * 120ms 内攒到的需求合并成一次 `file/sizes`（Host 侧小并发向阳端 stat），
-       * 不再是每张卡片一次 RPC 的全量预取。只需要个人尺寸时用卡片上的 `file/sizes` 兜底。
+       * 120ms 内攒到的需求合并成一次 `file/sizes`（Host 侧小并发向阳端 stat、并回带本机副本）。
        */
-      /**
-       * 旧 Host 兜底：`file/sizes` 还没有 `locals` 时，逐条问 `local/copy`
-       * （只探这一批（视口内）的几个路径，Host 侧只是本地 stat，不碰网络）。
-       * @param peer - 他端 id
-       * @param batch - `[[key, path], …]`
-       * @returns 与 `file/sizes` 的 `locals` 同构：`{ [path]: true }`
-       */
-      async function probeLocalCopies(peer, batch) {
-        const locals = {}
-        for (const [, path] of batch) {
-          try {
-            const state = await call('local/copy', { id: peer, path })
-            if (state?.exists === true) locals[path] = true
-          } catch { /* 探不到就当没有副本：卡片照旧显示「下载」，点了会走一次复用 */ }
-        }
-        diagNote(`local probe fallback ${Object.keys(locals).length}/${batch.length}`)
-        return locals
-      }
-
       const flushSizes = useCallback(async (batch) => {        if (batch.length === 0) return
         const peer = activePeer
         if (peer === null || peer === '') return
@@ -1337,9 +1317,8 @@ const markdownLabels = {
           const sizes = value?.sizes ?? {}
           // 对端明确回「文件已不在」的路径：记成 'missing'，卡片据此不再发起下载。
           const missing = value?.missing ?? {}
-          // Host 还是旧版本时没有 `locals`：退回一张卡一次 `local/copy`（只探这几张视口内的，代价很小），
-          // 这样「插件没重载」也不会出现「文件明明在、按钮却还写下载」。
-          const locals = value?.locals ?? await probeLocalCopies(peer, batch)
+          // `locals` 由 Host 一并回带：本机已有副本的路径直接标成已下载。
+          const locals = value?.locals ?? {}
           setLocalCopies((previous) => {
             let next = previous
             for (const [key, path] of batch) {
@@ -3003,7 +2982,7 @@ const markdownLabels = {
 
         const unavailable = gateway?.unavailable === true
         const gatewayEnabled = gateway?.enabled === true
-        const downloaded = gateway?.downloaded === true || gateway?.coreReady === true
+        const downloaded = gateway?.downloaded === true
         const downloading = gateway?.downloading === true
 
         /** 加入对方网络也会切走当前方式，所以局域网开着时先问一句。 */
@@ -3170,12 +3149,11 @@ const markdownLabels = {
         )
       }
 
-      /** 对端状态徽标：未检测 / 不可达 / 版本过旧 / 未开启 / 已开启。 */
+      /** 对端状态徽标：未检测 / 不可达 / 未开启 / 已开启。 */
       function sshPeerBadgeOf(peer) {
         const reported = sshPeers[peer.id]
         if (reported === undefined) return { text: '读取中', color: T.ter, usable: false }
         if (reported.reachable === false) return { text: '不可达', color: '#c0392b', usable: false, hint: reported.reason }
-        if (reported.outdated === true) return { text: '版本过旧', color: '#b26a00', usable: false, hint: '对端插件版本较早，没有节点 SSH 接口' }
         if (reported.running === true) {
           const port = reported.port > 0 ? reported.port : 36400
           return { text: '已开启', color: '#1a7f37', usable: true, hint: `节点 SSH ${port} 在线，点「连接」直接进入，无需密码` }
@@ -8114,33 +8092,20 @@ const markdownLabels = {
     }
 
     /**
-     * 交付文件清单的权威来源是 `deliverables/presented` 事件（`{turn, callId, files}`），
-     * 由 Host 在 `present` 调用结算时写入；工具调用参数只作为旧日志的兜底。
+     * 交付文件清单的唯一来源是 `deliverables/presented` 事件（`{turn, callId, files}`），
+     * 由 Host 在 `present` 调用结算时写入。
      */
     function presentOf(event) {
-      if (event?.type === 'deliverables/presented') {
-        const files = Array.isArray(event.data?.files) ? event.data.files : []
-        const cleaned = files
-          .filter((file) => typeof file?.path === 'string' && file.path.trim() !== '')
-          .map((file) => ({ path: file.path, description: typeof file.description === 'string' ? file.description : '' }))
-        // 同一轮同一路径只保留最后一次声明（原生 `presentedForClosing` 按 path 覆盖）。
-        if (cleaned.length === 0) return undefined
-        const unique = new Map()
-        for (const file of cleaned) unique.set(file.path, file)
-        return [...unique.values()]
-      }
-      if (event?.type !== 'tool/call' || event.data?.name !== 'present') return undefined
-      let args
-      try {
-        args = JSON.parse(event.data.arguments ?? '')
-      } catch {
-        return undefined
-      }
-      const files = Array.isArray(args?.files) ? args.files : []
+      if (event?.type !== 'deliverables/presented') return undefined
+      const files = Array.isArray(event.data?.files) ? event.data.files : []
       const cleaned = files
-        .filter((file) => typeof file?.path === 'string' && file.path !== '')
+        .filter((file) => typeof file?.path === 'string' && file.path.trim() !== '')
         .map((file) => ({ path: file.path, description: typeof file.description === 'string' ? file.description : '' }))
-      return cleaned.length === 0 ? undefined : cleaned
+      // 同一轮同一路径只保留最后一次声明（原生 `presentedForClosing` 按 path 覆盖）。
+      if (cleaned.length === 0) return undefined
+      const unique = new Map()
+      for (const file of cleaned) unique.set(file.path, file)
+      return [...unique.values()]
     }
 
     /** 对端绝对路径 → 本机转发 URL；路径只作为查询参数，不做任何本地映射。 */
@@ -8208,7 +8173,6 @@ const markdownLabels = {
       return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
     }
 
-    /** assistant 实时分片：只取文本，兼容 text / chunks / delta 三种包装。 */
     /** 思考正文的展示文本：`<signature>` 起始块整段剥掉（原生 `reasoningText`）。 */
     function reasoningDisplayText(text) {
       if (typeof text !== 'string') return ''
@@ -8253,25 +8217,17 @@ const markdownLabels = {
     }
 
     /**
-     * 流式 chunk 里的正文。思考（reasoning）的增量必须丢掉：原生只把思考放进
-     * 「已完成」明细的首行摘要，正文区只流回答文本，否则思考会先刷满正文再被清掉。
+     * 流式 chunk 里的正文：DSH 的 `text-delta` 把增量放在 `text`。
+     * 思考（reasoning）的增量必须丢掉：原生只把思考放进「已完成」明细的首行摘要，
+     * 正文区只流回答文本，否则思考会先刷满正文再被清掉。
      */
     function chunkText(chunk) {
-      if (typeof chunk === 'string') return chunk
       if (chunk === null || typeof chunk !== 'object') return ''
       const kind = typeof chunk.type === 'string' ? chunk.type : ''
       // 只让正文增量进流式区：`reasoning-delta`（思考）与 `tool-call-delta`（参数片段）
       // 都带 text 字段，但原生正文区不显示它们。
       if (kind !== '' && /reasoning|thinking|thought|tool/u.test(kind)) return ''
-      if (typeof chunk.text === 'string') return chunk.text
-      if (typeof chunk.delta === 'string') return chunk.delta
-      if (Array.isArray(chunk.chunks)) {
-        return chunk.chunks.map((item) => (typeof item === 'string' ? item : (item?.text ?? ''))).join('')
-      }
-      if (Array.isArray(chunk.content)) {
-        return chunk.content.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('')
-      }
-      return ''
+      return typeof chunk.text === 'string' ? chunk.text : ''
     }
 
     function textOf(content) {
