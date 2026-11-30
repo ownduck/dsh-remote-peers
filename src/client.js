@@ -1029,22 +1029,7 @@ const markdownLabels = {
         }
       }, [mode, call])
 
-      /* 打开管理页就把当前方式下的节点问一遍 SSH 状态：连接按钮的可用性依赖它。 */
-      useEffect(() => {
-        const visible = peersForMode(peers, mode)
-        if (visible.length === 0) return undefined
-        let cancelled = false
-        for (const peer of visible) {
-          call('ssh/peerStatus', { id: peer.id }).then((result) => {
-            if (cancelled) return
-            setSshPeers((previous) => ({ ...previous, [peer.id]: result }))
-          }).catch((failure) => {
-            if (cancelled) return
-            setSshPeers((previous) => ({ ...previous, [peer.id]: { reachable: false, reason: errorText(failure) } }))
-          })
-        }
-        return () => { cancelled = true }
-      }, [peers, mode, call])
+      /* 进来什么都不自动探：SSH 与连通性都留给「检测」图标，节点多时不会一开门就打一串请求。 */
 
       const closeStream = useCallback(() => {
         if (streamRef.current !== null) {
@@ -2332,6 +2317,19 @@ const markdownLabels = {
         }
       }, [call, mode, onPeersChanged])
 
+      /** 一键检测 SSH：Host 先问对端开没开，开了再真连一次端口，两段结果直接落进那一列。 */
+      const probeSshPeer = useCallback(async (id) => {
+        setBusy(`ssh:${id}`)
+        try {
+          const result = await call('ssh/peerProbe', { id })
+          setSshPeers((previous) => ({ ...previous, [id]: result }))
+        } catch (failure) {
+          setSshPeers((previous) => ({ ...previous, [id]: { reachable: false, reason: errorText(failure) } }))
+        } finally {
+          setBusy('')
+        }
+      }, [call])
+
       const checkPeer = useCallback(async (id) => {
         setBusy(`ping:${id}`)
         try {
@@ -3213,28 +3211,30 @@ const markdownLabels = {
       /** 对端状态徽标：未检测 / 不可达 / 未开启 / 已开启。 */
       function sshPeerBadgeOf(peer) {
         const reported = sshPeers[peer.id]
-        if (reported === undefined) return { text: '读取中', color: T.ter, usable: false }
-        if (reported.reachable === false) return { text: '不可达', color: '#c0392b', usable: false, hint: reported.reason }
+        if (reported === undefined) return { text: '未检测', color: T.ter }
+        if (reported.reachable === false) return { text: '不可达', color: '#c0392b', hint: reported.reason }
+        if (reported.usable === false) return { text: '不可用', color: '#c0392b', hint: reported.reason }
         if (reported.running === true) {
           const port = reported.port > 0 ? reported.port : 36400
-          return { text: '已开启', color: '#1a7f37', usable: true, hint: `节点 SSH ${port} 在线，点「连接」直接进入，无需密码` }
+          return { text: '已开启', color: '#1a7f37', usable: true, hint: `节点 SSH ${port} 已连通` }
         }
-        return { text: '未开启', color: T.ter, usable: false, hint: '对端没有打开节点 SSH 开关' }
+        return { text: '未开启', color: T.ter, hint: '对端没有打开节点 SSH 开关' }
       }
 
-      /** 节点表里的 SSH 格：状态点 + 文字，右侧一个连接钮（终端图标）。 */
+      /** 节点表里的 SSH 格：状态点 + 文字，右侧一个检测钮（勾选图标）。 */
       function sshPeerCell(peer) {
         const badge = sshPeerBadgeOf(peer)
+        const probing = busy === `ssh:${peer.id}`
         return h('div', { style: styles.cellActions },
           h('span', { style: { ...styles.sshBadge, color: badge.color }, title: badge.hint },
             h('span', { style: styles.sshDot }),
             badge.text),
           h('button', {
-            style: badge.usable ? styles.iconAction : { ...styles.iconAction, cursor: 'default', opacity: 0.5 },
-            disabled: !badge.usable,
-            title: badge.usable ? `连到 ${peer.name ?? peer.host}` : (badge.hint ?? '对端节点 SSH 不可用'),
-            onClick: () => void connectSshPeer(peer),
-          }, terminalGlyph(13)))
+            style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
+            disabled: probing,
+            title: '检测对端 SSH：先看开没开，再连一次端口',
+            onClick: () => void probeSshPeer(peer.id),
+          }, probing ? spinnerGlyph(12) : checkOutlineGlyph(13)))
       }
 
       /** 破坏性动作的确认：关闭一种连接方式、切到完全权限，都先问一句再动手。 */

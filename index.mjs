@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createServer as createTcpServer } from 'node:net'
+import { createConnection, createServer as createTcpServer } from 'node:net'
 import { hostname, homedir, networkInterfaces } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -298,6 +298,8 @@ export function apply(ctx, config = {}) {
           return ok(sshSetAccess(payload?.mode))
         case 'ssh/peerStatus':
           return ok(await sshPeerStatus(payload?.id))
+        case 'ssh/peerProbe':
+          return ok(await sshProbePeer(payload?.id))
         case 'ssh/connect': {
           try {
             return ok(await sshConnect(payload))
@@ -1858,6 +1860,41 @@ export function apply(ctx, config = {}) {
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
     }
+  }
+
+  /**
+   * 一键检测 SSH：先问对端开没开，开了再真连一次那个端口。
+   * 两段各自失败给不同原因，面板才能分开显示「未开启」和「不可用」。
+   */
+  async function sshProbePeer(id) {
+    const status = await sshPeerStatus(id)
+    if (status.reachable !== true) return { reachable: false, reason: status.reason }
+    if (status.running !== true) return { reachable: true, running: false }
+    const peerEntry = peerById(id)
+    try {
+      const target = peerEntry.via === 'gateway'
+        ? await ensurePortForward(peerEntry, status.port)
+        : { host: peerEntry.host, port: status.port }
+      await probeTcp(target.host, target.port)
+      return { reachable: true, running: true, usable: true, port: status.port, access: status.access }
+    } catch (error) {
+      return { reachable: true, running: true, usable: false, reason: String(error instanceof Error ? error.message : error) }
+    }
+  }
+
+  /** 连一下就走：能建连就算可用，失败把系统原因带回去。 */
+  function probeTcp(host, port) {
+    return new Promise((resolve, reject) => {
+      const socket = createConnection({ host, port })
+      const settle = (error) => {
+        socket.destroy()
+        if (error === undefined) resolve()
+        else reject(error)
+      }
+      socket.setTimeout(4000, () => settle(new Error('端口 4 秒内没有应答')))
+      socket.once('error', (error) => settle(error))
+      socket.once('connect', () => settle())
+    })
   }
 
   /**
