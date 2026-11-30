@@ -341,6 +341,9 @@ const markdownLabels = {
       /** 由左栏「远程 · 机器名」入口传入：为真时直接进入该端，只显示会话区。 */
       const focusPeer = injected.focusPeer
       const onPeersChanged = injected.onPeersChanged
+      /** 固定名单：左栏只列这些节点，图钉开关就是它的入口。 */
+      const pin = injected.pin
+      const [pinnedPeerIds, setPinnedPeerIds] = useState(() => new Set(pin?.ids ?? []))
       const [status, setStatus] = useState(null)
       const [peers, setPeers] = useState([])
       /** 当前启用的连接方式：'lan' / 'gateway' / ''（未启用，节点与左栏都不显示）。 */
@@ -989,6 +992,9 @@ const markdownLabels = {
       }, [call, onPeersChanged])
 
       useEffect(() => { void refresh() }, [refresh])
+
+      /** 图钉状态由模块级的 pinStore 持有：左栏那边改了，这里的图标也跟着变。 */
+      useEffect(() => (pin === undefined ? undefined : pin.watching(() => setPinnedPeerIds(new Set(pin.ids)))), [pin])
 
       /**
        * 网关内核是独立进程，节点随时进出：每 3 秒读一次状态，卡片跟着实际网络走。
@@ -2724,6 +2730,11 @@ const markdownLabels = {
                   h('td', { style: { ...styles.td, width: 96 } }, sshPeerCell(peer)),
                   h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
                     h('div', { style: styles.tableActions },
+                      pin === undefined ? null : h('button', {
+                        style: pinnedPeerIds.has(peer.id) ? styles.pinActionOn : styles.pinAction,
+                        title: pinnedPeerIds.has(peer.id) ? '已固定到左栏，点击取消' : '固定到左栏',
+                        onClick: () => void pin.set(peer.id, !pinnedPeerIds.has(peer.id)),
+                      }, pinGlyph(14, pinnedPeerIds.has(peer.id))),
                       h('button', {
                         style: styles.tableAction,
                         onClick: () => {
@@ -2747,6 +2758,7 @@ const markdownLabels = {
                   ),
                 ))),
               ),
+          shownPeers.length === 0 ? null : h('div', { style: styles.muted }, `点行首图钉可把节点固定到左栏；左栏只列固定过的${PEER_NOUN}。`),
           peerDelete === null ? null : renderPeerDeleteDialog(),
         tokenResetAsk ? renderTokenResetDialog() : null,
         sshDialog === null ? null : renderSshDialog(),
@@ -8298,6 +8310,30 @@ const markdownLabels = {
       let latestPeers = []
       let slotsReady = false
 
+      /**
+       * 左栏只放固定（收藏）过的节点：名单本身在 Host 的 `pinned.json` 里，
+       * 面板与左栏共用这一份，切走再回来也一致。
+       */
+      const pinStore = {
+        ids: new Set(),
+        watchers: new Set(),
+        watching(fn) {
+          this.watchers.add(fn)
+          return () => this.watchers.delete(fn)
+        },
+        notify() {
+          for (const fn of this.watchers) {
+            try { fn() } catch { /* 视图已卸载 */ }
+          }
+        },
+        async set(id, on) {
+          const next = await api.call('pin/set', { id, on })
+          this.ids = new Set(Array.isArray(next?.pinned) ? next.pinned : [])
+          this.notify()
+          syncPeers(latestPeers)
+        },
+      }
+
       /** 左栏行的显示名：用户填的名字优先，否则 host:port。 */
       const peerLabelOf = (peer) => (peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`)
 
@@ -8314,14 +8350,15 @@ const markdownLabels = {
       const syncPeers = (peers) => {
         latestPeers = Array.isArray(peers) ? peers : []
         if (!slotsReady) return
-        const ids = new Set(latestPeers.map((peer) => peer.id))
+        const shown = latestPeers.filter((peer) => pinStore.ids.has(peer.id))
+        const ids = new Set(shown.map((peer) => peer.id))
         for (const [id, entry] of [...entries]) {
           if (ids.has(id)) continue
           try { entry.panel() } catch { /* 释放失败不影响其他入口 */ }
           try { entry.main() } catch { /* 同上 */ }
           entries.delete(id)
         }
-        latestPeers.forEach((peer, index) => {
+        shown.forEach((peer, index) => {
           const key = `${PANEL_ID}:${peer.id}`
           const order = PANEL_ORDER_BASE + 1 + index
           const existing = entries.get(peer.id)
@@ -8341,7 +8378,7 @@ const markdownLabels = {
               key,
             }, () => h(PanelBoundary, {
               onFailure: (failure) => reportClientFailure(api, 'panel-render', failure),
-            }, h(RemotePeersPanel, { api, focusPeer: holder.current, onPeersChanged: syncPeers })))
+            }, h(RemotePeersPanel, { api, pin: pinStore, focusPeer: holder.current, onPeersChanged: syncPeers })))
             entries.set(peer.id, { panel, main, holder })
           } catch (failure) {
             console.warn('remote-peers: 注册左栏入口失败', failure)
@@ -8363,13 +8400,15 @@ const markdownLabels = {
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,
-      }, () => h(RemotePeersPanel, { api, onPeersChanged: syncPeers })))
+      }, () => h(RemotePeersPanel, { api, pin: pinStore, onPeersChanged: syncPeers })))
 
-      // 启动时先取一次「连接方式 + 清单」，左栏入口不必等用户打开管理页；只放当前方式的节点。
+      // 启动时先取一次「固定名单 + 连接方式 + 清单」，左栏入口不必等用户打开管理页；只放固定过的节点。
       Promise.all([
         api.call('status').catch(() => null),
         api.call('peers/list').catch(() => null),
-      ]).then(([state, list]) => {
+        api.call('pin/list').catch(() => null),
+      ]).then(([state, list, pins]) => {
+        pinStore.ids = new Set(Array.isArray(pins?.pinned) ? pins.pinned : [])
         syncPeers(peersForMode(list?.peers ?? [], state?.active))
       }).catch(() => {})
     }

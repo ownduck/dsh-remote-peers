@@ -223,6 +223,10 @@ export function apply(ctx, config = {}) {
   const peersFile = join(settings.stateDir, 'peers.json')
   let peers = readPeers(peersFile)
 
+  /** 固定到左栏的节点 id：用户收藏哪几个，左栏就只列哪几个。 */
+  const pinnedFile = join(settings.stateDir, 'pinned.json')
+  let pinned = readPinned(pinnedFile)
+
   /** TEMP-DIAG：Host 侧也往 stateDir/diag.log 写一行（渲染器与 Host 的日志落到同一处好对照）。 */
   const hostDiag = (text) => {
     try {
@@ -242,6 +246,17 @@ export function apply(ctx, config = {}) {
           return ok(rotateToken())
         case 'peers/list':
           return ok({ peers })
+        case 'pin/list':
+          return ok({ pinned })
+        case 'pin/set': {
+          const id = typeof payload?.id === 'string' ? payload.id : ''
+          if (id === '') return fail('remote-peers/bad-request', '需要 id')
+          pinned = payload?.on === true
+            ? (pinned.includes(id) ? pinned : [...pinned, id])
+            : pinned.filter((item) => item !== id)
+          writePinned(pinnedFile, pinned)
+          return ok({ pinned })
+        }
         case 'peers/upsert': {
           const entry = normalizePeer(payload)
           if (entry === undefined) return fail('remote-peers/bad-peer', '需要 host、port、token，port 1–65535，token ≥16 字符')
@@ -3297,6 +3312,16 @@ function readPeers(file) {
 
 function writePeers(file, peers) {
   writeFileSync(file, `${JSON.stringify({ peers }, null, 2)}\n`)
+}
+
+function readPinned(file) {
+  if (!existsSync(file)) return []
+  const parsed = safeParse(readFileSync(file, 'utf8'))
+  return Array.isArray(parsed?.pinned) ? parsed.pinned.filter((id) => typeof id === 'string') : []
+}
+
+function writePinned(file, pinned) {
+  writeFileSync(file, `${JSON.stringify({ pinned }, null, 2)}\n`)
 }
 
 /** 校验并归一化一条他端记录：id 缺省即生成，name 缺省用 host:port。 */

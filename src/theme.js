@@ -100,6 +100,9 @@ export const styles = {
   /* 列表里的动作钮：四颗同宽同高，文案再长（「检测中」+ 转圈）也塞得下，列宽不再被挤。 */
   tableAction: { boxSizing: 'border-box', width: 66, height: 28, padding: 0, border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap' },
   tableActions: { display: 'inline-flex', alignItems: 'center', gap: 8 },
+  /* 图钉开关：固定到左栏 / 已固定。与同排动作钮同高，方形不占宽度。 */
+  pinAction: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-text-muted, #8a8a8a)' },
+  pinActionOn: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid transparent', background: 'var(--dsh-accent-weak, #eaf1ff)', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-accent, #1f6feb)' },
   /* 状态列定宽：在线 ↔ 不可用：<原因> 切换时不再让整张表重排；过长原因省略，全文挂 title。 */
   statusCell: { width: 200, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
   primary: { border: '1px solid transparent', background: 'var(--dsh-accent, #1f6feb)', color: '#fff', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
