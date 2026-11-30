@@ -3221,7 +3221,7 @@ const markdownLabels = {
         if (reported === undefined) return { text: '未检测', color: T.ter }
         if (reported.reachable === false || reported.usable === false) return { text: '不通', color: '#c0392b', hint: reported.reason }
         if (reported.running !== true) return { text: '未开启', color: T.ter, hint: '对端没有打开节点 SSH 开关' }
-        return { text: '已开启', color: '#1a7f37', hint: `节点 SSH ${reported.port > 0 ? reported.port : 36400} 已连通` }
+        return { text: '已开启', color: '#1a7f37', hint: `端口 ${reported.port > 0 ? reported.port : 36400}${reported.banner ? ` · ${reported.banner}` : ''}` }
       }
 
       /** 节点表里的 SSH 格：状态点 + 文字，右侧一个检测钮（勾选图标）。 */
@@ -3233,9 +3233,9 @@ const markdownLabels = {
           h('button', {
             style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
             disabled: probing,
-            title: '检测对端 SSH：先看开没开，再连一次端口',
+            title: '检测SSH',
             onClick: () => void probeSshPeer(peer.id),
-          }, probing ? spinnerGlyph(12) : checkOutlineGlyph(13)))
+          }, probing ? spinnerGlyph(12) : searchGlyph(13)))
       }
 
       /** 破坏性动作的确认：关闭一种连接方式、切到完全权限，都先问一句再动手。 */

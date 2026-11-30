@@ -1863,8 +1863,8 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 一键检测 SSH：先问对端开没开，开了再真连一次那个端口。
-   * 两段各自失败给不同原因，面板才能分开显示「未开启」和「不可用」。
+   * 一键检测 SSH：先问对端开没开，开了再建连读一次 SSH 横幅。
+   * 两段各自失败给不同原因，面板才能分开显示「未开启」和「不通」。
    */
   async function sshProbePeer(id) {
     const status = await sshPeerStatus(id)
@@ -1875,25 +1875,36 @@ export function apply(ctx, config = {}) {
       const target = peerEntry.via === 'gateway'
         ? await ensurePortForward(peerEntry, status.port)
         : { host: peerEntry.host, port: status.port }
-      await probeTcp(target.host, target.port)
-      return { reachable: true, running: true, usable: true, port: status.port, access: status.access }
+      const banner = await probeSshBanner(target.host, target.port)
+      return { reachable: true, running: true, usable: true, port: status.port, access: status.access, banner }
     } catch (error) {
       return { reachable: true, running: true, usable: false, reason: String(error instanceof Error ? error.message : error) }
     }
   }
 
-  /** 连一下就走：能建连就算可用，失败把系统原因带回去。 */
-  function probeTcp(host, port) {
+  /**
+   * 建连后读一行 SSH 版本横幅：服务端在握手前必须先发 `SSH-2.0-...`。
+   * 拿到才算真的是 sshd；端口有其他服务或没有应答都算不可用。
+   */
+  function probeSshBanner(host, port) {
     return new Promise((resolve, reject) => {
       const socket = createConnection({ host, port })
-      const settle = (error) => {
+      let settled = false
+      const settle = (error, banner) => {
+        if (settled) return
+        settled = true
         socket.destroy()
-        if (error === undefined) resolve()
+        if (error === undefined) resolve(banner)
         else reject(error)
       }
       socket.setTimeout(4000, () => settle(new Error('端口 4 秒内没有应答')))
       socket.once('error', (error) => settle(error))
-      socket.once('connect', () => settle())
+      socket.once('data', (chunk) => {
+        const line = String(chunk ?? '').split('\n')[0].trim()
+        if (line.startsWith('SSH-')) settle(undefined, line)
+        else settle(new Error(`端口有应答但不是 SSH 服务：${line.slice(0, 40) || '空响应'}`))
+      })
+      socket.once('close', () => settle(new Error('对端在返回 SSH 横幅前关闭了连接')))
     })
   }
 
