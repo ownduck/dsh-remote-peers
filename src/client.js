@@ -2736,7 +2736,7 @@ const markdownLabels = {
                       }, busy === `ping:${peer.id}`
                         ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检测中')
                         : '检测'),
-                      h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
+                      peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
                       h('button', { style: styles.tableAction, onClick: () => setPeerDelete(peer) }, '删除'),
                     ),
                   ),

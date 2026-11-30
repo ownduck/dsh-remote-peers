@@ -1,6 +1,6 @@
 /** DeepSeek Harness 局域网互联 —— Host 面。 本插件在自己的监听器上暴露一个「带共享密钥的 HTTP 网关」，收到的请求以本机 操作者 Peer 的身份进入 DSH 自己的 `/api` 通道（`ctx.connection.createSharedFetchHandler`）， 因此对端看... */
 
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -36,7 +36,35 @@ const GATEWAY = Object.freeze({
   listenPort: 11010,
   rpcPort: 25890,
   forwardBase: 36001,
+  /** 插件端口 = 37000 + 虚拟地址末段（.1 → 37001，.166 → 37166）。 */
+  portBase: 37000,
+  /** 到某节点的本地转发口 = 37500 + 末段（.166 → 37666）。 */
+  forwardPortBase: 37500,
+  /** 网关口令的派生参数：同网同 secret 必然算出同一把，所以不需要交换。 */
+  tokenMessage: 'dsh-remote-peers/v1/gateway-token',
 })
+
+/** 虚拟地址末段：端口约定的索引。`.166` → 166；不合法就按 0（落到基址上）。 */
+export function vipIndex(vip) {
+  // 内核表里是 `10.126.126.1/24` 这种带掩码的写法，先切掉掩码再取末段。
+  const value = Number(String(vip).trim().split('/')[0].split('.').pop())
+  return Number.isInteger(value) && value >= 0 && value <= 254 ? value : 0
+}
+
+/** 网关模式的插件端口：别人按你的虚拟地址算出这个数来连你，所以不能临时改。 */
+export function gatewayPortOf(vip) {
+  return GATEWAY.portBase + vipIndex(vip)
+}
+
+/** 到某节点的本地转发口：只在本机有意义，同样按虚拟地址算，重启后不变。 */
+export function forwardPortOf(vip) {
+  return GATEWAY.forwardPortBase + vipIndex(vip)
+}
+
+/** 网关口令：由网络 secret 派生，同网所有节点收敛到同一把，无需任何交换。 */
+export function gatewayTokenOf(secret) {
+  return createHmac('sha256', secret).update(GATEWAY.tokenMessage).digest('base64url')
+}
 
 /** 空的 Client→Host 上行：普通 Remote 流不读它，只有 Gateway 自有端点才会消费。 */
 const EMPTY_UPLINK = Object.freeze({
@@ -81,6 +109,11 @@ export function apply(ctx, config = {}) {
   const connection = ctx.connection
   /** 当前共享密钥；重置时轮换，已连接的对端须重新填写。 */
   let currentToken = state.token
+  /**
+   * 网关模式的口令不是实例私钥，而是全网从 secret 派生的一把：
+   * 谁都在本地算得出来，所以节点之间不需要交换口令就能互相验证。
+   */
+  const effectiveToken = () => (activeMode === 'gateway' && gateway.network.secret !== '' ? gatewayTokenOf(gateway.network.secret) : currentToken)
 
   if (connection === undefined) {
     logger.error('remote-peers: 缺少 connection 服务，网关未启动')
@@ -144,7 +177,12 @@ export function apply(ctx, config = {}) {
     })
   }
   /** 某一种连接方式启用时才监听：没有启用任何方式的本机不对外开放端口。 */
-  const listenerPort = () => (settings.listenPort !== 0 ? settings.listenPort : state.port)
+  /** 网关模式的监听口由虚拟地址决定；配置读出来之前先按旧口径，之后由 applyGatewayIdentity() 对齐。 */
+  let gatewayPortHint = 0
+  const listenerPort = () => {
+    if (activeMode === 'gateway' && gatewayPortHint !== 0) return gatewayPortHint
+    return settings.listenPort !== 0 ? settings.listenPort : state.port
+  }
   const startListener = () => {
     if (server.listening) return
     try {
@@ -214,8 +252,16 @@ export function apply(ctx, config = {}) {
         case 'peers/remove': {
           const id = typeof payload?.id === 'string' ? payload.id : undefined
           if (id === undefined) return fail('remote-peers/bad-request', '需要 id')
+          const removed = peers.find((item) => item.id === id)
           peers = peers.filter((item) => item.id !== id)
           writePeers(peersFile, peers)
+          if (removed?.via === 'gateway' && removed.gateway !== undefined) {
+            // 网关节点由内核表推导：记一笔「不要再加回来」，不为此重启内核。
+            hiddenVips.add(removed.gateway.vip)
+            delete gateway.forwards[id]
+            saveGateway()
+            return ok({ peers })
+          }
           if (gateway.forwards[id] !== undefined) {
             delete gateway.forwards[id]
             saveGateway()
@@ -432,6 +478,25 @@ export function apply(ctx, config = {}) {
   let gatewayError = ''
   let gatewayDownloading = false
 
+  /**
+   * 网关身份变了（启用、加入、换网）就重算监听口。
+   * 端口是约定的：别人按你的虚拟地址算出这个数来连你，临时换端口等于谁也找不到你。
+   */
+  async function applyGatewayIdentity() {
+    gatewayPortHint = gateway.vip === '' ? 0 : gatewayPortOf(gateway.vip)
+    if (activeMode !== 'gateway') return
+    const want = listenerPort()
+    const bound = server.address()
+    const current = typeof bound === 'object' && bound !== null ? bound.port : 0
+    if (server.listening && current === want) return
+    stopListener()
+    startListener()
+    await waitListening(2000)
+  }
+
+  // 启动时先按 modes.json 在旧端口上监听了一次，读到网关身份后立刻对齐到约定端口。
+  void applyGatewayIdentity()
+
   /** 切换连接方式的唯一入口：两种方式互斥，顺带把网关开关写回自己的文件。 */
   function settleMode(mode) {
     activeMode = mode
@@ -497,15 +562,6 @@ export function apply(ctx, config = {}) {
   function pickVip() {
     const digest = createHash('sha1').update(state.instanceId).digest('hex')
     return `${GATEWAY.ipv4Prefix}${(parseInt(digest.slice(0, 6), 16) % 200) + 20}`
-  }
-
-  function allocateForward(peerId) {
-    const existing = gateway.forwards[peerId]
-    if (existing !== undefined && Number(existing.local) > 0) return Number(existing.local)
-    const used = new Set(Object.values(gateway.forwards).map((forward) => Number(forward.local)))
-    let port = GATEWAY.forwardBase
-    while (used.has(port)) port += 1
-    return port
   }
 
   function coreArgs() {
@@ -725,8 +781,11 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  /**
+   * 连接码只带「怎么进这张网」：网名、secret、中继、以及本机的虚拟地址。
+   * 端口由虚拟地址约定、口令由 secret 派生，都不必写进码里。
+   */
   function buildCode() {
-    const address = server.address()
     const payload = {
       v: 1,
       net: gateway.network.name,
@@ -736,8 +795,6 @@ export function apply(ctx, config = {}) {
         id: state.instanceId,
         name: hostname(),
         vip: gateway.vip,
-        port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
-        token: currentToken,
       },
     }
     return `DSHG1-${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`
@@ -752,16 +809,11 @@ export function apply(ctx, config = {}) {
     const net = typeof parsed.net === 'string' ? parsed.net : ''
     const secret = typeof parsed.secret === 'string' ? parsed.secret : ''
     const vip = typeof parsed.me?.vip === 'string' ? parsed.me.vip : ''
-    const port = Number(parsed.me?.port)
-    const token = typeof parsed.me?.token === 'string' ? parsed.me.token : ''
-    if (net === '' || secret === '' || vip === '' || token.length < 16) return undefined
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
+    if (net === '' || secret === '' || vip === '') return undefined
     return {
       net,
       secret,
       vip,
-      port,
-      token,
       relay: Array.isArray(parsed.relay) ? parsed.relay.map(String) : [],
       me: { id: String(parsed.me?.id ?? ''), name: String(parsed.me?.name ?? '') },
     }
@@ -774,7 +826,7 @@ export function apply(ctx, config = {}) {
       : parseCliTable((await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)).stdout)
     const online = rows
       .filter((row) => String(row.cost ?? '').toLowerCase() !== 'local' && String(row.ipv4 ?? '').trim() !== '')
-      .map((row) => ({ vip: String(row.ipv4 ?? ''), host: String(row.hostname ?? ''), latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
+      .map((row) => ({ vip: String(row.ipv4 ?? '').trim().split('/')[0], host: String(row.hostname ?? ''), latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
     return {
       enabled: gateway.enabled,
       active: activeMode === 'gateway',
@@ -821,12 +873,10 @@ export function apply(ctx, config = {}) {
   async function enableGateway() {
     requireCore()
     // 隧道要把对端的请求落到本机这个监听口上，所以网关模式也要监听；只是局域网那一侧不再算作启用。
-    if (!server.listening) {
-      startListener()
-      await waitListening(3000)
-    }
     settleMode('gateway')
+    await applyGatewayIdentity()
     if (gatewayPhase !== 'running') await startCore()
+    await syncGatewayNodes()
     await warmGatewayPeers(6000)
     return await gatewayStatusOf()
   }
@@ -835,6 +885,7 @@ export function apply(ctx, config = {}) {
     settleMode(activeMode === 'gateway' ? '' : activeMode)
     await stopCore()
     gatewayPhase = 'off'
+    gatewayPortHint = 0
     if (activeMode === '') stopListener()
     return await gatewayStatusOf()
   }
@@ -843,6 +894,7 @@ export function apply(ctx, config = {}) {
   async function enableLan() {
     if (gateway.enabled) await disableGateway()
     settleMode('lan')
+    gatewayPortHint = 0
     startListener()
     await waitListening(3000)
     return statusOf()
@@ -851,20 +903,26 @@ export function apply(ctx, config = {}) {
   async function disableLan() {
     if (activeMode === 'lan') {
       settleMode('')
+      gatewayPortHint = 0
       stopListener()
     }
     return statusOf()
   }
 
-  /** 把一条连接码接进来：同网络只补对端，换了网络就连内核一起换凭证重启。 */
+  async function disableLan() {
+    if (activeMode === 'lan') {
+      settleMode('')
+      gatewayPortHint = 0
+      stopListener()
+    }
+    return statusOf()
+  }
+
+  /** 把一条连接码接进来：同网络只换监听口，换了网络就连内核一起换凭证重启。 */
   async function joinGateway(text) {
     requireCore()
     const code = parseCode(text)
     if (code === undefined) throw new Error('连接码无法识别，请整段复制对方「跨域网关」里的连接码')
-    if (!server.listening) {
-      startListener()
-      await waitListening(3000)
-    }
     const sameNetwork = code.net === gateway.network.name && code.secret === gateway.network.secret
     if (!sameNetwork) await stopCore()
     settleMode('gateway')
@@ -874,53 +932,24 @@ export function apply(ctx, config = {}) {
       if (gateway.relay.length === 0 && code.relay.length > 0) gateway.relay = code.relay
       // 本机虚拟 IP 不能和对方撞：撞了就重新散列一个。
       if (gateway.vip === '' || gateway.vip === code.vip) gateway.vip = pickVip()
+      // 换了张网：旧网的节点与转发口全部作废。
+      gateway.forwards = {}
+      forwardedVips.clear()
+      hiddenVips.clear()
     }
-    const local = allocateForward(code.me.id)
-    gateway.forwards[code.me.id] = { local, vip: code.vip, remote: code.port }
-    peers = upsertGatewayPeer(code, local)
-    writePeers(peersFile, peers)
-    saveGateway()
+    await applyGatewayIdentity()
     await restartCore()
+    // 节点由内核 peer 表推导，先跑一次，省得第一次打开面板是空的。
+    await syncGatewayNodes()
     await warmGatewayPeers(8000)
-    // 先把自己公告给建网方：对方的节点表里随即出现本机，而不是只有本机认得对方。
-    void syncGatewayPresence()
-    logger.info('remote-peers: 跨域网关接入 %s（127.0.0.1:%d → %s:%d）', code.me.name === '' ? code.vip : code.me.name, local, code.vip, code.port)
+    logger.info('remote-peers: 跨域网关接入 %s（本机 %s）', code.me.name === '' ? code.vip : code.me.name, gateway.vip)
     return await gatewayStatusOf()
   }
 
-  /** 本机在网关里的身份：公告给对方之后，对方才拿得到地址与口令，才能列进节点表。 */
-  function selfIdentity() {
-    const address = server.address()
-    return {
-      id: state.instanceId,
-      name: hostname(),
-      vip: gateway.vip,
-      port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
-      token: currentToken,
-    }
-  }
-
-  /** 网关里所有可访问本机的节点（含本机自己）：公告响应与节点表都以此为准。 */
-  function gatewayRoster() {
-    const others = peers
-      .filter((item) => item.via === 'gateway' && item.gateway !== undefined && item.gateway.vip !== '')
-      .map((item) => ({ id: item.id, name: item.name, vip: item.gateway.vip, port: item.gateway.port, token: item.token }))
-    return [selfIdentity(), ...others]
-  }
-
-  /** 公告里的一条节点：没有虚拟地址、端口或口令的，列出来也连不上，一律不收。 */
-  function announceEntry(payload) {
-    if (payload === null || typeof payload !== 'object') return undefined
-    const vip = typeof payload.vip === 'string' ? payload.vip.trim() : ''
-    const port = Number(payload.port)
-    const token = typeof payload.token === 'string' ? payload.token.trim() : ''
-    if (vip === '' || !Number.isInteger(port) || port < 1 || port > 65535 || token.length < 16) return undefined
-    const self = selfIdentity()
-    if (vip === self.vip && port === self.port) return undefined
-    const id = typeof payload.id === 'string' && payload.id !== '' ? payload.id : randomUUID()
-    const name = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : `${vip}:${port}`
-    return { id, name, vip, port, token }
-  }
+  /** 本会话已经加过的转发口：内核不接受重复规则，按虚拟地址去重。 */
+  const forwardedVips = new Set()
+  /** 手动删掉的节点：留住这个意图，别在下一轮又被加回来。 */
+  const hiddenVips = new Set()
 
   /** 动态加一条内核转发口：不重启内核，已连的节点不受影响。 */
   async function addForwardRule(local, vip, remote) {
@@ -933,118 +962,68 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 把名单里的一条节点做成能用的对端记录。内核以 `--no-tun` 运行，虚拟地址不可直接连，
-   * 一律落在 `127.0.0.1:<本地转发口>`：没有转发口就现开一个，内核在跑就动态加上、不必重启。
+   * 唯一的节点发现：读内核 peer 表，按约定算出端口，给每个节点开一条本地转发口。
+   * 零消息——谁在线只有内核知道，端口由虚拟地址算出、口令由 secret 派生，不需要彼此打招呼。
+   * 内核以 `--no-tun` 运行，虚拟地址在本机不可路由，所以一律落在 `127.0.0.1:<转发口>`。
    */
-  async function ensureGatewayPeer(node) {
-    const previous = peers.find((item) => item.id === node.id)
-    const forward = gateway.forwards[node.id]
-    const sameTarget = forward !== undefined && String(forward.vip ?? '') === node.vip && Number(forward.remote ?? 0) === node.port
-    if (previous !== undefined && sameTarget && Number(forward.local) > 0) {
-      if (previous.name !== node.name || previous.token !== node.token) {
-        peers = peers.map((item) => (item.id === node.id ? { ...item, name: node.name, token: node.token } : item))
-        writePeers(peersFile, peers)
-      }
-      return
+  async function syncGatewayNodes() {
+    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
+    const cli = cliPathOf()
+    if (cli === undefined) return
+    const rows = parseCliTable((await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'peer'], 6000)).stdout)
+    const nodes = []
+    for (const row of rows) {
+      const vip = String(row.ipv4 ?? '').trim().split('/')[0]
+      // 没有虚拟地址的是中转服务器；等于本机地址的是自己；手动删掉的先不加回来。
+      if (vip === '' || vip === gateway.vip || hiddenVips.has(vip)) continue
+      nodes.push({ vip, name: String(row.hostname ?? '').trim() || vip })
     }
-    const local = allocateForward(node.id)
-    gateway.forwards[node.id] = { local, vip: node.vip, remote: node.port }
-    saveGateway()
-    if (gatewayPhase === 'running') await addForwardRule(local, node.vip, node.port)
-    const entry = {
-      id: node.id,
+    for (const node of nodes) {
+      if (!forwardedVips.has(node.vip)) {
+        await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))
+        forwardedVips.add(node.vip)
+      }
+      const id = `gateway-${node.vip}`
+      // 转发口是推导出来的，只留 SSH 那几条额外转发（它们要重启内核才生效）。
+      gateway.forwards[id] = {
+        ...gateway.forwards[id],
+        local: forwardPortOf(node.vip),
+        vip: node.vip,
+        remote: gatewayPortOf(node.vip),
+      }
+    }
+    const live = new Set(nodes.map((node) => `gateway-${node.vip}`))
+    for (const id of Object.keys(gateway.forwards)) {
+      if (id.startsWith('gateway-') && !live.has(id)) delete gateway.forwards[id]
+    }
+    const token = effectiveToken()
+    const built = nodes.map((node) => ({
+      id: `gateway-${node.vip}`,
       name: node.name,
       host: '127.0.0.1',
-      port: local,
-      token: node.token,
+      port: forwardPortOf(node.vip),
+      token,
       via: 'gateway',
-      gateway: { vip: node.vip, port: node.port },
-    }
-    peers = previous === undefined ? [...peers, entry] : peers.map((item) => (item.id === node.id ? entry : item))
-    writePeers(peersFile, peers)
-  }
-
-  /**
-   * 向已知网关节点公告本机身份，并把对方回的名单扩成节点。
-   * 只喊建网方（虚拟地址固定 `.1`）：其余节点从建网方的名单里拿，避免 N 个节点互喊成 N²。
-   * 建网方自己不用喊，它靠收公告与推送把名单发给别人。
-   */
-  async function syncGatewayPresence() {
-    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
-    const hub = `${GATEWAY.ipv4Prefix}1`
-    if (gateway.vip === hub) return
-    const self = selfIdentity()
-    const targets = peers.filter((item) => item.via === 'gateway' && item.gateway.vip === hub)
-    if (targets.length === 0) return
-    for (const target of targets) {
-      try {
-        // 走本地转发口，别用虚拟地址：内核没开 TUN，虚拟地址在本机不可路由。
-        const response = await fetch(`http://127.0.0.1:${target.port}/remote-peers/announce`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', [TOKEN_HEADER]: target.token },
-          body: JSON.stringify(self),
-          signal: AbortSignal.timeout(6000),
-        })
-        if (!response.ok) continue
-        const body = await response.json()
-        const nodes = Array.isArray(body?.nodes) ? body.nodes.map(announceEntry).filter((node) => node !== undefined) : []
-        for (const node of nodes) await ensureGatewayPeer(node)
-      } catch {
-        // 对端暂时不可达（重启中/未启动）：名单留给下一轮，不刷日志。
-      }
-    }
-  }
-
-  /**
-   * 名单有变化时主动推给其他节点：新节点加入只需建网方推一遍，
-   * 别人不用等下一轮公告，也不必彼此直呼。
-   */
-  async function pushRoster(excludeId) {
-    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
-    const nodes = gatewayRoster()
-    for (const target of peers) {
-      if (target.id === excludeId || target.via !== 'gateway') continue
-      try {
-        await fetch(`http://127.0.0.1:${target.port}/remote-peers/roster`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', [TOKEN_HEADER]: target.token },
-          body: JSON.stringify({ nodes }),
-          signal: AbortSignal.timeout(6000),
-        })
-      } catch {
-        // 对端离线：它下次公告时自然补齐。
-      }
-    }
-  }
-
-  /** 网关节点就是一条普通对端记录：host 落在本机转发口，另带来源标记供列表展示。 */
-  function upsertGatewayPeer(code, local) {
-    const entry = {
-      id: code.me.id === '' ? randomUUID() : code.me.id,
-      name: code.me.name === '' ? `${code.vip}:${code.port}` : code.me.name,
-      host: '127.0.0.1',
-      port: local,
-      token: code.token,
-      via: 'gateway',
-      gateway: { vip: code.vip, port: code.port },
-    }
-    const existing = peers.find((item) => item.id === entry.id)
-    return existing === undefined ? [...peers, entry] : peers.map((item) => (item.id === entry.id ? entry : item))
+      gateway: { vip: node.vip, port: gatewayPortOf(node.vip) },
+    }))
+    // 局域网那批原样保留；网关这批整块由内核表推导，节点消失即从列表消失。
+    const next = [...peers.filter((item) => item.via !== 'gateway'), ...built]
+    if (JSON.stringify(next) !== JSON.stringify(peers)) peers = next
   }
 
   if (activeMode === 'gateway') {
     void startCore().catch((error) => { gatewayPhase = 'error'; gatewayError = String(error?.message ?? error) })
   }
 
-  /** 每 20 秒互相公告一次：节点进出、对方重启都能自己对齐，不必手动刷新。 */
+  /** 每 3 秒读一次内核 peer 表：节点进出、对方重启都会自己对齐，不必手动刷新，也不互相发消息。 */
   try {
     ctx.effect(() => {
-      const timer = setInterval(() => { void syncGatewayPresence() }, 20000)
-      void syncGatewayPresence()
+      const timer = setInterval(() => { void syncGatewayNodes() }, 3000)
+      void syncGatewayNodes()
       return () => clearInterval(timer)
-    }, 'remote-peers: gateway presence')
+    }, 'remote-peers: gateway nodes')
   } catch (error) {
-    mark(`gateway presence effect throw ${error?.stack ?? error}`)
+    mark(`gateway nodes effect throw ${error?.stack ?? error}`)
   }
 
   try {
@@ -1068,7 +1047,7 @@ export function apply(ctx, config = {}) {
       port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
       addresses: lanAddresses(),
       allowedCidrs: settings.allowedCidrs,
-      token: currentToken,
+      token: effectiveToken(),
       peers: peers.length,
     }
   }
@@ -1740,7 +1719,7 @@ export function apply(ctx, config = {}) {
           return
         }
         // 口令 = 本机共享密钥；也认 `ssh/authorized_keys` 里的公钥（免输口令，避开终端不回显的坑）。
-        const accepted = auth.method === 'password' && secretEquals(String(auth.password ?? ''), currentToken)
+        const accepted = auth.method === 'password' && secretEquals(String(auth.password ?? ''), effectiveToken())
         if (accepted) {
           auth.accept()
           return
@@ -2971,18 +2950,6 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   registerFetchRoute()
 
   /** 一次请求：准入 → 路由。 */
-  /** 小体量的 JSON 请求体（公告用）；超过上限直接拒绝，不读进内存。 */
-  async function readJsonBody(req) {
-    const chunks = []
-    let received = 0
-    for await (const chunk of req) {
-      received += chunk.byteLength
-      if (received > MAX_REQUEST_BODY_BYTES) throw new Error('request body too large')
-      chunks.push(chunk)
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  }
-
   async function handle(req, res) {
     const method = req.method ?? 'GET'
     const url = new URL(req.url ?? '/', 'http://lan-peer.internal')
@@ -2994,7 +2961,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       req.destroy()
       return
     }
-    if (!tokenMatches(req.headers, currentToken)) {
+    if (!tokenMatches(req.headers, effectiveToken())) {
       res.writeHead(401, {
         'content-type': 'text/plain; charset=utf-8',
         'www-authenticate': 'Bearer realm="dsh-remote-peers"',
@@ -3013,38 +2980,6 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
       }))
-      return
-    }
-
-    if (url.pathname === '/remote-peers/announce' && method === 'POST') {
-      const body = await readJsonBody(req).catch(() => undefined)
-      const entry = announceEntry(body)
-      if (entry === undefined) {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ error: '需要 id、vip、port 与 ≥16 字符的 token' }))
-        return
-      }
-      await ensureGatewayPeer(entry)
-      logger.info('remote-peers: 网关节点接入 %s（%s:%d）', entry.name, entry.vip, entry.port)
-      // 名单变了：立刻推给其他节点，别让他们等到下一轮。
-      void pushRoster(entry.id)
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
-      return
-    }
-
-    if (url.pathname === '/remote-peers/roster' && method === 'POST') {
-      const body = await readJsonBody(req).catch(() => undefined)
-      const nodes = Array.isArray(body?.nodes) ? body.nodes.map(announceEntry).filter((node) => node !== undefined) : []
-      for (const node of nodes) await ensureGatewayPeer(node)
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/roster-ack', count: nodes.length }))
-      return
-    }
-
-    if (url.pathname === '/remote-peers/roster' && method === 'GET') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
       return
     }
 
