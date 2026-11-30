@@ -3229,6 +3229,9 @@ const markdownLabels = {
           h('div', { style: styles.gatewayHint }, running
             ? '打开着：节点列表里显示「已开启」的节点，点「连接」就直接进入，不需要用户名和密码。'
             : '打开后，节点列表里已开启的节点点「连接」即可直接进入；本机不打开，别的节点连不进来。'),
+          h('div', { style: styles.gatewayHint }, running
+            ? `外部客户端：ssh -p ${typeof local.port === 'number' ? local.port : 36400} 用户名随便，口令是本机密钥；也可把自己的公钥写进 ssh\\authorized_keys 免口令登录。`
+            : '外部客户端要连本机时，先打开这个开关。'),
         )
       }
 

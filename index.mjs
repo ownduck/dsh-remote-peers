@@ -1120,19 +1120,109 @@ export function apply(ctx, config = {}) {
     })
   }
 
-  /** 一条交互 shell：stdin/stdout 直接对接子进程，供 ssh 客户端手动敲命令。 */
+  /**
+   * 一条交互 shell。PowerShell 在 stdin 模式下既不打印提示符也不回显输入，
+   * 直接桥接会让客户端看着像卡死，所以在 Windows 上自己回显字符、补 `PS path>`，
+   * 并用一行哨兵判断一条命令执行结束。非 Windows 仍按原样直连。
+   */
   function runSshServerShell(stream) {
     const child = process.platform === 'win32'
-      ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-Command', '-'], { cwd: sshShellCwd(), windowsHide: true })
+      ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', '-'], { cwd: sshShellCwd(), windowsHide: true })
       : spawn('/bin/sh', [], { cwd: sshShellCwd() })
-    child.stdout.on('data', (chunk) => { stream.write(chunk) })
+    if (process.platform !== 'win32') {
+      child.stdout.on('data', (chunk) => { stream.write(chunk) })
+      child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
+      stream.on('data', (chunk) => { child.stdin.write(chunk) })
+      child.on('error', (error) => { stream.stderr.write(`${error.message}\n`); stream.exit(127); stream.end() })
+      child.on('close', (code) => { stream.exit(code ?? 0); stream.end() })
+      stream.on('close', () => { if (!child.killed) child.kill() })
+      return
+    }
+
+    const sentinel = '__dsh-shell-done__'
+    let cwd = sshShellCwd()
+    let pending = ''      // 已送到子进程、还没等到哨兵的输出
+    let line = ''         // 当前正在输入的一行
+    let busy = false      // 上一条是否还在跑
+    let closed = false
+
+    const mark = () => child.stdin.write(`[Console]::Out.WriteLine('${sentinel}' + $PWD.Path)\n`)
+    const prompt = () => { if (!closed) stream.write(`\r\nPS ${cwd}> `) }
+
+    const consume = (chunk) => {
+      pending += chunk
+      for (;;) {
+        const at = pending.indexOf(sentinel)
+        if (at === -1) {
+          if (pending.length > 64) {
+            stream.write(pending.slice(0, pending.length - 40))
+            pending = pending.slice(-40)
+          }
+          return
+        }
+        if (at > 0) stream.write(pending.slice(0, at))
+        const rest = pending.slice(at + sentinel.length)
+        const eol = rest.indexOf('\n')
+        if (eol === -1) { pending = pending.slice(at); return }
+        cwd = rest.slice(0, eol).trim().replace(/\r$/, '') || cwd
+        pending = ''
+        busy = false
+        prompt()
+      }
+    }
+
+    child.stdout.on('data', consume)
     child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
-    stream.on('data', (chunk) => { child.stdin.write(chunk) })
-    child.on('error', (error) => { stream.stderr.write(`${error.message}\n`); stream.exit(127); stream.end() })
-    child.on('close', (code) => { stream.exit(code ?? 0); stream.end() })
+
+    stream.on('data', (chunk) => {
+      if (busy) return
+      for (const raw of chunk.toString('utf8')) {
+        if (raw === '\r' || raw === '\n') {
+          if (line === '') continue
+          if (line.trim() === 'exit') {
+            closed = true
+            stream.exit(0)
+            stream.end()
+            child.kill()
+            return
+          }
+          stream.write('\r\n')
+          busy = true
+          child.stdin.write(`${line}\n`)
+          mark()
+          line = ''
+        } else if (raw === '\x7f' || raw === '\b') {
+          if (line !== '') {
+            line = line.slice(0, -1)
+            stream.write('\b \b')
+          }
+        } else if (raw === '\x03') {
+          stream.write('^C\r\n')
+          busy = true
+          child.stdin.write(`\n`)
+          mark()
+        } else if (raw >= ' ' || raw === '\t') {
+          line += raw
+          stream.write(raw)
+        }
+      }
+    })
+
+    child.on('error', (error) => {
+      stream.stderr.write(`${error.message}\n`)
+      stream.exit(127)
+      stream.end()
+    })
+    child.on('close', (code) => {
+      closed = true
+      stream.exit(code ?? 0)
+      stream.end()
+    })
     stream.on('close', () => {
+      closed = true
       if (!child.killed) child.kill()
     })
+    prompt()
   }
   // ── SFTP：文件通道，范围由「权限」决定 ──────────────────────────────────
   // 三档与 DSH 会话权限同口径：仅可查看 / 工作区内修改 / 完全权限。
@@ -1423,6 +1513,36 @@ export function apply(ctx, config = {}) {
   }
 
   /** 起内置 SSH 服务端；认证只认共享密钥（用户名随意，口令 = 本机 token）。 */
+  /** 授权公钥文件：一行一个 OpenSSH 公钥，改完即生效（每次认证都重读）。 */
+  const sshAuthorizedKeysFile = () => join(sshDir, 'authorized_keys')
+
+  /** 在这份授权公钥里找与客户端出示的公钥 blob 相同的那个，找到才返回可用于验签的 Key。 */
+  async function authorizedKeyFor(key) {
+    let text
+    try {
+      text = readFileSync(sshAuthorizedKeysFile(), 'utf8')
+    } catch {
+      return undefined
+    }
+    const { utils } = await loadSsh2()
+    for (const entry of text.split(/\r?\n/u)) {
+      const trimmed = entry.trim()
+      if (trimmed === '' || trimmed.startsWith('#')) continue
+      let parsed
+      try {
+        parsed = utils.parseKey(trimmed)
+      } catch {
+        continue
+      }
+      const candidate = Array.isArray(parsed) ? parsed[0] : parsed
+      if (candidate === undefined || candidate === null || typeof candidate.getPublicSSH !== 'function') continue
+      const blob = candidate.getPublicSSH()
+      if (candidate.type !== key.algo || blob.length !== key.data.length) continue
+      if (timingSafeEqual(blob, key.data)) return candidate
+    }
+    return undefined
+  }
+
   async function startSshServer() {
     if (sshServer.server !== null) return
     const { Server } = await loadSsh2()
@@ -1435,9 +1555,31 @@ export function apply(ctx, config = {}) {
           client.end()
           return
         }
+        // 口令 = 本机共享密钥；也认 `ssh/authorized_keys` 里的公钥（免输口令，避开终端不回显的坑）。
         const accepted = auth.method === 'password' && secretEquals(String(auth.password ?? ''), currentToken)
-        if (accepted) auth.accept()
-        else auth.reject(['password'])
+        if (accepted) {
+          auth.accept()
+          return
+        }
+        if (auth.method === 'publickey') {
+          void authorizedKeyFor(auth.key).then((key) => {
+            let ok = false
+            if (key !== undefined) {
+              if (auth.signature === undefined) ok = true
+              else {
+                try {
+                  ok = key.verify(auth.blob, auth.signature, auth.hashAlgo) === true
+                } catch {
+                  ok = false
+                }
+              }
+            }
+            if (ok) auth.accept()
+            else auth.reject(['password', 'publickey'])
+          }).catch(() => { auth.reject(['password', 'publickey']) })
+          return
+        }
+        auth.reject(['password', 'publickey'])
       })
       client.on('ready', () => {
         client.on('session', (accept) => {

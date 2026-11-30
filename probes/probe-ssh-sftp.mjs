@@ -66,6 +66,20 @@ const execCwd = await new Promise((res, rej) => {
 })
 console.log('exec 起始目录:', execCwd, '| 与根一致:', execCwd.toLowerCase() === status.root.toLowerCase())
 
+// 交互 shell 必须回显输入并打印 `PS path>` 提示符，否则客户端看着像卡死。
+const shellOut = await new Promise((res) => {
+  client.shell({ term: 'xterm' }, (error, channel) => {
+    if (error) return res(`failed:${error.message}`)
+    let out = ''
+    channel.on('data', (chunk) => { out += chunk.toString() })
+    channel.write('pwd\r')
+    setTimeout(() => { channel.write('exit\r') }, 900)
+    setTimeout(() => res(out), 1600)
+    return undefined
+  })
+})
+console.log('shell 回显+提示符:', JSON.stringify(shellOut.replace(/\r/g, '\\r').slice(0, 160)))
+
 const list = await new Promise((res, rej) => sftp.readdir('/', (e, items) => (e ? rej(e) : res(items))))
 console.log('主目录条目数:', list.length, '| 前三个:', list.slice(0, 3).map((item) => item.filename))
 
