@@ -212,6 +212,16 @@ findButton(tree, '启用完全权限').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
 console.log('确认后才切档:', rpcCalls.includes('ssh/access'))
+// 一种开着时点另一种「启用」：等同于先关掉当前那一种，也要确认。
+rpcCalls.length = 0
+findButton(tree, '启用').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+console.log('切另一种先确认:', hasText('切换到跨域网关？'), '| 未直接切换:', !rpcCalls.includes('gateway/enable'))
+findButton(tree, '取消').props.onClick()
+tree = await settle(capturedMain)
+texts = textOf(tree)
+
 // 关闭连接方式同样先确认。
 rpcCalls.length = 0
 findButton(tree, '关闭').props.onClick()

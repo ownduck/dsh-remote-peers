@@ -3003,6 +3003,16 @@ const markdownLabels = {
         const gatewayEnabled = gateway?.enabled === true
         const downloaded = gateway?.downloaded === true || gateway?.coreReady === true
         const downloading = gateway?.downloading === true
+
+        /** 加入对方网络也会切走当前方式，所以局域网开着时先问一句。 */
+        const joinNow = () => (lanEnabled
+          ? setConfirmAsk({
+              title: '加入对方的网络？',
+              body: '加入会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。',
+              confirmLabel: '加入',
+              run: () => joinByCode(),
+            })
+          : void joinByCode())
         const phase = gateway?.phase ?? 'off'
         // 内核的 peer 表里混着中转服务器（没有虚拟地址），只数真有地址的节点。
         const online = (gateway?.online ?? []).filter((entry) => String(entry.vip ?? '') !== '').length
@@ -3057,7 +3067,14 @@ const markdownLabels = {
               : h('button', {
                   style: busyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
                   disabled: busyHere,
-                  onClick: () => void gatewayAction('gateway/enable', {}, '启用'),
+                  onClick: () => (lanEnabled
+                    ? setConfirmAsk({
+                        title: '切换到跨域网关？',
+                        body: '会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。',
+                        confirmLabel: '切换',
+                        run: () => gatewayAction('gateway/enable', {}, '启用'),
+                      })
+                    : void gatewayAction('gateway/enable', {}, '启用')),
                 }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '启用中') : '启用')
 
         return h('div', { style: styles.card },
@@ -3074,7 +3091,14 @@ const markdownLabels = {
                     confirmLabel: '关闭',
                     run: () => lanAction('lan/disable', '关闭'),
                   })
-                : void lanAction('lan/enable', '启用')),
+                : gatewayEnabled
+                  ? setConfirmAsk({
+                      title: '切换到局域网？',
+                      body: '会先关闭跨域网关：本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留。',
+                      confirmLabel: '切换',
+                      run: () => lanAction('lan/enable', '启用'),
+                    })
+                  : void lanAction('lan/enable', '启用')),
             }, lanBusyHere
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中')
               : (lanEnabled ? '关闭' : '启用')),
@@ -3144,13 +3168,13 @@ const markdownLabels = {
               onKeyDown: (event) => {
                 if (event.key !== 'Enter' || gatewayBusy !== '') return
                 event.preventDefault()
-                void joinByCode()
+                joinNow()
               },
             }),
             h('button', {
               style: gatewayBusy === '加入' ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
               disabled: gatewayBusy === '加入' || gatewayInput.trim() === '' || unavailable || !downloaded,
-              onClick: () => void joinByCode(),
+              onClick: joinNow,
             }, gatewayBusy === '加入'
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '连接中')
               : '加入'),
