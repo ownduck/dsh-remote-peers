@@ -468,6 +468,8 @@ export function apply(ctx, config = {}) {
   let gatewayPhase = 'off'
   let gatewayError = ''
   let gatewayDownloading = false
+  /** 本会话已经给哪些虚拟地址加过转发口：规则跟着内核进程走，内核换了就清空。 */
+  const forwardedVips = new Set()
 
   /**
    * 网关身份变了（启用、加入、换网）就重算监听口。
@@ -686,11 +688,14 @@ export function apply(ctx, config = {}) {
     await new Promise((resolve) => { sink.once('open', resolve); sink.once('error', resolve) })
     const child = spawn(core, coreArgs(), { windowsHide: true, stdio: ['ignore', sink, sink] })
     gatewayChild = child
+    // 转发规则只活在进程里：新内核起来后一律重加一遍。
+    forwardedVips.clear()
     gateway.pid = child.pid ?? 0
     saveGateway()
     child.on('exit', (code) => {
       if (gatewayChild !== child) return
       gatewayChild = undefined
+      forwardedVips.clear()
       hostDiag(`easytier-core exit ${String(code)}`)
       if (!gateway.enabled) { gatewayPhase = 'off'; return }
       gatewayPhase = 'starting'
@@ -713,6 +718,7 @@ export function apply(ctx, config = {}) {
       while (Date.now() < deadline && pidAlive(pid)) await new Promise((resolve) => setTimeout(resolve, 200))
     }
     gateway.pid = 0
+    forwardedVips.clear()
     saveGateway()
   }
 
@@ -914,8 +920,6 @@ export function apply(ctx, config = {}) {
     return await gatewayStatusOf()
   }
 
-  /** 本会话已经加过的转发口：内核不接受重复规则，按虚拟地址去重。 */
-  const forwardedVips = new Set()
   /** 手动删掉的节点：留住这个意图，别在下一轮又被加回来。 */
   const hiddenVips = new Set()
 

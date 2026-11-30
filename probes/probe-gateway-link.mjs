@@ -49,9 +49,21 @@ console.log('A 启用:', aOn.phase, '| 虚拟地址', aOn.vip, '| 网络', aOn.n
 const bJoin = await b.call('gateway/join', { code: aOn.code })
 console.log('B 加入:', bJoin.phase, '| 虚拟地址', bJoin.vip, '| 与 A 不同址', bJoin.vip !== aOn.vip)
 
-const bPeers = await b.call('peers/list')
-const aPeer = bPeers.peers.find((peer) => peer.via === 'gateway')
+// 节点由内核 peer 表推导，链路要几秒才通：轮询到出现为止，别把「刚加入」当成失败。
+let aPeer
+for (const deadline = Date.now() + 10000; Date.now() < deadline && aPeer === undefined;) {
+  await wait(500)
+  const bPeers = await b.call('peers/list')
+  aPeer = bPeers.peers.find((peer) => peer.via === 'gateway')
+}
 console.log('B 的对端清单含网关节点:', aPeer !== undefined, '| 转发口', aPeer?.port, '| 展示地址', `${aPeer?.gateway?.vip}:${aPeer?.gateway?.port}`)
+
+if (aPeer === undefined) {
+  console.log('加入后 10 秒内没有出现网关节点')
+  await b.call('gateway/disable')
+  await a.call('gateway/disable')
+  process.exit(1)
+}
 
 const probeFirst = await fetch(`http://127.0.0.1:35777/remote-peers/hello`, { headers: { 'x-dsh-lan-token': aPeer.token } })
 console.log('直连 A 的网关:', probeFirst.status, (await probeFirst.text()).slice(0, 40))
