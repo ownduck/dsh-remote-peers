@@ -264,6 +264,19 @@ export function apply(ctx, config = {}) {
         case 'peers/upsert': {
           const entry = normalizePeer(payload)
           if (entry === undefined) return fail('remote-peers/bad-peer', '需要 host、port、token，port 1–65535，token ≥16 字符')
+          // id 全局唯一（网关节点用 `gateway-<vip>`，手工节点不许占这段命名空间）。
+          const providedId = typeof payload?.id === 'string' ? payload.id.trim() : ''
+          if (providedId !== '' && providedId.startsWith('gateway-') && peerById(providedId) === undefined) {
+            return fail('remote-peers/reserved-id', 'id 不能以 gateway- 开头，这段留给网关自动推导的节点')
+          }
+          // 地址只在同一渠道内不能重复：换个渠道天然隔离，允许同 host:port。
+          const clash = peers.find((item) => item.id !== entry.id
+            && modeOfPeer(item) === modeOfPeer(entry)
+            && item.host === entry.host
+            && item.port === entry.port)
+          if (clash !== undefined) {
+            return fail('remote-peers/duplicate-endpoint', `${modeOfPeer(entry) === 'gateway' ? '跨域网关' : '局域网'}里已有「${clash.name}」使用 ${entry.host}:${entry.port}`)
+          }
           const existing = peerById(entry.id)
           peers = existing === undefined
             ? [...peers, entry]
