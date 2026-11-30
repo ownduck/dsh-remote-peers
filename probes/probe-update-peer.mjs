@@ -1,11 +1,13 @@
-// 让对端的 DSH 自己装新版插件：解压、备份旧版、覆盖、回报。
+// 让对端的 DSH 把工作区里的新版包覆盖到已安装目录（沿用上一轮确认过的 link 安全做法）。
 import { readFileSync } from 'node:fs'
 
+const zipName = process.argv[2] ?? 'dsh-remote-peers-0.3.161.zip'
+const version = process.argv[3] ?? '0.3.161'
+const sessionId = process.argv[4] ?? ''
 const peers = JSON.parse(readFileSync('F:/data/var/dsh/remote-peers/peers.json', 'utf8')).peers
 const peer = peers.find((item) => item.host === '192.168.130.24') ?? peers[0]
 const base = `http://${peer.host}:${peer.port}/api`
 const wsPath = 'C:\\Users\\Administrator\\Documents\\vertax-work\\default-workspace'
-const zipPath = `${wsPath}\\dsh-remote-peers-0.3.160.zip`
 
 async function call(method, payload = { args: {} }) {
   const response = await fetch(`${base}/${method}`, {
@@ -24,43 +26,44 @@ const valueOf = (result, label) => {
   return result.value
 }
 
-const created = valueOf(await call('session/create', { args: { request: { cwd: wsPath } } }), 'session/create')
-const sessionId = String(created?.sessionId ?? '')
-console.log('对端新会话:', sessionId)
+let id = sessionId
+if (id === '') {
+  id = String(valueOf(await call('session/create', { args: { request: { cwd: wsPath } } }), 'session/create')?.sessionId ?? '')
+}
+console.log('对端会话:', id)
 
-const prompt = `我通过节点 SSH 把新版插件包放到你这台机器：${zipPath}（9,010,921 字节，0.3.160）。
+const prompt = `我又传了一个新的插件包：${wsPath}\\${zipName}，版本 ${version}。它在你原来那个真实代码目录上再覆盖一次就行（目录还是那个被 pnpm link 指向的 dsh-remote-peers-0.3.154\\dsh-remote-peers，别删 link、别动 profile）。
 
-请按顺序做完，全程用 PowerShell（pwsh）：
-1) 解压到临时目录（比如 $env:TEMP\\rp-0160），确认里面的 dsh-remote-peers\\package.json 里 "version" 是 "0.3.160"，index.mjs 里能搜到 gatewayTokenOf。
-2) 找到当前实际安装的 dsh-remote-peers 插件目录：从系统里搜 name 为 dsh-remote-peers 的 package.json（别猜路径），把它的绝对路径写进回报。
-3) 把旧目录整份备份成「原目录名-bak-20261130」，不要删。
-4) 用解压出来的新版内容覆盖旧目录（包内已带 node_modules，整份覆盖即可）。
-5) 绝对不要动状态目录 F:\\data\\var\\dsh\\remote-peers（这是运行数据，不是代码）。
-6) 回报：插件目录绝对路径、覆盖后的 version、备份目录、以及你能否重载插件（Host 代码要重载一次才生效；做不到就明确说需要人工点一次「重载插件」）。`;
+请用 pwsh：
+1) 解压到 $env:TEMP\\rp-${version.replaceAll('.', '')}，确认 package.json 的 version 是 ${version}；
+2) 用 robocopy /E 把内容覆盖到原真实目录；
+3) 复核：通过 link 路径读到 ${version}，lib\\client.js 里有 segOn，index.mjs 里有 gatewayTokenOf；
+4) 备份目录 dsh-remote-peers-bak-20261130 保持不动；
+5) 回报覆盖结果，并说明这次是否有办法在不拆插件的前提下让宿主重新加载（没有就直说）。`;
 
-const prompted = valueOf(await call('session/prompt', {
-  args: { request: { requestId: `upd-${Date.now()}`, sessionId, mode: 'queue', content: [{ type: 'text', text: prompt }], clientTimeZone: 'Asia/Shanghai' } },
+valueOf(await call('session/prompt', {
+  args: { request: { requestId: `upd-${Date.now()}`, sessionId: id, mode: 'queue', content: [{ type: 'text', text: prompt }], clientTimeZone: 'Asia/Shanghai' } },
 }), 'session/prompt')
-console.log('已交给对端:', JSON.stringify(prompted).slice(0, 120))
+console.log('已交给对端')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let printed = 0
-for (let round = 0; round < 90; round += 1) {
+for (let round = 0; round < 120; round += 1) {
   await sleep(4000)
   let records = []
   try {
-    records = valueOf(await call('session/events', { args: { request: { address: { kind: 'session', sessionId }, maxMessages: 60 } } }), 'session/events')?.records ?? []
+    records = valueOf(await call('session/events', { args: { request: { address: { kind: 'session', sessionId: id }, maxMessages: 120 } } }), 'session/events')?.records ?? []
   } catch (error) {
     console.log(`轮询 ${round + 1}: ${error.message}`)
     continue
   }
+  const events = records.map((record) => record?.event ?? record)
   const texts = []
-  for (const record of records) {
-    const event = record?.event ?? record
+  for (const event of events) {
     const content = event?.data?.message?.content
-    if (event?.type === 'message' && Array.isArray(content)) {
-      const chunks = content.filter((part) => part?.type === 'text').map((part) => String(part.text ?? '')).join('')
-      if (chunks.trim() !== '') texts.push(chunks.trim())
+    if (event?.type === 'assistant/message' && Array.isArray(content)) {
+      const chunk = content.filter((part) => part?.type === 'text').map((part) => String(part.text ?? '')).join('')
+      if (chunk.trim() !== '') texts.push(chunk.trim())
     }
   }
   const done = texts.join('\n')
@@ -68,8 +71,7 @@ for (let round = 0; round < 90; round += 1) {
     process.stdout.write(done.slice(printed))
     printed = done.length
   }
-  const last = records.at(-1)?.event ?? records.at(-1)
-  if (last?.type === 'turn-end' && round > 3) break
+  if (events.at(-1)?.type === 'turn/end') break
 }
 console.log('')
 process.exit(0)
