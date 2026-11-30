@@ -882,8 +882,89 @@ export function apply(ctx, config = {}) {
     saveGateway()
     await restartCore()
     await warmGatewayPeers(8000)
+    // 先把自己公告给建网方：对方的节点表里随即出现本机，而不是只有本机认得对方。
+    void syncGatewayPresence()
     logger.info('remote-peers: 跨域网关接入 %s（127.0.0.1:%d → %s:%d）', code.me.name === '' ? code.vip : code.me.name, local, code.vip, code.port)
     return await gatewayStatusOf()
+  }
+
+  /** 本机在网关里的身份：公告给对方之后，对方才拿得到地址与口令，才能列进节点表。 */
+  function selfIdentity() {
+    const address = server.address()
+    return {
+      id: state.instanceId,
+      name: hostname(),
+      vip: gateway.vip,
+      port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
+      token: currentToken,
+    }
+  }
+
+  /** 网关里所有可访问本机的节点（含本机自己）：公告响应与节点表都以此为准。 */
+  function gatewayRoster() {
+    const others = peers
+      .filter((item) => item.via === 'gateway' && item.gateway !== undefined && item.gateway.vip !== '')
+      .map((item) => ({ id: item.id, name: item.name, vip: item.gateway.vip, port: item.gateway.port, token: item.token }))
+    return [selfIdentity(), ...others]
+  }
+
+  /** 公告里的一条节点：没有虚拟地址、端口或口令的，列出来也连不上，一律不收。 */
+  function announceEntry(payload) {
+    if (payload === null || typeof payload !== 'object') return undefined
+    const vip = typeof payload.vip === 'string' ? payload.vip.trim() : ''
+    const port = Number(payload.port)
+    const token = typeof payload.token === 'string' ? payload.token.trim() : ''
+    if (vip === '' || !Number.isInteger(port) || port < 1 || port > 65535 || token.length < 16) return undefined
+    const self = selfIdentity()
+    if (vip === self.vip && port === self.port) return undefined
+    const id = typeof payload.id === 'string' && payload.id !== '' ? payload.id : randomUUID()
+    const name = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : `${vip}:${port}`
+    return { id, name, host: vip, port, token, via: 'gateway', gateway: { vip, port } }
+  }
+
+  /** 合并节点：同 id 覆盖、其余保留；内容没变就不落盘，免得每轮都写文件。 */
+  function mergePeers(incoming) {
+    const map = new Map(peers.map((item) => [item.id, item]))
+    let changed = false
+    for (const entry of incoming) {
+      const previous = map.get(entry.id)
+      if (previous !== undefined && previous.host === entry.host && previous.port === entry.port
+        && previous.token === entry.token && previous.name === entry.name) continue
+      map.set(entry.id, entry)
+      changed = true
+    }
+    if (changed) {
+      peers = [...map.values()]
+      writePeers(peersFile, peers)
+    }
+    return changed
+  }
+
+  /**
+   * 向每个已知网关节点公告本机身份，并把对方回的名单并进节点表。
+   * 加入方知道建网方的地址与口令、建网方却不知道加入方，这条公告就是补平那半边：
+   * 谁先有记录谁先喊话，喊到之后双方名单里都有对方（本机自己除外）。
+   */
+  async function syncGatewayPresence() {
+    if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
+    const self = selfIdentity()
+    const targets = peers.filter((item) => item.via === 'gateway' && item.gateway !== undefined && item.gateway.vip !== '')
+    for (const target of targets) {
+      try {
+        const response = await fetch(`http://${target.gateway.vip}:${target.gateway.port}/remote-peers/announce`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [TOKEN_HEADER]: target.token },
+          body: JSON.stringify(self),
+          signal: AbortSignal.timeout(6000),
+        })
+        if (!response.ok) continue
+        const body = await response.json()
+        const nodes = Array.isArray(body?.nodes) ? body.nodes.map(announceEntry).filter((node) => node !== undefined) : []
+        mergePeers(nodes)
+      } catch {
+        // 对方防火墙没放行虚拟网卡时这一喊会超时：名单留给下一轮，不刷日志。
+      }
+    }
   }
 
   /** 网关节点就是一条普通对端记录：host 落在本机转发口，另带来源标记供列表展示。 */
@@ -903,6 +984,17 @@ export function apply(ctx, config = {}) {
 
   if (activeMode === 'gateway') {
     void startCore().catch((error) => { gatewayPhase = 'error'; gatewayError = String(error?.message ?? error) })
+  }
+
+  /** 每 20 秒互相公告一次：节点进出、对方重启都能自己对齐，不必手动刷新。 */
+  try {
+    ctx.effect(() => {
+      const timer = setInterval(() => { void syncGatewayPresence() }, 20000)
+      void syncGatewayPresence()
+      return () => clearInterval(timer)
+    }, 'remote-peers: gateway presence')
+  } catch (error) {
+    mark(`gateway presence effect throw ${error?.stack ?? error}`)
   }
 
   try {
@@ -2829,6 +2921,18 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   registerFetchRoute()
 
   /** 一次请求：准入 → 路由。 */
+  /** 小体量的 JSON 请求体（公告用）；超过上限直接拒绝，不读进内存。 */
+  async function readJsonBody(req) {
+    const chunks = []
+    let received = 0
+    for await (const chunk of req) {
+      received += chunk.byteLength
+      if (received > MAX_REQUEST_BODY_BYTES) throw new Error('request body too large')
+      chunks.push(chunk)
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  }
+
   async function handle(req, res) {
     const method = req.method ?? 'GET'
     const url = new URL(req.url ?? '/', 'http://lan-peer.internal')
@@ -2859,6 +2963,27 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
       }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/announce' && method === 'POST') {
+      const body = await readJsonBody(req).catch(() => undefined)
+      const entry = announceEntry(body)
+      if (entry === undefined) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ error: '需要 id、vip、port 与 ≥16 字符的 token' }))
+        return
+      }
+      mergePeers([entry])
+      logger.info('remote-peers: 网关节点接入 %s（%s:%d）', entry.name, entry.host, entry.port)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/roster' && method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
       return
     }
 

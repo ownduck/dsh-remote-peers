@@ -1007,6 +1007,15 @@ const markdownLabels = {
             /* 内核刚重启时这一读会失败：保持上一次状态，等下一轮。 */
             void error
           }
+          try {
+            const list = await call('peers/list')
+            const incoming = list.peers ?? []
+            if (stopped) return
+            // 只有名单真变了才换 state：否则每 3 秒都会重跑 SSH 探测那条 effect。
+            setPeers((previous) => (JSON.stringify(previous) === JSON.stringify(incoming) ? previous : incoming))
+          } catch (error) {
+            void error
+          }
         }
         const timer = setInterval(() => { void tick() }, 3000)
         return () => {
