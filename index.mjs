@@ -192,17 +192,19 @@ export function apply(ctx, config = {}) {
       mark(`listen throw ${error?.stack ?? error}`)
     }
   }
-  const stopListener = () => {
-    if (!server.listening) return
+  // close 要等 'close' 事件才真的放开端口；立刻重启会撞上仍在监听的旧 socket。
+  const stopListener = () => new Promise((resolve) => {
+    if (!server.listening) return resolve()
     try { server.closeAllConnections() } catch { /* 老 Node 没有这个方法，close 之后连接也会自己断 */ }
-    server.close()
-  }
+    server.close(() => resolve())
+  })
   const waitListening = async (timeoutMs) => {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline && !server.listening) await new Promise((resolve) => setTimeout(resolve, 100))
     return server.listening
   }
-  if (activeMode !== '') startListener()
+  // 局域网模式在启动时直接监听；网关模式的端口由虚拟地址决定，交给 applyGatewayIdentity() 起。
+  if (activeMode === 'lan') startListener()
   mark(`active mode ${activeMode === '' ? 'none' : activeMode}`)
 
   try {
@@ -478,7 +480,7 @@ export function apply(ctx, config = {}) {
     const bound = server.address()
     const current = typeof bound === 'object' && bound !== null ? bound.port : 0
     if (server.listening && current === want) return
-    stopListener()
+    await stopListener()
     startListener()
     await waitListening(2000)
   }
@@ -863,7 +865,7 @@ export function apply(ctx, config = {}) {
     await stopCore()
     gatewayPhase = 'off'
     gatewayPortHint = 0
-    if (activeMode === '') stopListener()
+    if (activeMode === '') await stopListener()
     return await gatewayStatusOf()
   }
 
@@ -881,7 +883,7 @@ export function apply(ctx, config = {}) {
     if (activeMode === 'lan') {
       settleMode('')
       gatewayPortHint = 0
-      stopListener()
+      await stopListener()
     }
     return statusOf()
   }
@@ -968,7 +970,11 @@ export function apply(ctx, config = {}) {
   /** 每 3 秒读一次内核 peer 表：节点进出、对方重启都会自己对齐，不必手动刷新，也不互相发消息。 */
   try {
     ctx.effect(() => {
-      const timer = setInterval(() => { void syncGatewayNodes() }, 3000)
+      const timer = setInterval(() => {
+        // 端口重启失败就补一次：节点靠约定端口互连，自己静默掉线没人能发现。
+        if (activeMode !== '' && !server.listening) startListener()
+        void syncGatewayNodes()
+      }, 3000)
       void syncGatewayNodes()
       return () => clearInterval(timer)
     }, 'remote-peers: gateway nodes')
