@@ -78,7 +78,22 @@ const shellOut = await new Promise((res) => {
     return undefined
   })
 })
+
+// Ctrl+C 必须能打断跑着的命令并回到提示符（Windows 上靠杀掉子进程实现）。
+const shellIntOut = await new Promise((res) => {
+  client.shell({ term: 'xterm' }, (error, channel) => {
+    if (error) return res(`failed:${error.message}`)
+    let out = ''
+    channel.on('data', (chunk) => { out += chunk.toString() })
+    setTimeout(() => { channel.write('Start-Sleep -Seconds 30\r') }, 100)
+    setTimeout(() => { channel.write('\x03') }, 900)
+    setTimeout(() => { channel.write('exit\r') }, 1600)
+    setTimeout(() => res(out), 2200)
+    return undefined
+  })
+})
 console.log('shell 回显+提示符:', JSON.stringify(shellOut.replace(/\r/g, '\\r').slice(0, 160)))
+console.log('Ctrl+C 中断长命令:', JSON.stringify(shellIntOut.replace(/\r/g, '\\r').slice(0, 200)))
 
 const list = await new Promise((res, rej) => sftp.readdir('/', (e, items) => (e ? rej(e) : res(items))))
 console.log('主目录条目数:', list.length, '| 前三个:', list.slice(0, 3).map((item) => item.filename))

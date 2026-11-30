@@ -1126,9 +1126,10 @@ export function apply(ctx, config = {}) {
    * 并用一行哨兵判断一条命令执行结束。非 Windows 仍按原样直连。
    */
   function runSshServerShell(stream) {
-    const child = process.platform === 'win32'
+    const spawnShell = () => process.platform === 'win32'
       ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', '-'], { cwd: sshShellCwd(), windowsHide: true })
       : spawn('/bin/sh', [], { cwd: sshShellCwd() })
+    let child = spawnShell()
     if (process.platform !== 'win32') {
       child.stdout.on('data', (chunk) => { stream.write(chunk) })
       child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
@@ -1146,9 +1147,9 @@ export function apply(ctx, config = {}) {
     let busy = false      // 上一条是否还在跑
     let closed = false
 
-    const mark = () => child.stdin.write(`[Console]::Out.WriteLine('${sentinel}' + $PWD.Path)\n`)
     const prompt = () => { if (!closed) stream.write(`\r\nPS ${cwd}> `) }
 
+    /** 每条命令末尾补一行哨兵：从哨兵后面的文字能拿到命令跑完时的 cwd，也用来判断「跑完了」。 */
     const consume = (chunk) => {
       pending += chunk
       for (;;) {
@@ -1171,12 +1172,45 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    child.stdout.on('data', consume)
-    child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
+    /** 挂上一个 PowerShell；它退出（含被 Ctrl+C 杀掉）时整个会话结束。 */
+    const wire = (next) => {
+      next.stdout.on('data', consume)
+      next.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
+      next.on('error', (error) => {
+        stream.stderr.write(`${error.message}\n`)
+        stream.exit(127)
+        stream.end()
+      })
+      next.on('close', (code) => {
+        if (closed) return
+        closed = true
+        stream.exit(code ?? 0)
+        stream.end()
+      })
+    }
+
+    /** 中断：Windows 的 PowerShell 不认管道里塞来的 ^C，只能把子进程杀掉再起一个，状态（当前目录）保留。 */
+    const interrupt = () => {
+      line = ''
+      pending = ''
+      child.removeAllListeners('close')
+      child.kill()
+      child = spawnShell()
+      wire(child)
+      busy = false
+      stream.write('^C\r\n')
+      prompt()
+    }
+
+    wire(child)
 
     stream.on('data', (chunk) => {
-      if (busy) return
       for (const raw of chunk.toString('utf8')) {
+        if (raw === '\x03') {
+          interrupt()
+          continue
+        }
+        if (busy) continue
         if (raw === '\r' || raw === '\n') {
           if (line === '') continue
           if (line.trim() === 'exit') {
@@ -1188,19 +1222,13 @@ export function apply(ctx, config = {}) {
           }
           stream.write('\r\n')
           busy = true
-          child.stdin.write(`${line}\n`)
-          mark()
+          child.stdin.write(`${line}\n[Console]::Out.WriteLine('${sentinel}' + $PWD.Path)\n`)
           line = ''
         } else if (raw === '\x7f' || raw === '\b') {
           if (line !== '') {
             line = line.slice(0, -1)
             stream.write('\b \b')
           }
-        } else if (raw === '\x03') {
-          stream.write('^C\r\n')
-          busy = true
-          child.stdin.write(`\n`)
-          mark()
         } else if (raw >= ' ' || raw === '\t') {
           line += raw
           stream.write(raw)
@@ -1208,16 +1236,6 @@ export function apply(ctx, config = {}) {
       }
     })
 
-    child.on('error', (error) => {
-      stream.stderr.write(`${error.message}\n`)
-      stream.exit(127)
-      stream.end()
-    })
-    child.on('close', (code) => {
-      closed = true
-      stream.exit(code ?? 0)
-      stream.end()
-    })
     stream.on('close', () => {
       closed = true
       if (!child.killed) child.kill()
