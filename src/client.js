@@ -978,7 +978,7 @@ const markdownLabels = {
           tokenRef.current = typeof next?.token === 'string' ? next.token : ''
           const list = await call('peers/list')
           setPeers(list.peers ?? [])
-          if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(list.peers ?? [], next?.active))
+          if (typeof onPeersChanged === 'function') onPeersChanged(list.peers ?? [], next?.active)
           // 网关状态只是附加信息：读不到不影响主清单。
           await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
           // SSH 是本机能力：读不到就显示「检测失败」，不挡节点清单。
@@ -1020,7 +1020,7 @@ const markdownLabels = {
             setPeers((previous) => {
               if (JSON.stringify(previous) === JSON.stringify(incoming)) return previous
               // 节点进出网络时左栏跟着上下架：固定过的节点离开这张网就先下架，回来再上架。
-              if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(incoming, mode))
+              if (typeof onPeersChanged === 'function') onPeersChanged(incoming, mode)
               return incoming
             })
           } catch (error) {
@@ -2160,7 +2160,7 @@ const markdownLabels = {
         try {
           const saved = await call('peers/upsert', entry)
           setPeers(saved.peers ?? [])
-          if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(saved.peers ?? [], mode))
+          if (typeof onPeersChanged === 'function') onPeersChanged(saved.peers ?? [], mode)
           setEditing(null)
           setError('')
         } catch (failure) {
@@ -2174,7 +2174,7 @@ const markdownLabels = {
           setPeers(next.peers ?? [])
           // 删掉的节点如果固定过，固定记录也一并清掉：否则它会永远占着 pinned.json。
           if (pin?.ids?.has(id)) await pin.set(id, false)
-          else if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(next.peers ?? [], mode))
+          else if (typeof onPeersChanged === 'function') onPeersChanged(next.peers ?? [], mode)
           if (activePeer === id) { setActivePeer(''); setSessions([]); setOpenSession(null) }
         } catch (failure) {
           setError(errorText(failure))
@@ -2248,7 +2248,7 @@ const markdownLabels = {
         setMode(active)
         const list = await call('peers/list')
         setPeers(list.peers ?? [])
-        if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(list.peers ?? [], active))
+        if (typeof onPeersChanged === 'function') onPeersChanged(list.peers ?? [], active)
         await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
         return next
       }, [call, onPeersChanged])
@@ -2315,7 +2315,7 @@ const markdownLabels = {
           const list = await call('peers/sync')
           const incoming = list.peers ?? []
           setPeers(incoming)
-          if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(incoming, mode))
+          if (typeof onPeersChanged === 'function') onPeersChanged(incoming, mode)
           await call('gateway/status').then(setGateway).catch(() => {})
         } catch (failure) {
           setError(`刷新失败：${errorText(failure)}`)
@@ -8336,11 +8336,13 @@ const markdownLabels = {
       /** 已注册的左栏入口：peerId → { panel 释放器, main 释放器, holder }。 */
       const entries = new Map()
       let latestPeers = []
+      let latestMode = ''
       let slotsReady = false
 
       /**
-       * 左栏只放固定（收藏）过的节点：名单本身在 Host 的 `pinned.json` 里，
-       * 面板与左栏共用这一份，切走再回来也一致。
+       * 左栏显示的判据只有两条：节点在持久化的固定名单里（`pinned.json` 存的节点 id），
+       * 且它属于当前启用中的那条隧道。所以固定记录与隧道开关互不影响：
+       * 关掉隧道 → 行下架但记录留着；重开或换网后节点再出现 → 按记录自动上架。
        */
       const pinStore = {
         ids: new Set(),
@@ -8358,7 +8360,7 @@ const markdownLabels = {
           const next = await api.call('pin/set', { id, on })
           this.ids = new Set(Array.isArray(next?.pinned) ? next.pinned : [])
           this.notify()
-          syncPeers(latestPeers)
+          syncPeers(latestPeers, latestMode)
         },
       }
 
@@ -8374,11 +8376,15 @@ const markdownLabels = {
         label: () => peerLabelOf(holder.current),
       }, RemotePeersIcon)
 
-      /** 以当前他端清单为准，增删左栏入口；改名时换一行注册（原生只在槽位变化时重读 label）。 */
-      const syncPeers = (peers) => {
+      /**
+       * 以「当前隧道 + 持久化固定名单」为准增删左栏入口；改名时换一行注册（原生只在槽位变化时重读 label）。
+       * `peers` 收的是完整清单，隧道过滤在这里做，调用方不必各自过滤。
+       */
+      const syncPeers = (peers, mode) => {
         latestPeers = Array.isArray(peers) ? peers : []
+        latestMode = mode === 'lan' || mode === 'gateway' ? mode : ''
         if (!slotsReady) return
-        const shown = latestPeers.filter((peer) => pinStore.ids.has(peer.id))
+        const shown = peersForMode(latestPeers, latestMode).filter((peer) => pinStore.ids.has(peer.id))
         const ids = new Set(shown.map((peer) => peer.id))
         for (const [id, entry] of [...entries]) {
           if (ids.has(id)) continue
@@ -8416,7 +8422,7 @@ const markdownLabels = {
 
       ctx.slots.inject('sidebar.panellist', () => {
         slotsReady = true
-        syncPeers(latestPeers)
+        syncPeers(latestPeers, latestMode)
         return ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
@@ -8437,7 +8443,7 @@ const markdownLabels = {
         api.call('pin/list').catch(() => null),
       ]).then(([state, list, pins]) => {
         pinStore.ids = new Set(Array.isArray(pins?.pinned) ? pins.pinned : [])
-        syncPeers(peersForMode(list?.peers ?? [], state?.active))
+        syncPeers(list?.peers ?? [], state?.active)
       }).catch(() => {})
     }
 
