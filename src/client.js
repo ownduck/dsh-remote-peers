@@ -1017,7 +1017,12 @@ const markdownLabels = {
             const incoming = list.peers ?? []
             if (stopped) return
             // 只有名单真变了才换 state：否则每 3 秒都会重跑 SSH 探测那条 effect。
-            setPeers((previous) => (JSON.stringify(previous) === JSON.stringify(incoming) ? previous : incoming))
+            setPeers((previous) => {
+              if (JSON.stringify(previous) === JSON.stringify(incoming)) return previous
+              // 节点进出网络时左栏跟着上下架：固定过的节点离开这张网就先下架，回来再上架。
+              if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(incoming, mode))
+              return incoming
+            })
           } catch (error) {
             void error
           }
@@ -1027,7 +1032,7 @@ const markdownLabels = {
           stopped = true
           clearInterval(timer)
         }
-      }, [mode, call])
+      }, [mode, call, onPeersChanged])
 
       /* 进来什么都不自动探：SSH 与连通性都留给「检测」图标，节点多时不会一开门就打一串请求。 */
 
@@ -2155,24 +2160,26 @@ const markdownLabels = {
         try {
           const saved = await call('peers/upsert', entry)
           setPeers(saved.peers ?? [])
-          if (typeof onPeersChanged === 'function') onPeersChanged(saved.peers ?? [])
+          if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(saved.peers ?? [], mode))
           setEditing(null)
           setError('')
         } catch (failure) {
           setError(errorText(failure))
         }
-      }, [call, onPeersChanged])
+      }, [call, onPeersChanged, mode])
 
       const removePeer = useCallback(async (id) => {
         try {
           const next = await call('peers/remove', { id })
           setPeers(next.peers ?? [])
-          if (typeof onPeersChanged === 'function') onPeersChanged(next.peers ?? [])
+          // 删掉的节点如果固定过，固定记录也一并清掉：否则它会永远占着 pinned.json。
+          if (pin?.ids?.has(id)) await pin.set(id, false)
+          else if (typeof onPeersChanged === 'function') onPeersChanged(peersForMode(next.peers ?? [], mode))
           if (activePeer === id) { setActivePeer(''); setSessions([]); setOpenSession(null) }
         } catch (failure) {
           setError(errorText(failure))
         }
-      }, [call, activePeer, onPeersChanged])
+      }, [call, activePeer, onPeersChanged, pin, mode])
 
       /** 复制密钥：成功后按钮短暂变成「已复制 ✓」，关闭 / 重置后清掉回执。 */
       const copyToken = useCallback(async () => {
