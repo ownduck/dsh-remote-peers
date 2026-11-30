@@ -3620,7 +3620,8 @@ const markdownLabels = {
         rows.push(h('button', {
           key: `overflow:${group.key}`,
           type: 'button',
-          style: { ...styles.sessionOverflow, paddingLeft: 8 + (depth + 1) * 16 + 22 },
+          // 与上一层的会话行同一起点：会话行没有前导槽，多出的 22px 会让这行整体右移。
+          style: { ...styles.sessionOverflow, paddingLeft: 8 + (depth + 1) * 16 },
           'data-row-key': `overflow:${group.key}`,
           'aria-expanded': expanded,
           onMouseEnter: (event) => { event.currentTarget.style.color = T.sec },

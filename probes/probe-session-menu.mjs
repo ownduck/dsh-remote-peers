@@ -195,8 +195,8 @@ await settle(() => (capturedMain === null ? null : capturedMain()))
 if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函数')
 
 let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '进入')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「进入」按钮')
+const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
+if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
 enterButton.props.onClick()
 tree = await settle(capturedMain)
 
@@ -205,6 +205,12 @@ console.log('会话行被水位截断（只露 5 条）:', texts.filter((text) =
 console.log('溢出钮文案:', texts.find((text) => text.includes('展开其余')) ?? '缺失')
 
 const overflow = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').includes('展开其余'))[0]
+if (overflow !== undefined) {
+  // 溢出钮与它上面那条会话行同一起点，否则整行会右移一截。
+  const firstRow = nodesWhere(tree, (node) => node.props?.['data-rp-row'] === 'session')[0]
+  console.log('溢出钮与会话行同缩进:', overflow.props.style?.paddingLeft === firstRow?.props?.style?.paddingLeft,
+    '| 溢出钮:', overflow.props.style?.paddingLeft, '| 会话行:', firstRow?.props?.style?.paddingLeft)
+}
 if (overflow !== undefined) {
   overflow.props.onClick()
   tree = await settle(capturedMain)
