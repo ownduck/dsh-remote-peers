@@ -59,7 +59,9 @@ const status = await handler('status', {}, undefined)
 const peers = (await handler('peers/list', {}, undefined)).value.peers
 const guestRow = peers.find((entry) => entry.id === 'probe-guest')
 console.log('节点表:', peers.map((entry) => `${entry.name} ${entry.host}:${entry.port} ${entry.via}`).join(' , '))
-if (guestRow === undefined || guestRow.via !== 'gateway' || guestRow.gateway.vip !== '10.126.126.166') throw new Error('节点表没记下来客')
+if (guestRow === undefined || guestRow.via !== 'gateway') throw new Error('节点表没记下来客')
+if (guestRow.host !== '127.0.0.1' || !(guestRow.port > 0)) throw new Error('来客没有落在本地转发口（内核无 TUN，虚拟地址不可直连）')
+if (guestRow.gateway.vip !== '10.126.126.166') throw new Error('来客的虚拟地址丢了')
 
 const roster = await (await fetch(`${base}/remote-peers/roster`, { headers: { 'x-dsh-lan-token': token } })).json()
 if (roster.nodes.length !== 2) throw new Error('roster 接口与公告口径不一致')

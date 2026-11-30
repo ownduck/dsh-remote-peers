@@ -919,39 +919,64 @@ export function apply(ctx, config = {}) {
     if (vip === self.vip && port === self.port) return undefined
     const id = typeof payload.id === 'string' && payload.id !== '' ? payload.id : randomUUID()
     const name = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : `${vip}:${port}`
-    return { id, name, host: vip, port, token, via: 'gateway', gateway: { vip, port } }
+    return { id, name, vip, port, token }
   }
 
-  /** 合并节点：同 id 覆盖、其余保留；内容没变就不落盘，免得每轮都写文件。 */
-  function mergePeers(incoming) {
-    const map = new Map(peers.map((item) => [item.id, item]))
-    let changed = false
-    for (const entry of incoming) {
-      const previous = map.get(entry.id)
-      if (previous !== undefined && previous.host === entry.host && previous.port === entry.port
-        && previous.token === entry.token && previous.name === entry.name) continue
-      map.set(entry.id, entry)
-      changed = true
+  /** 动态加一条内核转发口：不重启内核，已连的节点不受影响。 */
+  async function addForwardRule(local, vip, remote) {
+    const cli = cliPathOf()
+    if (cli === undefined) return
+    const result = await runCommand(cli, ['--rpc-portal', `127.0.0.1:${gateway.rpcPort}`, 'port-forward', 'add', 'tcp', `127.0.0.1:${local}`, `${vip}:${remote}`], 6000)
+    if (result.code !== 0 && !/exist|already/iu.test(`${result.stdout}${result.stderr}`)) {
+      mark(`forward add failed ${local}->${vip}:${remote} ${result.stderr.trim()}`)
     }
-    if (changed) {
-      peers = [...map.values()]
-      writePeers(peersFile, peers)
-    }
-    return changed
   }
 
   /**
-   * 向每个已知网关节点公告本机身份，并把对方回的名单并进节点表。
+   * 把名单里的一条节点做成能用的对端记录。内核以 `--no-tun` 运行，虚拟地址不可直接连，
+   * 一律落在 `127.0.0.1:<本地转发口>`：没有转发口就现开一个，内核在跑就动态加上、不必重启。
+   */
+  async function ensureGatewayPeer(node) {
+    const previous = peers.find((item) => item.id === node.id)
+    const forward = gateway.forwards[node.id]
+    const sameTarget = forward !== undefined && String(forward.vip ?? '') === node.vip && Number(forward.remote ?? 0) === node.port
+    if (previous !== undefined && sameTarget && Number(forward.local) > 0) {
+      if (previous.name !== node.name || previous.token !== node.token) {
+        peers = peers.map((item) => (item.id === node.id ? { ...item, name: node.name, token: node.token } : item))
+        writePeers(peersFile, peers)
+      }
+      return
+    }
+    const local = allocateForward(node.id)
+    gateway.forwards[node.id] = { local, vip: node.vip, remote: node.port }
+    saveGateway()
+    if (gatewayPhase === 'running') await addForwardRule(local, node.vip, node.port)
+    const entry = {
+      id: node.id,
+      name: node.name,
+      host: '127.0.0.1',
+      port: local,
+      token: node.token,
+      via: 'gateway',
+      gateway: { vip: node.vip, port: node.port },
+    }
+    peers = previous === undefined ? [...peers, entry] : peers.map((item) => (item.id === node.id ? entry : item))
+    writePeers(peersFile, peers)
+  }
+
+  /**
+   * 向每个已知网关节点公告本机身份，并把对方回的名单扩成节点。
    * 加入方知道建网方的地址与口令、建网方却不知道加入方，这条公告就是补平那半边：
-   * 谁先有记录谁先喊话，喊到之后双方名单里都有对方（本机自己除外）。
+   * 谁先有记录谁先喊话；喊到之后双方名单里都有对方（本机自己除外），多台加入者之间也互相有转发口。
    */
   async function syncGatewayPresence() {
     if (activeMode !== 'gateway' || gatewayPhase !== 'running') return
     const self = selfIdentity()
-    const targets = peers.filter((item) => item.via === 'gateway' && item.gateway !== undefined && item.gateway.vip !== '')
+    const targets = peers.filter((item) => item.via === 'gateway')
     for (const target of targets) {
       try {
-        const response = await fetch(`http://${target.gateway.vip}:${target.gateway.port}/remote-peers/announce`, {
+        // 走本地转发口，别用虚拟地址：内核没开 TUN，虚拟地址在本机不可路由。
+        const response = await fetch(`http://127.0.0.1:${target.port}/remote-peers/announce`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', [TOKEN_HEADER]: target.token },
           body: JSON.stringify(self),
@@ -960,9 +985,9 @@ export function apply(ctx, config = {}) {
         if (!response.ok) continue
         const body = await response.json()
         const nodes = Array.isArray(body?.nodes) ? body.nodes.map(announceEntry).filter((node) => node !== undefined) : []
-        mergePeers(nodes)
+        for (const node of nodes) await ensureGatewayPeer(node)
       } catch {
-        // 对方防火墙没放行虚拟网卡时这一喊会超时：名单留给下一轮，不刷日志。
+        // 对端暂时不可达（重启中/未启动）：名单留给下一轮，不刷日志。
       }
     }
   }
@@ -2974,8 +2999,8 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         res.end(JSON.stringify({ error: '需要 id、vip、port 与 ≥16 字符的 token' }))
         return
       }
-      mergePeers([entry])
-      logger.info('remote-peers: 网关节点接入 %s（%s:%d）', entry.name, entry.host, entry.port)
+      await ensureGatewayPeer(entry)
+      logger.info('remote-peers: 网关节点接入 %s（%s:%d）', entry.name, entry.vip, entry.port)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/roster', nodes: gatewayRoster() }))
       return
