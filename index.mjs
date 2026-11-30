@@ -487,6 +487,8 @@ export function apply(ctx, config = {}) {
   let gatewayDownloading = false
   /** 本会话已经给哪些虚拟地址加过转发口：规则跟着内核进程走，内核换了就清空。 */
   const forwardedVips = new Set()
+  /** 同理：SSH 转发口按「虚拟地址:端口」记账，重复连接不再叠第二条相同规则。 */
+  const sshForwards = new Set()
 
   /**
    * 网关身份变了（启用、加入、换网）就重算监听口。
@@ -682,6 +684,7 @@ export function apply(ctx, config = {}) {
   async function startCore() {
     // 转发规则挂在运行中的内核上：换一次进程就清一次账，由同步循环按约定补回来。
     forwardedVips.clear()
+    sshForwards.clear()
     if (gateway.network.name === '') {
       gateway.network = { name: `dsh-${randomBytes(4).toString('hex')}`, secret: randomBytes(24).toString('base64url') }
     }
@@ -707,12 +710,14 @@ export function apply(ctx, config = {}) {
     gatewayChild = child
     // 转发规则只活在进程里：新内核起来后一律重加一遍。
     forwardedVips.clear()
+    sshForwards.clear()
     gateway.pid = child.pid ?? 0
     saveGateway()
     child.on('exit', (code) => {
       if (gatewayChild !== child) return
       gatewayChild = undefined
       forwardedVips.clear()
+      sshForwards.clear()
       hostDiag(`easytier-core exit ${String(code)}`)
       if (!gateway.enabled) { gatewayPhase = 'off'; return }
       gatewayPhase = 'starting'
@@ -736,6 +741,7 @@ export function apply(ctx, config = {}) {
     }
     gateway.pid = 0
     forwardedVips.clear()
+    sshForwards.clear()
     saveGateway()
   }
 
@@ -1858,8 +1864,12 @@ export function apply(ctx, config = {}) {
     const vip = peerEntry.gateway?.vip
     if (typeof vip !== 'string' || vip === '') throw sshError('ssh/gateway-no-forward', '这个网关节点没有虚拟地址，无法建立通道')
     const local = GATEWAY.sshPortBase + vipIndex(vip)
-    if (!(await addForwardRule(local, vip, Number(remotePort)))) {
-      throw sshError('ssh/gateway-forward-failed', `到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
+    const key = `${vip}:${remotePort}`
+    if (!sshForwards.has(key)) {
+      if (!(await addForwardRule(local, vip, Number(remotePort)))) {
+        throw sshError('ssh/gateway-forward-failed', `到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
+      }
+      sshForwards.add(key)
     }
     return { host: '127.0.0.1', port: local }
   }
