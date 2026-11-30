@@ -1083,6 +1083,18 @@ export function apply(ctx, config = {}) {
     return sshHostKeyPromise
   }
 
+  /** 命令与交互 shell 的起始目录：和 SFTP 的 `/` 同一个（DSH 默认工作区）。 */
+  function sshShellCwd() {
+    const dir = sshHomeDir()
+    try {
+      mkdirSync(dir, { recursive: true })
+      return dir
+    } catch {
+      // 工作区不可用（盘未挂载、权限不足）时退回状态目录，登录本身不受影响。
+      return settings.stateDir
+    }
+  }
+
   /** 一条 exec：Windows 走 powershell，其它平台走 sh，stdout/stderr 与退出码原样回给客户端。 */
   function runSshServerCommand(command, stream) {
     // 子进程的 stdout 是重定向管道：先把 PowerShell 的输出编码钉到 UTF-8，中文路径才不会变成 OEM 乱码。
@@ -1090,8 +1102,8 @@ export function apply(ctx, config = {}) {
       ? `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${command}`
       : command
     const child = process.platform === 'win32'
-      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', wrapped], { cwd: settings.stateDir, windowsHide: true })
-      : spawn('/bin/sh', ['-lc', wrapped], { cwd: settings.stateDir })
+      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', wrapped], { cwd: sshShellCwd(), windowsHide: true })
+      : spawn('/bin/sh', ['-lc', wrapped], { cwd: sshShellCwd() })
     child.stdout.on('data', (chunk) => { stream.write(chunk) })
     child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
     child.on('error', (error) => {
@@ -1111,8 +1123,8 @@ export function apply(ctx, config = {}) {
   /** 一条交互 shell：stdin/stdout 直接对接子进程，供 ssh 客户端手动敲命令。 */
   function runSshServerShell(stream) {
     const child = process.platform === 'win32'
-      ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-Command', '-'], { cwd: settings.stateDir, windowsHide: true })
-      : spawn('/bin/sh', [], { cwd: settings.stateDir })
+      ? spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-Command', '-'], { cwd: sshShellCwd(), windowsHide: true })
+      : spawn('/bin/sh', [], { cwd: sshShellCwd() })
     child.stdout.on('data', (chunk) => { stream.write(chunk) })
     child.stderr.on('data', (chunk) => { stream.stderr.write(chunk) })
     stream.on('data', (chunk) => { child.stdin.write(chunk) })

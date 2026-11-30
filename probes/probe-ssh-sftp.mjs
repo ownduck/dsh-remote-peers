@@ -52,6 +52,20 @@ const connect = async () => {
 }
 
 const { client, sftp } = await connect()
+
+// 命令通道的起始目录必须和 SFTP 的 `/` 是同一个（默认工作区）。
+const execCwd = await new Promise((res, rej) => {
+  client.exec('Write-Output $PWD.Path', (error, channel) => {
+    if (error) return rej(error)
+    let out = ''
+    channel.on('data', (chunk) => { out += chunk.toString() })
+    channel.on('close', () => res(out.trim()))
+    channel.stderr.on('data', () => {})
+    return undefined
+  })
+})
+console.log('exec 起始目录:', execCwd, '| 与根一致:', execCwd.toLowerCase() === status.root.toLowerCase())
+
 const list = await new Promise((res, rej) => sftp.readdir('/', (e, items) => (e ? rej(e) : res(items))))
 console.log('主目录条目数:', list.length, '| 前三个:', list.slice(0, 3).map((item) => item.filename))
 
