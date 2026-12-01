@@ -70,6 +70,40 @@ export function gatewayTokenOf(secret) {
   return createHmac('sha256', secret).update(GATEWAY.tokenMessage).digest('base64url')
 }
 
+/** 预览渲染库（随包发布的 vendor/ 资源）：首屏不内联，打开预览时才按名字取回。 */
+export const VENDOR_ASSETS = Object.freeze({
+  'pdf.worker.min.mjs': 'pdfjs/pdf.worker.min.mjs',
+  'pdf.min.mjs': 'pdfjs/pdf.min.mjs',
+  'xlsx.full.min.js': 'xlsx/xlsx.full.min.js',
+})
+
+/** pdf.js 的二进制资源（cMap / 标准字体 / wasm）按文件名取，路径前缀固定，只允许这三类目录。 */
+export const VENDOR_DIRS = Object.freeze({
+  'pdfjs/cmaps/': 'pdfjs/cmaps/',
+  'pdfjs/standard_fonts/': 'pdfjs/standard_fonts/',
+  'pdfjs/wasm/': 'pdfjs/wasm/',
+})
+
+/**
+ * 资源名 → 白名单里的相对路径与 content-type。
+ * @param name - 渲染器请求的资源名，例如 `pdf.min.mjs` 或 `pdfjs/wasm/qcms_bg.wasm`。
+ * @returns 命中白名单时为 `{ relative, type }`，否则为 `undefined`。
+ */
+export function resolveVendorAsset(name) {
+  if (Object.hasOwn(VENDOR_ASSETS, name)) return { relative: VENDOR_ASSETS[name], type: 'text/javascript' }
+  for (const prefix of Object.keys(VENDOR_DIRS)) {
+    if (!name.startsWith(prefix)) continue
+    const base = name.slice(prefix.length)
+    // 单段文件名，不允许分隔符与 `..`：目录穿越在路由层再挡一次没意义，这里直接判死。
+    if (!/^[A-Za-z0-9_.-]+$/u.test(base) || base === '.' || base === '..') return undefined
+    return {
+      relative: `${VENDOR_DIRS[prefix]}${base}`,
+      type: base.endsWith('.wasm') ? 'application/wasm' : base.endsWith('.ttf') ? 'font/ttf' : 'application/octet-stream',
+    }
+  }
+  return undefined
+}
+
 /** 空的 Client→Host 上行：普通 Remote 流不读它，只有 Gateway 自有端点才会消费。 */
 const EMPTY_UPLINK = Object.freeze({
   async *[Symbol.asyncIterator]() {
@@ -2797,29 +2831,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   }
 
 
-  // 前端渲染库：插件自带 pdfjs（与主体同一版本 6.3.289）与 SheetJS（主体 Excel 预览同源方案），
-  // 预览器首屏不再内联它们，打开预览时才按名字取回。
-  const VENDOR_ASSETS = Object.freeze({
-    'pdf.worker.min.mjs': 'pdfjs/pdf.worker.min.mjs',
-    'pdf.min.mjs': 'pdfjs/pdf.min.mjs',
-    'xlsx.full.min.js': 'xlsx/xlsx.full.min.js',
-  })
-  // pdf.js 的二进制资源（cMap / 标准字体 / wasm）按文件名取，路径前缀固定，只允许这三类目录。
-  const VENDOR_DIRS = Object.freeze({
-    'pdfjs/cmaps/': 'pdfjs/cmaps/',
-    'pdfjs/standard_fonts/': 'pdfjs/standard_fonts/',
-    'pdfjs/wasm/': 'pdfjs/wasm/',
-  })
-  const resolveVendorAsset = (name) => {
-    if (Object.hasOwn(VENDOR_ASSETS, name)) return { relative: VENDOR_ASSETS[name], type: 'text/javascript' }
-    for (const prefix of Object.keys(VENDOR_DIRS)) {
-      if (!name.startsWith(prefix)) continue
-      const base = name.slice(prefix.length)
-      if (!/^[A-Za-z0-9_.-]+$/u.test(base)) return undefined
-      return { relative: `${VENDOR_DIRS[prefix]}${base}`, type: base.endsWith('.wasm') ? 'application/wasm' : base.endsWith('.ttf') ? 'font/ttf' : 'application/octet-stream' }
-    }
-    return undefined
-  }
+  // 前端渲染库的路由：白名单与解析口径在模块顶层（`resolveVendorAsset`），便于单测。
   const vendorRoute = {
     path: '/api/remote-peers/asset',
     methods: ['GET'],

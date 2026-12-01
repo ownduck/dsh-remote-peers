@@ -86,11 +86,17 @@ Local-only routes (the browser talks to its own Host; peer tokens stay there):
 
 ```powershell
 npm install
+npm test          # build, then unit tests + self-contained smoke probes (non-zero exit on failure)
 npm run build     # src/client.js -> lib/client.js (preview libs stay in vendor/)
-npm run probe     # headless render smoke for the panel
+npm run probe     # headless render smoke for the panel only
 npm run audit     # dead declarations / duplicated blocks in src/client.js
 npm run pack      # publish tarball into dist/ (same exclusions as npm publish)
 ```
+
+`npm test` runs two layers:
+
+- `tests/*.test.mjs` — `node:test` unit tests over the pure faces: gateway derivation (`vipIndex` / `gatewayPortOf` / `forwardPortOf` / `gatewayTokenOf`, with pinned vectors so both ends keep agreeing), the vendor asset whitelist (`resolveVendorAsset`), the conversation semantics in `src/conversation.js` (model/permission selection, metric folding, token and cache formatting), and the pack holdout plan.
+- `probes/run-all.mjs` — the self-contained smoke probes (no live host, EasyTier kernel or peer needed): render page, session menu, session open, modes, identity, asset route, bundle budget, glyph execution, vendor library loading, queue and stop. Each reports `ok`/`FAIL` per checkpoint and exits non-zero if any fails. Probes that need real machines (`probe-gateway-link`, `probe-live-gateway`, `probe-ssh-*`, `probe-peer-*`, `probe-stream`, `probe-open-cache`, …) stay manual.
 
 `npm pack` / `npm publish` run `prepack`, which builds the client with `--minify` and hides ssh2's optional native pieces (`cpu-features` and its MSVC build tree) plus its `test`/`examples`/docs before the tarball is cut; `postpack` puts them back with `scripts/holdout.mjs`. Without that step npm recurses into `cpu-features` and ships roughly 10 MB of `.pdb`/`.obj` build output.
 

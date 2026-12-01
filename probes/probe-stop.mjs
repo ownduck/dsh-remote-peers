@@ -214,8 +214,8 @@ if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函
 const fail = (message) => { console.log('失败:', message); process.exitCode = 1 }
 
 let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '进入')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「进入」按钮')
+const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
+if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
 enterButton.props.onClick()
 
 let peerTree = await settle(capturedMain)

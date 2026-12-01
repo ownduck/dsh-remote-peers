@@ -2,6 +2,7 @@
 // 同时 `origin: 'subagent'` 的会话不进会话树（原生 `sessionVisible` 口径）。
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { check, equal, finish } from './_check.mjs'
 
 const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
@@ -220,17 +221,16 @@ enterButton.props.onClick()
 tree = await settle(capturedMain)
 
 let texts = textOf(tree)
-console.log('子代理会话不进树:', texts.includes('You are the skill expert') === false)
-console.log('普通会话仍在树里:', texts.includes('你好'))
+check('子代理会话不进树', texts.includes('You are the skill expert') === false)
+check('普通会话仍在树里', texts.includes('你好'))
 
 const row = nodesWhere(tree, (node) => node.props?.['data-rp-row'] === 'session' && textOf(node.props?.children).join('').includes('你好'))[0]
 if (row === undefined) throw new Error('没有找到「你好」会话行')
 row.props.onClick({ stopPropagation: () => {} })
 tree = await settle(capturedMain, 40)
 texts = textOf(tree)
-console.log('元数据调用确实失败:', metadataCalls.length === 1)
-console.log('正文未空白:', texts.includes('这条会话没有可读的文本消息') === false)
-console.log('正文含用户输入:', texts.includes('你好'))
-console.log('正文含助手回复:', texts.includes('我是你的编码助手'))
-
-process.exit(0)
+equal('元数据调用确实发生过（并失败了）', metadataCalls.length, 1)
+check('正文未空白', texts.includes('这条会话没有可读的文本消息') === false)
+check('正文含用户输入', texts.includes('你好'))
+check('正文含助手回复', texts.includes('我是你的编码助手'))
+finish()

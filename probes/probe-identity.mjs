@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, gatewayTokenOf } from '../index.mjs'
+import { check, equal, finish } from './_check.mjs'
 
 const stateDir = join(tmpdir(), 'rp-identity-probe')
 rmSync(stateDir, { recursive: true, force: true })
@@ -43,17 +44,14 @@ for (let attempt = 0; attempt < 40; attempt += 1) {
   } catch { /* 还没迁到约定端口 */ }
   await sleep(200)
 }
-console.log('虚拟地址 .166 → 监听 37166:', ok)
-if (!ok) throw new Error('监听口没有迁到约定端口')
+check('虚拟地址 .166 迁到约定端口 37166', ok)
 
 const wrong = await fetch('http://127.0.0.1:37166/remote-peers/hello', { headers: { 'x-dsh-lan-token': 'x'.repeat(43) } })
-console.log('错误口令被拒:', wrong.status)
-if (wrong.status !== 401) throw new Error('口令没有改为派生值')
+equal('错误口令被拒', wrong.status, 401)
 
 const status = (await handler('status', {}, undefined)).value
 const gatewayStatus = (await handler('gateway/status', {}, undefined)).value
-console.log('状态端口:', status.port, '| 网关虚拟地址:', gatewayStatus.vip ?? '-')
-if (String(gatewayStatus.vip) !== '10.126.126.166') throw new Error('网关状态丢了虚拟地址')
-if (status.token !== derived) throw new Error('status 没有对外给出派生口令')
-console.log('网关身份: 通过')
-process.exit(0)
+equal('网关虚拟地址', String(gatewayStatus.vip), '10.126.126.166')
+equal('监听端口随虚拟地址派生', Number(status.port), 37166)
+equal('status 对外给的是派生口令', status.token, derived)
+finish()

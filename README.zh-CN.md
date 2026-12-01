@@ -106,11 +106,17 @@ dsh plugin --profile desktop remove dsh-remote-peers
 
 ```powershell
 npm install
+npm test          # 先构建，再跑单测 + 自足冒烟（任一检查点失败即非零退出）
 npm run build     # src/client.js → lib/client.js（预览库不进 bundle，留在 vendor/）
-npm run probe     # 面板的无头渲染冒烟
+npm run probe     # 只跑面板的无头渲染冒烟
 npm run audit     # src/client.js 的死声明 / 重复块检查
 npm run pack      # 打发布包到 dist/（排除口径与 npm publish 相同）
 ```
+
+`npm test` 分两层：
+
+- `tests/*.test.mjs` —— `node:test` 单测，覆盖纯函数面：网关派生（`vipIndex` / `gatewayPortOf` / `forwardPortOf` / `gatewayTokenOf`，写死向量保证两端口径不漂）、资源白名单（`resolveVendorAsset`）、`src/conversation.js` 的会话语义（模型/权限选择、指标折叠、token 与缓存格式化）、打包排除清单。
+- `probes/run-all.mjs` —— 自足冒烟组（不需要运行中的宿主、EasyTier 内核或对端）：渲染页、会话菜单、打开会话、连接方式、网关身份、asset 路由、首屏体积、字形执行、vendor 库装载、排队与停止。每个检查点打 `ok`/`FAIL`，任一失败整体非零退出。需要真机的（`probe-gateway-link`、`probe-live-gateway`、`probe-ssh-*`、`probe-peer-*`、`probe-stream`、`probe-open-cache` 等）仍按需手跑。
 
 `npm pack` / `npm publish` 都会跑 `prepack`：先以 `--minify` 构建客户端，再把 ssh2 的可选原生件（`cpu-features` 及其 MSVC 构建目录）与它的 `test` / `examples` / 文档挪开，然后切 tarball；`postpack` 由 `scripts/holdout.mjs` 放回。少了这一步，npm 会递归把 `cpu-features` 一起打包，带上约 10 MB 的 `.pdb` / `.obj` 编译中间产物。
 

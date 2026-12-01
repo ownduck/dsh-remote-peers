@@ -231,8 +231,8 @@ const itemOf = (call) => call?.payload?.args?.request?.itemId
 const buttonOf = (tree, label) => nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === label)
 
 let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '进入')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「进入」按钮')
+const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
+if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
 enterButton.props.onClick()
 
 let peerTree = await settle(capturedMain)

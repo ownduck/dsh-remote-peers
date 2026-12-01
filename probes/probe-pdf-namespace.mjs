@@ -1,15 +1,16 @@
-// 探针：把插件 vendor 的 pdf.min.mjs 当模块导入，看命名空间里到底有没有 getDocument。
+// 探针：把插件 vendor 的 pdf.min.mjs 按运行时同样的方式装成模块（data: URL 走 import()，
+// 等价于渲染器里的 blob: URL），确认命名空间里确实有渲染要用的那几个符号。
 import { readFileSync } from 'node:fs'
+import { check, equal, finish } from './_check.mjs'
 
-const file = new URL('../vendor/pdfjs/pdf.min.mjs', import.meta.url)
-const source = readFileSync(file, 'utf8')
-const url = 'data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64')
-try {
-  const namespace = await import(url)
-  console.log('keys:', Object.keys(namespace).length, Object.keys(namespace).slice(0, 30).join(','))
-  console.log('has getDocument:', typeof namespace.getDocument)
-  console.log('has default:', typeof namespace.default, namespace.default === undefined ? '' : Object.keys(namespace.default).slice(0, 10).join(','))
-  console.log('has GlobalWorkerOptions:', typeof namespace.GlobalWorkerOptions)
-} catch (failure) {
-  console.log('import failed:', failure?.constructor?.name, failure?.message)
-}
+const source = readFileSync(new URL('../vendor/pdfjs/pdf.min.mjs', import.meta.url), 'utf8')
+const url = `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`
+const namespace = await import(url)
+
+check('命名空间有导出（不是空对象）', Object.keys(namespace).length > 0)
+equal('getDocument 是函数', typeof namespace.getDocument, 'function')
+equal('PDFWorker.create 是函数', typeof namespace.PDFWorker?.create, 'function')
+check('GlobalWorkerOptions 可用（浏览器里是单例对象，node 下是构造函数）', namespace.GlobalWorkerOptions !== undefined)
+check('版本号是 6.x（与主体文档预览同版本）', String(namespace.version ?? '').startsWith('6.'))
+equal('渲染器取的是命名空间本身而不是 default', typeof namespace.default, 'undefined')
+finish()

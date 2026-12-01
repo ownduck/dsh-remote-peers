@@ -2,6 +2,7 @@
 // 用与 probe-render-page.mjs 相同的最小 React 驱动 lib/client.js，只换数据与断言。
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { check, equal, finish } from './_check.mjs'
 
 const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
@@ -201,21 +202,23 @@ enterButton.props.onClick()
 tree = await settle(capturedMain)
 
 let texts = textOf(tree)
-console.log('会话行被水位截断（只露 5 条）:', texts.filter((text) => /^会话\d+$/u.test(text)).length === 5)
-console.log('溢出钮文案:', texts.find((text) => text.includes('展开其余')) ?? '缺失')
+equal('会话行被水位截断（只露 5 条）', texts.filter((text) => /^会话\d+$/u.test(text)).length, 5)
+const overflowText = texts.find((text) => text.includes('展开其余')) ?? '缺失'
+equal('溢出钮文案', overflowText, '展开其余 2 个会话')
 
 const overflow = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').includes('展开其余'))[0]
 if (overflow !== undefined) {
   // 溢出钮与它上面那条会话行同一起点，否则整行会右移一截。
   const firstRow = nodesWhere(tree, (node) => node.props?.['data-rp-row'] === 'session')[0]
-  console.log('溢出钮与会话行同缩进:', overflow.props.style?.paddingLeft === firstRow?.props?.style?.paddingLeft,
-    '| 溢出钮:', overflow.props.style?.paddingLeft, '| 会话行:', firstRow?.props?.style?.paddingLeft)
+  equal('溢出钮与会话行同缩进', overflow.props.style?.paddingLeft, firstRow?.props?.style?.paddingLeft)
 }
+check('找到了溢出钮', overflow !== undefined)
 if (overflow !== undefined) {
   overflow.props.onClick()
   tree = await settle(capturedMain)
   texts = textOf(tree)
-  console.log('展开后七条全在:', texts.filter((text) => /^会话\d+$/u.test(text)).length === 7, '| 出现「收起」:', texts.includes('收起'))
+  equal('展开后七条全在', texts.filter((text) => /^会话\d+$/u.test(text)).length, 7)
+  check('出现「收起」', texts.includes('收起'))
 }
 
 const ellipsis = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '⋯')[0]
@@ -223,15 +226,16 @@ if (ellipsis === undefined) throw new Error('会话行没有「⋯」按钮')
 ellipsis.props.onClick({ stopPropagation: () => {}, currentTarget: { getBoundingClientRect: rectOf } })
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('菜单四项都在:', ['置顶会话', '重命名', '复制 Session ID', '归档会话'].every((label) => texts.includes(label)))
-console.log('菜单开着时该行标记 data-rp-open:', nodesWhere(tree, (node) => node.props?.['data-rp-open'] === 'true').length === 1)
+check('菜单四项都在', ['置顶会话', '重命名', '复制 Session ID', '归档会话'].every((label) => texts.includes(label)))
+equal('菜单开着时该行标记 data-rp-open', nodesWhere(tree, (node) => node.props?.['data-rp-open'] === 'true').length, 1)
 
 const renameItem = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').includes('重命名')).pop()
 renameItem?.props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('重命名对话框:', texts.includes('重命名会话'), '| 字段名:', nodesWhere(tree, (node) => node.type === 'input' && node.props?.['aria-label'] === '会话名称').length === 1)
-console.log('对话框输入框已预填标题:', nodesWhere(tree, (node) => node.type === 'input' && typeof node.props?.value === 'string' && node.props.value !== '').length === 1)
-console.log('diag 上报调用数:', diagCalls.length)
+check('重命名对话框', texts.includes('重命名会话'))
+equal('字段名是「会话名称」', nodesWhere(tree, (node) => node.type === 'input' && node.props?.['aria-label'] === '会话名称').length, 1)
+equal('对话框输入框已预填标题', nodesWhere(tree, (node) => node.type === 'input' && typeof node.props?.value === 'string' && node.props.value !== '').length, 1)
+equal('正常路径不触发排查上报', diagCalls.length, 0)
 
-process.exit(0)
+finish()

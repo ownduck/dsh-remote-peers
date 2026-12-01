@@ -1,8 +1,9 @@
-// 探针：按插件里同一套「去 ESM 化」把 pdf.min.mjs 编译成对象，验证导出是否完整。
+// 探针：把 pdf.min.mjs 按「去 ESM 化」的老路子编译成对象，验证导出是否完整。
+// 现在运行时不走这条路径（走 import(blob:)），保留它是为了比对两种装载方式拿到的符号一致。
 import { readFileSync } from 'node:fs'
+import { check, equal, finish } from './_check.mjs'
 
-const file = new URL('../vendor/pdfjs/pdf.min.mjs', import.meta.url)
-const source = readFileSync(file, 'utf8')
+const source = readFileSync(new URL('../vendor/pdfjs/pdf.min.mjs', import.meta.url), 'utf8')
 
 function evalVendorModule(text) {
   const patched = text.replaceAll('import.meta.url', '"about:blank"')
@@ -25,8 +26,9 @@ function evalVendorModule(text) {
 }
 
 const lib = evalVendorModule(source)
-console.log('keys:', Object.keys(lib).length)
-console.log('getDocument:', typeof lib.getDocument)
-console.log('PDFWorker.create:', typeof lib.PDFWorker?.create)
-console.log('GlobalWorkerOptions:', typeof lib.GlobalWorkerOptions)
-console.log('version:', lib.version)
+check('去 ESM 化后拿到导出', Object.keys(lib).length > 0)
+equal('getDocument 是函数', typeof lib.getDocument, 'function')
+equal('PDFWorker.create 是函数', typeof lib.PDFWorker?.create, 'function')
+check('GlobalWorkerOptions 可用', lib.GlobalWorkerOptions !== undefined)
+check('版本号是 6.x', String(lib.version ?? '').startsWith('6.'))
+finish()

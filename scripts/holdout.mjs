@@ -23,6 +23,12 @@ const nativeOptional = ['cpu-features', 'nan', 'buildcheck']
 /** ssh2 里只属于仓库的材料：运行时不会读，留着纯占体积与文件数。 */
 const ssh2RepoOnly = ['test', 'examples', '.github', 'README.md', 'SFTP.md', '.eslintrc.js', '.eslintignore']
 
+/** 排除清单（测试与文档引用同一份真值，避免清单被悄悄改窄）。 */
+export const HOLDOUT_PLAN = Object.freeze({
+  nativeOptional: Object.freeze([...nativeOptional]),
+  ssh2RepoOnly: Object.freeze([...ssh2RepoOnly]),
+})
+
 /**
  * 把上次挪开的内容放回 `node_modules`。
  * @returns 放回的包名与 ssh2 条目（没有可放回的就返回空数组）

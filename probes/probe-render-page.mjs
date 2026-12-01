@@ -2,6 +2,7 @@
 // 走一遍「管理页 → 点进入 → 远程端主界面 → 搜索/视图选项 → 返回列表」。
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { check, equal, finish } from './_check.mjs'
 
 const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
@@ -184,40 +185,41 @@ let tree = await settle(capturedMain)
 let texts = textOf(tree)
 /** 文本节点是整段字符串，子串判断必须逐个找；`Array#includes` 只做全等匹配。 */
 const hasText = (needle, list = texts) => list.some((item) => String(item).includes(needle))
-console.log('管理页含「进入」:', texts.includes('进入'), '| 底部残留会话工具条:', texts.includes('分组：工作区') || texts.includes('关闭'))
-console.log('连接方式块:', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
-console.log('SSH 区域:', hasText('节点 SSH') && hasText('关闭') && hasText('已开启') && hasText('192.168.130.45:36400'))
-const noWildcard = !hasText('0.0.0.0:36400') && !hasText('0.0.0.0:35776')
-console.log('监听行不再带 0.0.0.0:', noWildcard)
-console.log('SSH 连接入口:', hasText('连接') && hasText('已开启'))
-console.log('SSH 权限三档:', ['仅可查看', '工作区内修改', '完全权限'].every((label) => hasText(label)) && hasText('C:\\Users\\tester'))
-const sshHintsGone = !hasText('文件通道只读') && !hasText('外部客户端') && !hasText('打开着：')
-console.log('SSH 说明文案已删:', sshHintsGone)
+check('底部不再残留旧会话工具条（分组：工作区）', texts.includes('分组：工作区') === false)
+check('连接方式块（局域网 / 跨域网关 / 单开关说明）', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
+check('SSH 区域（节点 SSH / 状态 / 地址）', hasText('节点 SSH') && hasText('已开启') && hasText('192.168.130.45:36400'))
+check('监听行不再带 0.0.0.0', !hasText('0.0.0.0:36400') && !hasText('0.0.0.0:35776'))
+check('SSH 连接入口', hasText('连接'))
+check('SSH 权限三档 + 本机用户', ['仅可查看', '工作区内修改', '完全权限'].every((label) => hasText(label)) && hasText('C:\\Users\\tester'))
+check('SSH 说明文案已删', !hasText('文件通道只读') && !hasText('外部客户端') && !hasText('打开着：'))
 const copyChips = nodesWhere(tree, (node) => node.type === 'button' && String(node.props?.['aria-label'] ?? '').startsWith('复制 '))
-console.log('地址旁的复制按钮:', copyChips.length, '| 含 SSH 地址:', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:36400')), '| 含局域网地址:', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:35776')))
+check('地址旁的复制按钮有 SSH 与局域网两处', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:36400'))
+  && copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:35776')))
 const accessOn = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '工作区内修改')[0]
-console.log('当前权限为实心高亮:', accessOn?.props?.style?.color === '#fff' && String(accessOn?.props?.style?.background).includes('business-primary'))
+check('当前权限为实心高亮', accessOn?.props?.style?.color === '#fff' && String(accessOn?.props?.style?.background).includes('business-primary'))
 const accessOff = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '仅可查看')[0]
-console.log('非当前权限不置灰:', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
-console.log('两种方式的状态都在:', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
-console.log('网关提示按已下载态给出:', hasText('内核已就绪') && !hasText('内核是独立的一步'))
+check('非当前权限不置灰', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
+check('两种方式的状态都在', hasText('已启用') && (hasText('内核已安装，未启用') || hasText('未启用')))
+check('网关提示按已下载态给出', hasText('内核已就绪') && !hasText('内核是独立的一步'))
 
 // 破坏性动作先确认：点「完全权限」只弹窗，不落盘。
 rpcCalls.length = 0
 findButton(tree, '完全权限').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('完全权限先弹确认:', hasText('启用完全权限？'), '| 确认前没调接口:', !rpcCalls.includes('ssh/access'))
+check('完全权限先弹确认', hasText('启用完全权限？'))
+check('确认前没调接口', !rpcCalls.includes('ssh/access'))
 findButton(tree, '启用完全权限').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('确认后才切档:', rpcCalls.includes('ssh/access'))
+check('确认后才切档', rpcCalls.includes('ssh/access'))
 // 一种开着时点另一种「启用」：等同于先关掉当前那一种，也要确认。
 rpcCalls.length = 0
 findButton(tree, '启用').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('切另一种先确认:', hasText('切换到跨域网关？'), '| 未直接切换:', !rpcCalls.includes('gateway/enable'))
+check('切另一种先确认', hasText('切换到跨域网关？'))
+check('未直接切换', !rpcCalls.includes('gateway/enable'))
 findButton(tree, '取消').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
@@ -227,27 +229,29 @@ rpcCalls.length = 0
 findButton(tree, '关闭').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('关闭先弹确认:', hasText('关闭局域网连接？') || hasText('关闭跨域网关？'), '| 确认前没调接口:', !rpcCalls.includes('lan/disable') && !rpcCalls.includes('gateway/disable'))
+check('关闭先弹确认', hasText('关闭局域网连接？') || hasText('关闭跨域网关？'))
+check('确认前没调关闭接口', !rpcCalls.includes('lan/disable') && !rpcCalls.includes('gateway/disable'))
 findButton(tree, '取消').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('取消后回到原状:', !hasText('关闭局域网连接？') && !hasText('关闭跨域网关？'))
+check('取消后回到原状', !hasText('关闭局域网连接？') && !hasText('关闭跨域网关？'))
 
 const enterButton = findButton(tree, '会话')
 if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
 enterButton.props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-console.log('进入后连接方式区收起:', hasText('同一时间只启用一种连接方式') === false)
-console.log('主界面含「返回节点列表」:', texts.includes('返回节点列表'))
-console.log('主界面含「会话」标题:', texts.includes('会话'))
-console.log('节点行只剩图钉/会话/删除，连接与检测改为图标:', texts.includes('检测') === false && texts.includes('连接') === false)
+check('进入后连接方式区收起', hasText('同一时间只启用一种连接方式') === false)
+check('主界面含「返回节点列表」', texts.includes('返回节点列表'))
+check('主界面含「会话」标题', texts.includes('会话'))
+check('节点行只剩图钉/会话/删除（连接与检测改为图标）', texts.includes('检测') === false && texts.includes('连接') === false)
 
 const peerTree = capturedPeerMain === null ? tree : await settle(capturedPeerMain)
-console.log('focusPeer 主界面含「返回节点列表」:', textOf(peerTree).includes('返回节点列表'))
+check('focusPeer 主界面含「返回节点列表」', textOf(peerTree).includes('返回节点列表'))
 
 // 搜索：点开后就地出现输入框，且只有一个取消钮
 const searchButton = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '搜索')[0]
+check('找到搜索按钮', searchButton !== undefined)
 if (searchButton !== undefined) {
   // 先模拟 hover 出气泡，再点开输入框：气泡必须一起收掉
   searchButton.props.onMouseEnter?.({ currentTarget: { getBoundingClientRect: () => ({ left: 900, right: 928, bottom: 300 }) } })
@@ -258,9 +262,11 @@ if (searchButton !== undefined) {
   const inputs = nodesWhere(tree, (node) => node.type === 'input')
   const clears = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '取消搜索')
   const fieldWidth = nodesWhere(tree, (node) => typeof node.props?.style?.width === 'number' && node.props.style.width === 240)
-  console.log('搜索框数量:', inputs.length, '| 取消钮数量:', clears.length, '| 240px 方框:', fieldWidth.length)
+  equal('搜索框只有一个', inputs.length, 1)
+  equal('取消钮只有一个', clears.length, 1)
+  equal('搜索框宽 240px', fieldWidth.length, 1)
   const hintAfterOpen = nodesWhere(tree, (node) => typeof node.props?.style?.background === 'string' && node.props.style.background.includes('tooltip'))
-  console.log('点开搜索后气泡已消失:', hintAfterOpen.length === 0)
+  check('点开搜索后气泡已消失', hintAfterOpen.length === 0)
   // 只按会话名称匹配（断言见 probe-search-title.mjs：搜 ch 只该出 Chief）
   inputs[0].props.onChange({ target: { value: 'ch' } })
   tree = await settle(capturedMain)
@@ -269,44 +275,42 @@ if (searchButton !== undefined) {
   tree = await settle(capturedMain)
   clears[0]?.props.onClick()
   tree = await settle(capturedMain)
-  console.log('取消后搜索框消失:', nodesWhere(tree, (node) => node.type === 'input').length === 0)
-} else {
-  console.log('没有找到「搜索」按钮')
+  equal('取消后搜索框消失', nodesWhere(tree, (node) => node.type === 'input').length, 0)
 }
 
 // tooltip：hover 图标钮出现原生深色气泡
 const hoverTarget = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '视图选项')[0]
+check('视图选项钮挂了 tooltip 的 hover 处理', hoverTarget !== undefined && typeof hoverTarget.props.onMouseEnter === 'function')
 if (hoverTarget !== undefined && typeof hoverTarget.props.onMouseEnter === 'function') {
   hoverTarget.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ left: 900, right: 928, bottom: 300 }) } })
   const hoverTree = await settle(capturedMain)
   const hintBoxes = nodesWhere(hoverTree, (node) => typeof node.props?.style?.background === 'string' && node.props.style.background.includes('tooltip'))
-  console.log('hover 后出现气泡节点:', hintBoxes.length, '| 文案含「视图选项」:', textOf(hoverTree).includes('视图选项'))
-} else {
-  console.log('没有挂上 tooltip 的 hover 处理')
+  equal('hover 后出现气泡节点', hintBoxes.length, 1)
+  check('气泡文案含「视图选项」', textOf(hoverTree).includes('视图选项'))
 }
 
 // 视图选项浮层
 const viewButton = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '视图选项')[0]
+check('找到「视图选项」按钮', viewButton !== undefined)
 if (viewButton !== undefined) {
   viewButton.props.onClick({ stopPropagation: () => {}, currentTarget: { getBoundingClientRect: () => ({ bottom: 100, right: 400 }) } })
   tree = await settle(capturedMain)
   const menuText = textOf(tree)
-  console.log('浮层两段标题都在:', ['分组方式', '筛选会话'].every((label) => menuText.includes(label)), '| 已无排序段:', !menuText.includes('排序方式'))
-  console.log('浮层六项都在:', ['按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档'].every((label) => menuText.includes(label)))
-} else {
-  console.log('没有找到「视图选项」按钮')
+  check('浮层两段标题都在', ['分组方式', '筛选会话'].every((label) => menuText.includes(label)))
+  check('浮层已无排序段', !menuText.includes('排序方式'))
+  check('浮层六项都在', ['按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档'].every((label) => menuText.includes(label)))
 }
 
 // 返回节点列表
 const backButton = findButton(tree, '返回节点列表')
+check('找到「返回节点列表」按钮', backButton !== undefined)
 if (backButton !== undefined) {
   backButton.props.onClick()
   tree = await settle(capturedMain)
   const backTexts = textOf(tree)
-console.log('返回后回到管理页:', backTexts.some((item) => String(item).includes('同一时间只启用一种连接方式')), '| 不再有返回按钮:', !backTexts.includes('返回节点列表'))
-} else {
-  console.log('没有找到「返回节点列表」按钮')
+  check('返回后回到管理页', backTexts.some((item) => String(item).includes('同一时间只启用一种连接方式')))
+  check('返回后不再有返回按钮', !backTexts.includes('返回节点列表'))
 }
 
-// 下载进度轮询是常驻的（真实环境也这么跑），探针断言跑完直接退出。
-process.exit(0)
+// 下载进度轮询是常驻的（真实环境也这么跑），检查点跑完直接汇总退出。
+finish()
