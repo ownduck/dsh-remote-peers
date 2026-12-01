@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote-peers",
   "description": "DeepSeek Harness plugin: peer with another DSH over LAN — token-gated gateway plus a remote-sessions panel",
-  "version": "0.3.195",
+  "version": "0.3.196",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -71,7 +71,7 @@
     "build": "node ./scripts/build.mjs",
     "probe": "node ./probes/probe-render-page.mjs",
     "audit": "node ./scripts/audit-dead.mjs src/client.js && node ./scripts/audit-dupe.mjs src/client.js",
-    "prepack": "node ./scripts/build.mjs && node ./scripts/holdout.mjs apply",
+    "prepack": "node ./scripts/build.mjs --minify && node ./scripts/holdout.mjs apply",
     "postpack": "node ./scripts/holdout.mjs restore",
     "pack": "node ./scripts/pack.mjs"
   },

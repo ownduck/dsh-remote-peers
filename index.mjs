@@ -10,7 +10,10 @@ import { hostname, homedir, networkInterfaces } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+/** 包根目录：`vendor/` 里的渲染库资源都按它定位（发布包里 `vendor/**` 随包一起走）。 */
+const packageRoot = dirname(fileURLToPath(import.meta.url))
 
 /** 插件在 loader 里的名字，同时也是 cordis.patch.yml 里 insert 的 id 来源。 */
 export const name = 'remote-peers'
@@ -2795,9 +2798,11 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
 
 
   // 前端渲染库：插件自带 pdfjs（与主体同一版本 6.3.289）与 SheetJS（主体 Excel 预览同源方案），
-  // 按名字按需回给渲染器。
+  // 预览器首屏不再内联它们，打开预览时才按名字取回。
   const VENDOR_ASSETS = Object.freeze({
     'pdf.worker.min.mjs': 'pdfjs/pdf.worker.min.mjs',
+    'pdf.min.mjs': 'pdfjs/pdf.min.mjs',
+    'xlsx.full.min.js': 'xlsx/xlsx.full.min.js',
   })
   // pdf.js 的二进制资源（cMap / 标准字体 / wasm）按文件名取，路径前缀固定，只允许这三类目录。
   const VENDOR_DIRS = Object.freeze({
@@ -2823,7 +2828,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       const name = new URL(request.url).searchParams.get('name') ?? ''
       const asset = resolveVendorAsset(name)
       if (asset === undefined) return new Response('unknown asset', { status: 404 })
-      const file = join(vendorRoot, asset.relative)
+      const file = join(packageRoot, 'vendor', asset.relative)
       if (!existsSync(file)) return new Response('asset missing', { status: 404 })
       return new Response(readFileSync(file), {
         status: 200,

@@ -1,30 +1,20 @@
 /**
- * 构建 Client 面：把 src/client.js 连同第三方渲染库（pdfjs-dist / xlsx）打成一个
- * `lib/client.js`，外壳与参考插件（dsh-skill-experts / dsh-custom-env）一致：
- * `window.__ModuleLoader__.load({ id, factory: (require) => … })`，format cjs。
+ * 构建 Client 面：把 src/client.js 打成 `lib/client.js`，外壳与参考插件
+ * （dsh-skill-experts / dsh-custom-env）一致：`window.__ModuleLoader__.load({ id, factory: (require) => … })`，
+ * format cjs。
  *
- * 这样运行时不再有「动态导入拿不到命名空间」的问题，插件分发也不需要对方装 npm 依赖。
+ * 预览用的 pdfjs / SheetJS 与 pdf.worker 源码都不进 bundle：它们在 `vendor/` 里随包发布，
+ * 由宿主 `/api/remote-peers/asset` 路由按需提供，首屏只加载插件自身代码。
+ *
+ * `--minify` 供 `prepack` 使用：发布包里的产物压缩，仓库与本地开发不压缩。
  */
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 mkdirSync(join(root, 'lib'), { recursive: true })
-
-/** pdf.js 的 worker 源码在构建期内联成字符串（去掉 ESM 的 export 尾巴，普通 worker 可直接跑）。 */
-const vendorTextPlugin = {
-  name: 'vendor-text',
-  setup(build) {
-    build.onLoad({ filter: /pdf\.worker\.min\.mjs$/ }, (args) => ({
-      contents: readFileSync(args.path, 'utf8')
-        .replaceAll('import.meta.url', '"about:blank"')
-        .replace(/export\s*\{[^}]*\}\s*;?\s*$/u, ''),
-      loader: 'text',
-    }))
-  },
-}
 
 const result = await esbuild.build({
   absWorkingDir: root,
@@ -34,9 +24,9 @@ const result = await esbuild.build({
   platform: 'browser',
   format: 'cjs',
   target: 'es2022',
-  minify: false,
+  minify: process.argv.includes('--minify'),
   sourcemap: false,
-  // 宿主注入的模块保持外部引用；其余（pdfjs-dist、xlsx）全部打进 bundle。
+  // 宿主注入的模块保持外部引用。
   external: [
     'react',
     'react/jsx-runtime',
@@ -52,7 +42,6 @@ const result = await esbuild.build({
     '@deepseek-ai/dsh-client-ui-slots',
   ],
   logLevel: 'info',
-  plugins: [vendorTextPlugin],
   banner: {
     js: [
       'window.__ModuleLoader__.load({',

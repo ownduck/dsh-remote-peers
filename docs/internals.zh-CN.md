@@ -430,10 +430,11 @@ forwarded-event，不是 Remote 流式端点：
    `sample_files/01_产品需求说明书.docx` → 200 multipart，抽出片段是 `%PDF-1.7` 227,451 B）。
    Host 侧新路由 `GET /api/remote-peers/office?id&sessionId&path` 负责转发并按 `content-type` 的
    boundary 取出第一个二进制片段，回 `application/pdf`（不落盘、不经过 JSON）。
-2. **渲染在 Client**：与原生同一版本 pdfjs（6.3.289）。库与 Worker 不从 CDN 取，改为插件自带
+2. **渲染在 Client**：与原生同一版本 pdfjs（6.3.289）。库与 Worker 都不进 bundle，插件自带
    `vendor/pdfjs/{pdf.min.mjs, pdf.worker.min.mjs}`（从仓库 `packages/client/ui-sidebar-documentpreview/
-   node_modules/pdfjs-dist/build` 复制），由 `GET /api/remote-peers/asset?name=…` 提供，渲染器用
-   `import()` 取库、`new Worker(url, { type: 'module' })` 当 `GlobalWorkerOptions.workerPort`。
+   node_modules/pdfjs-dist/build` 复制），由 `GET /api/remote-peers/asset?name=…` 提供：打开预览时先取库
+   文本，再 `import(blob:)` 装成模块；worker 源码同样运行时取回、按构建期同样的规则处理后在普通 worker 里跑
+   （`pdf.worker.min.mjs` 没有静态 `import`，只有一处 `import.meta.url`，换成字面量即可当 classic worker 用）。
 
 `PdfPreview`（模块作用域，位置稳定，避免父组件每次 render 都换组件类型导致重挂）负责：取字节
 （`file`/`office` 两条转发路由都行）、`getDocument`、逐页 canvas、缩放（`zoom` 百分比，初值按容器
@@ -450,7 +451,7 @@ forwarded-event，不是 Remote 流式端点：
 | png/jpg/jpeg/gif/webp/bmp/ico/svg | `bytes-complete` + 缩放视口（适应宽度/固定比例/拖拽） | `ImagePreview`：适应宽度、±10%、1:1、Ctrl+滚轮缩放、下载 |
 | pdf | pdfjs 6.3.289 + 文本层 | `PdfPreview`：pdfjs canvas、页码、缩放、旋转、下载 |
 | doc/docx/ppt/pptx | `officeKit` 转 PDF → pdfjs | 同链路：`/api/remote-peers/office` 取 PDF → `PdfPreview` |
-| xls/xlsx | 客户端 `exceljs` + fortune-sheet 网格 | `ExcelPreview`：插件自带 SheetJS `vendor/xlsx/xlsx.mjs`，列标 + 行号 + 列宽 + 底部 Sheet 页签，只读 |
+| xls/xlsx | 客户端 `exceljs` + fortune-sheet 网格 | `ExcelPreview`：插件自带 SheetJS `vendor/xlsx/xlsx.full.min.js`（UMD 文本运行时执行），列标 + 行号 + 列宽 + 底部 Sheet 页签，只读 |
 | csv/tsv | 同一套表格外观（A1/fx/列标/行号） | 自绘 `renderCsvBody`（保持原实现） |
 | md/markdown | 原生 MarkdownText | 原生 MarkdownText（同渲染器） |
 | code（`CODE_HIGHLIGHT_EXTENSIONS`） | shiki 语法高亮 + 行号 | 用原生 MarkdownText 的围栏代码块渲染（同一高亮引擎 + 复制工具条）；语言映射逐条照抄 `packages/util/code-language` |
@@ -460,5 +461,6 @@ forwarded-event，不是 Remote 流式端点：
 | mp3/wav/m4a/flac/ogg/aac/opus | 原生不提供 | 插件加做：`<audio controls>` |
 | 其余不识别容器（zip 等） | `TextPreview` 的 unsupported 空态（36px 灰化图标 + 「该格式文件暂时无法预览」 + 「打开」） | 同款空态 + 分段「打开」按钮（主格 = 本机打开，caret = 「显示文件位置」→ 路径页） |
 
-所有渲染库都不出宿主：`GET /api/remote-peers/asset?name=pdf.min.mjs|pdf.worker.min.mjs|xlsx.mjs`
-从插件目录 `vendor/` 读取并限白名单返回。
+所有渲染库都不出宿主：`GET /api/remote-peers/asset?name=pdf.min.mjs|pdf.worker.min.mjs|xlsx.full.min.js`
+从插件目录 `vendor/` 读取并限白名单返回；`pdfjs/cmaps/`、`pdfjs/standard_fonts/`、`pdfjs/wasm/` 三类前缀
+按文件名放行。这一条同时是首屏体积的来源：`lib/client.js` 只剩插件自身代码，库要等预览打开才取。

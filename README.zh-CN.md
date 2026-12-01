@@ -106,16 +106,18 @@ dsh plugin --profile desktop remove dsh-remote-peers
 
 ```powershell
 npm install
-npm run build     # src/client.js（连同 pdfjs-dist、xlsx）→ lib/client.js
+npm run build     # src/client.js → lib/client.js（预览库不进 bundle，留在 vendor/）
 npm run probe     # 面板的无头渲染冒烟
 npm run audit     # src/client.js 的死声明 / 重复块检查
 npm run pack      # 打发布包到 dist/（排除口径与 npm publish 相同）
 ```
 
-`npm pack` / `npm publish` 都会跑 `prepack`：先构建客户端，再把 ssh2 的可选原生件（`cpu-features` 及其 MSVC 构建目录）与它的 `test` / `examples` / 文档挪开，然后切 tarball；`postpack` 由 `scripts/holdout.mjs` 放回。少了这一步，npm 会递归把 `cpu-features` 一起打包，带上约 10 MB 的 `.pdb` / `.obj` 编译中间产物。
+`npm pack` / `npm publish` 都会跑 `prepack`：先以 `--minify` 构建客户端，再把 ssh2 的可选原生件（`cpu-features` 及其 MSVC 构建目录）与它的 `test` / `examples` / 文档挪开，然后切 tarball；`postpack` 由 `scripts/holdout.mjs` 放回。少了这一步，npm 会递归把 `cpu-features` 一起打包，带上约 10 MB 的 `.pdb` / `.obj` 编译中间产物。
+
+预览库不打进 bundle：`lib/client.js` 只有插件自身代码，`pdf.min.mjs`、`pdf.worker.min.mjs`、`xlsx.full.min.js` 放在 `vendor/` 里，首次打开 PDF 或表格预览时才由插件自己的 `/api/remote-peers/asset` 路由取回（pdf.js 的 worker 源码同样在运行时取，再转成 blob worker）。升级这两个 devDependency 时从 `node_modules/pdfjs-dist/build/pdf.min.mjs`、`node_modules/pdfjs-dist/build/pdf.worker.min.mjs`、`node_modules/xlsx/dist/xlsx.full.min.js` 复制过去即可；`probes/probe-assets.mjs` 会校验白名单里的每个资源都按盘上字节长度正常回出。
 
 结构：`index.mjs` 是 Host 面（网关、路由、本机副本）；`src/client.js` 是 Client 面入口（面板 UI 的状态、RPC 与布局），样式令牌、图标字形、预览与语义助手分别拆在 `src/theme.js`、`src/icons.js`、`src/preview.js`、`src/conversation.js`；
-`scripts/build.mjs` 打客户端产物；`probes/` 是冒烟脚本；`vendor/pdfjs` 是预览要用的资源。
+`scripts/build.mjs` 打客户端产物；`probes/` 是冒烟脚本；`vendor/pdfjs`、`vendor/xlsx` 是预览要用的资源。
 实现细节见 [`docs/internals.zh-CN.md`](docs/internals.zh-CN.md)。
 
 ## 许可证

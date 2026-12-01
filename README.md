@@ -86,15 +86,17 @@ Local-only routes (the browser talks to its own Host; peer tokens stay there):
 
 ```powershell
 npm install
-npm run build     # src/client.js (+ pdfjs-dist, xlsx) -> lib/client.js
+npm run build     # src/client.js -> lib/client.js (preview libs stay in vendor/)
 npm run probe     # headless render smoke for the panel
 npm run audit     # dead declarations / duplicated blocks in src/client.js
 npm run pack      # publish tarball into dist/ (same exclusions as npm publish)
 ```
 
-`npm pack` / `npm publish` run `prepack`, which builds the client and hides ssh2's optional native pieces (`cpu-features` and its MSVC build tree) plus its `test`/`examples`/docs before the tarball is cut; `postpack` puts them back with `scripts/holdout.mjs`. Without that step npm recurses into `cpu-features` and ships roughly 10 MB of `.pdb`/`.obj` build output.
+`npm pack` / `npm publish` run `prepack`, which builds the client with `--minify` and hides ssh2's optional native pieces (`cpu-features` and its MSVC build tree) plus its `test`/`examples`/docs before the tarball is cut; `postpack` puts them back with `scripts/holdout.mjs`. Without that step npm recurses into `cpu-features` and ships roughly 10 MB of `.pdb`/`.obj` build output.
 
-Layout: `index.mjs` is the Host face (gateway, routes, local copies); `src/client.js` is the Client face (panel UI: state, RPC, layout), with `src/theme.js` (style tokens), `src/icons.js` (inline SVG glyphs), `src/preview.js` (PDF/image/Excel preview) and `src/conversation.js` (model, usage and process-label helpers) split out; `scripts/build.mjs` bundles the client; `probes/` holds smoke scripts; `vendor/pdfjs` carries the assets the preview serves. Deep implementation notes live in [`docs/internals.zh-CN.md`](docs/internals.zh-CN.md) (Chinese).
+The preview libraries are not bundled. `lib/client.js` carries only plugin code; `pdf.min.mjs`, `pdf.worker.min.mjs` and `xlsx.full.min.js` live in `vendor/` and are fetched from the plugin's own `/api/remote-peers/asset` route the first time a PDF or spreadsheet preview opens (the pdf.js worker text is fetched the same way and turned into a blob worker). Copy them from `node_modules/pdfjs-dist/build/pdf.min.mjs`, `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` and `node_modules/xlsx/dist/xlsx.full.min.js` when upgrading those dev dependencies — `probes/probe-assets.mjs` checks that every whitelisted asset is served with the byte length on disk.
+
+Layout: `index.mjs` is the Host face (gateway, routes, local copies); `src/client.js` is the Client face (panel UI: state, RPC, layout), with `src/theme.js` (style tokens), `src/icons.js` (inline SVG glyphs), `src/preview.js` (PDF/image/Excel preview) and `src/conversation.js` (model, usage and process-label helpers) split out; `scripts/build.mjs` bundles the client; `probes/` holds smoke scripts; `vendor/pdfjs` and `vendor/xlsx` carry the assets the preview serves. Deep implementation notes live in [`docs/internals.zh-CN.md`](docs/internals.zh-CN.md) (Chinese).
 
 ## License
 

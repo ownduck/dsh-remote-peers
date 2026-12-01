@@ -1,10 +1,7 @@
-/** 预览层：PDF/图片/表格三种渲染器、pdfjs 与 xlsx 引擎、预览内的格式化与表格网格。 */
+/** 预览层：PDF/图片/表格三种渲染器、按需加载的 pdfjs 与 xlsx 引擎、预览内的格式化与表格网格。 */
 import { createElement, useEffect, useRef, useState } from 'react'
-import pdfWorkerSource from '../vendor/pdfjs/pdf.worker.min.mjs'
 import { styles } from './theme.js'
 
-const PDFJS = require('pdfjs-dist')
-const XLSX_LIB = require('xlsx')
 const h = createElement
 
 /** 能直接作为图片预览的扩展名（其余走文本/表格视图）。 */
@@ -156,15 +153,40 @@ export function diagNote(note) {
 }
 
 /**
- * pdfjs 引擎：构建期由 esbuild 直接打进 bundle（与主体同版本 6.3.289），运行时不再做动态导入。
- * 这里只留一条断言，避免再把「拿不到模块」的问题带进渲染层。
+ * pdfjs 引擎：库与 worker 都不再打进 bundle，首屏只留插件自身代码；
+ * 首次打开 PDF 预览时从宿主 asset 路由取库文本，再用 blob 模块加载。
  */
-function pdfjsEngine() {
-  const lib = typeof PDFJS?.getDocument === 'function' ? PDFJS : PDFJS?.default
-  if (typeof lib?.getDocument !== 'function' || typeof lib?.PDFWorker?.create !== 'function') {
-    throw new Error(`pdfjs 未打进 bundle：keys=${Object.keys(PDFJS ?? {}).slice(0, 10).join(',')}`)
+let pdfjsCache
+async function pdfjsEngine() {
+  if (pdfjsCache !== undefined) return pdfjsCache
+  const source = await fetchAssetText('pdf.min.mjs')
+  const moduleUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+  try {
+    const loaded = await import(moduleUrl)
+    const lib = typeof loaded?.getDocument === 'function' ? loaded : loaded?.default
+    if (typeof lib?.getDocument !== 'function' || typeof lib?.PDFWorker?.create !== 'function') {
+      throw new Error(`pdfjs 模块不可用：keys=${Object.keys(loaded ?? {}).slice(0, 10).join(',')}`)
+    }
+    pdfjsCache = lib
+    return lib
+  } finally {
+    URL.revokeObjectURL(moduleUrl)
   }
-  return lib
+}
+
+/** 取一条插件自带资源的文本（调用方自己决定当库、当 worker 还是当二进制用）。 */
+async function fetchAssetText(name) {
+  const response = await fetch(assetUrlOf(name), { cache: 'no-store' })
+  if (!response.ok) throw new Error(`资源缺失：${name}（${response.status}）`)
+  return response.text()
+}
+
+/** worker 源码在构建期已内联并去掉 export 尾巴；现在改成运行时取同一份文本，再按同样规则处理。 */
+async function fetchWorkerSource() {
+  const source = await fetchAssetText('pdf.worker.min.mjs')
+  return source
+    .replaceAll('import.meta.url', '"about:blank"')
+    .replace(/export\s*\{[^}]*\}\s*;?\s*$/u, '')
 }
 
 /** pdf.js 的 cMap / 标准字体 / wasm 资源按文件名取字节（原生是编译期 base64 内联的同一批资源）。 */
@@ -184,12 +206,12 @@ function pdfBinaryDataFactory() {
 }
 
 /**
- * 起一个普通 worker 并等它就绪。worker 源码在构建期已内联（同时去掉了 export 尾巴），
- * `WorkerMessageHandler` 的静态块会自己 `initializeFromPort(self)`。
+ * 起一个普通 worker 并等它就绪。`WorkerMessageHandler` 的静态块会自己 `initializeFromPort(self)`。
  */
-function startPdfWorker() {
+async function startPdfWorker() {
+  const pdfWorkerSource = await fetchWorkerSource()
   if (typeof pdfWorkerSource !== 'string' || pdfWorkerSource.length === 0) {
-    return Promise.reject(new Error('pdf.worker 源码没有内联进 bundle'))
+    throw new Error('pdf.worker 资源为空')
   }
   const url = URL.createObjectURL(new Blob([
     pdfWorkerSource,
@@ -456,12 +478,21 @@ export function ImagePreview(input) {
   )
 }
 
-/** SheetJS 引擎：构建期由 esbuild 打进 bundle（主体 Excel 预览用的就是它，0.20.3）。 */
-function xlsxEngine() {
-  const lib = typeof XLSX_LIB?.read === 'function' ? XLSX_LIB : XLSX_LIB?.default
-  if (typeof lib?.read !== 'function') {
-    throw new Error(`SheetJS 未打进 bundle：keys=${Object.keys(XLSX_LIB ?? {}).slice(0, 10).join(',')}`)
-  }
+/**
+ * SheetJS 引擎：同样不打进 bundle，首次打开表格预览时从 asset 路由取 UMD 文本，
+ * 在独立函数作用域里执行后取回 `read`（`xlsx.full.min.js` 自带代码页表，不依赖外部 require）。
+ */
+let xlsxCache
+async function xlsxEngine() {
+  if (xlsxCache !== undefined) return xlsxCache
+  const source = await fetchAssetText('xlsx.full.min.js')
+  const module = { exports: {} }
+  const factory = new Function('module', 'exports', 'require', 'window', 'self', 'globalThis',
+    `${source}\n;return typeof XLSX === 'object' ? XLSX : module.exports`)
+  factory(module, module.exports, () => { throw new Error('vendor xlsx 不支持 require') }, globalThis, globalThis, globalThis)
+  const lib = typeof module.exports.read === 'function' ? module.exports : globalThis.XLSX
+  if (typeof lib?.read !== 'function') throw new Error(`SheetJS 模块不可用：keys=${Object.keys(module.exports).slice(0, 10).join(',')}`)
+  xlsxCache = lib
   return lib
 }
 
