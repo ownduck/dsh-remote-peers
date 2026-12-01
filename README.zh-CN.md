@@ -112,7 +112,7 @@ npm run audit     # src/client.js 的死声明 / 重复块检查
 npm run pack      # 打发布包到 dist/（排除口径与 npm publish 相同）
 ```
 
-`npm pack` / `npm publish` 都会跑 `prepack`：先构建客户端，再把 ssh2 的可选原生件（`cpu-features` 及其 MSVC 构建目录）挪开，切 tarball；`postpack` 由 `scripts/holdout.mjs` 放回。少了这一步，npm 会递归把 `cpu-features` 一起打包，带上约 10 MB 的 `.pdb` / `.obj` 编译中间产物。
+`npm pack` / `npm publish` 都会跑 `prepack`：先构建客户端，再把 ssh2 的可选原生件（`cpu-features` 及其 MSVC 构建目录）与它的 `test` / `examples` / 文档挪开，然后切 tarball；`postpack` 由 `scripts/holdout.mjs` 放回。少了这一步，npm 会递归把 `cpu-features` 一起打包，带上约 10 MB 的 `.pdb` / `.obj` 编译中间产物。
 
 结构：`index.mjs` 是 Host 面（网关、路由、本机副本）；`src/client.js` 是 Client 面入口（面板 UI 的状态、RPC 与布局），样式令牌、图标字形、预览与语义助手分别拆在 `src/theme.js`、`src/icons.js`、`src/preview.js`、`src/conversation.js`；
 `scripts/build.mjs` 打客户端产物；`probes/` 是冒烟脚本；`vendor/pdfjs` 是预览要用的资源。
