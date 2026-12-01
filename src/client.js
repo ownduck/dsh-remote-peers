@@ -1715,6 +1715,12 @@ const markdownLabels = {
         setInboxItems([])
         setQueueEdit(null)
         setQueueExpanded(false)
+        setMessages([])
+        setRawEvents([])
+        // 正文先走流：`session/events` 那一小页只为兜底元数据，重会话响应可达数 MB，
+        // 代理通道超时/超限时不能让它挡住转写。
+        setError('')
+        openStream(peerId, sessionId)
         try {
           const result = await call('proxy', {
             id: peerId,
@@ -1725,7 +1731,7 @@ const markdownLabels = {
                   address: { kind: 'session', sessionId },
                   // 只取一小页拿模型/权限的兜底元数据：历史窗口由 `session/follow` 快照给，
                   // 大页走 RPC 通道会被体积限制卡住。
-                  maxMessages: 20,
+                  maxMessages: 4,
                 },
               },
             },
@@ -1748,17 +1754,14 @@ const markdownLabels = {
           const permissionCatalog = permissionOptions.length === 0 ? await loadPermissionCatalog(peerId) : null
           setPermissionPreset(permissionOf(eventList) ?? permissionCatalog?.defaultPreset ?? null)
           if (presets.length === 0) void loadPresets(peerId)
-          setError('')
-          openStream(peerId, sessionId)
         } catch (failure) {
-          setMessages([])
-          setRawEvents([])
+          // 元数据（模型/权限/推理等级）取不到时正文照常显示：流已经开着，这里只记提示，
+          // 不清消息、也不关流——过去在这里清空正是「打开会话正文空白」的来源。
           setError(errorText(failure))
-          closeStream()
         } finally {
           setBusy('')
         }
-      }, [call, openStream, closeStream, catalog, loadCatalog, loadPresets, loadPermissionCatalog,
+      }, [call, openStream, catalog, loadCatalog, loadPresets, loadPermissionCatalog,
         permissionOptions.length, presets.length, sessions])
 
       /**
@@ -3540,6 +3543,8 @@ const markdownLabels = {
           const archived = archivedSet.has(String(session.sessionId))
           if (archiveFilter === 'hide' && archived) return false
           if (archiveFilter === 'only' && !archived) return false
+          // 原生 `sessionVisible`：子代理会话（`origin: 'subagent'`）不进会话树
+          if (session.origin === 'subagent') return false
           // 原生 tree.ts：未使用过的空会话（blank）只在它自己被选中时可见
           if (session.blank === true && String(session.sessionId) !== String(openSession)) return false
           if (keyword === '') return true
