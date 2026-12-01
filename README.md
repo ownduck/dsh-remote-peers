@@ -89,7 +89,10 @@ npm install
 npm run build     # src/client.js (+ pdfjs-dist, xlsx) -> lib/client.js
 npm run probe     # headless render smoke for the panel
 npm run audit     # dead declarations / duplicated blocks in src/client.js
+npm run pack      # publish tarball into dist/ (same exclusions as npm publish)
 ```
+
+`npm pack` / `npm publish` run `prepack`, which builds the client and hides ssh2's optional native pieces (`cpu-features` and its MSVC build tree) before the tarball is cut; `postpack` puts them back with `scripts/holdout.mjs`. Without that step npm recurses into `cpu-features` and ships roughly 10 MB of `.pdb`/`.obj` build output.
 
 Layout: `index.mjs` is the Host face (gateway, routes, local copies); `src/client.js` is the Client face (panel UI: state, RPC, layout), with `src/theme.js` (style tokens), `src/icons.js` (inline SVG glyphs), `src/preview.js` (PDF/image/Excel preview) and `src/conversation.js` (model, usage and process-label helpers) split out; `scripts/build.mjs` bundles the client; `probes/` holds smoke scripts; `vendor/pdfjs` carries the assets the preview serves. Deep implementation notes live in [`docs/internals.zh-CN.md`](docs/internals.zh-CN.md) (Chinese).
 
