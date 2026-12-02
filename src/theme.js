@@ -99,15 +99,16 @@ export const styles = {
   button: { border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
   /* 列表里的动作钮：四颗同宽同高，文案再长（「检测中」+ 转圈）也塞得下，列宽不再被挤。 */
   tableAction: { boxSizing: 'border-box', width: 66, height: 28, padding: 0, border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap' },
-  tableActions: { display: 'inline-flex', alignItems: 'center', gap: 8 },
+  /* 动作钮一行放不下就换行往下堆，宁可让行变高也不让表格撑破卡片。 */
+  tableActions: { display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, rowGap: 6 },
   /* 图钉开关：固定到左栏 / 已固定。与同排动作钮同高，方形不占宽度。 */
   pinAction: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-text-muted, #8a8a8a)' },
   pinActionOn: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid transparent', background: 'var(--dsh-accent-weak, #eaf1ff)', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-accent, #1f6feb)' },
-  /* 格子内的图标钮：「状态」旁检测、「SSH」旁连接。比动作钮小一号，贴文字右缘。 */
-  cellActions: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  /* 格子内的图标钮：「状态」旁检测、「SSH」旁连接。比动作钮小一号，贴文字右缘；挤不下时图标换到下一行。 */
+  cellActions: { display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, rowGap: 4 },
   iconAction: { boxSizing: 'border-box', width: 24, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 6, cursor: 'pointer', color: 'var(--dsh-text-secondary, #4b5563)' },
-  /* 状态列定宽：在线 ↔ 不可用：<原因> 切换时不再让整张表重排；过长原因省略，全文挂 title。 */
-  statusCell: { width: 200, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
+  /* 状态列只按内容取宽，不再定宽：窗口变窄时跟着缩，不让整张表溢出。 */
+  statusCell: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
   primary: { border: '1px solid transparent', background: 'var(--dsh-accent, #1f6feb)', color: '#fff', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
   /** 分段选择的当前项：实心主色，白字，与其他项一眼分开。 */
   segOn: { border: '1px solid transparent', background: 'var(--dsw-alias-state-business-primary, #3964FE)', color: '#fff', borderRadius: 8, padding: '4px 12px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 },
@@ -159,7 +160,7 @@ export const styles = {
   gatewayCode: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #4b5563)' },
   gatewayHint: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
   /** SSH 状态徽标：与网关角标同一档，只多一个状态点。 */
-  sshBadge: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, height: 18, padding: '0 6px', borderRadius: 4, background: 'var(--dsw-alias-fill-tag, #eef1f6)', fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
+  sshBadge: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, height: 18, padding: '0 6px', borderRadius: 4, background: 'var(--dsw-alias-fill-tag, #eef1f6)', fontSize: 11, lineHeight: '18px', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
   sshDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'currentColor' },
   /** 保活命令的输出：等宽、可换行、最多 160 高。 */
   sshOutput: { boxSizing: 'border-box', margin: '4px 0 0', padding: '8px 12px', borderRadius: 8, background: 'var(--dsw-alias-bg-sunken, #f6f7f9)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary, #4b5563)', whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 160, overflow: 'auto' },
@@ -168,6 +169,7 @@ export const styles = {
   /** 两种连接方式之间的分隔线：0.5px，与原生 separator 同色。 */
   modeDivider: { flex: 'none', height: 0.5, margin: '2px 0', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
   error: { color: '#c0392b', fontSize: 12.5 },
+  /* 自适应：列宽按内容走（正常宽度一行到底），挤不下时由各格自己折行，不撑破卡片。 */
   table: { width: '100%', borderCollapse: 'collapse', fontSize: 13 },
   th: { textAlign: 'left', fontWeight: 500, opacity: 0.6, padding: '6px 8px', borderBottom: '1px solid var(--dsh-border, #e5e5e5)' },
   td: { padding: '6px 8px', borderBottom: '1px solid var(--dsh-border-weak, #f0f0f0)' },

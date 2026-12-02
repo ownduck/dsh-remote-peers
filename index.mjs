@@ -373,6 +373,16 @@ export function apply(ctx, config = {}) {
           writePinned(pinnedFile, pinned)
           return ok({ pinned })
         }
+        case 'peers/note': {
+          const id = typeof payload?.id === 'string' ? payload.id : ''
+          if (id === '') return fail('remote-peers/bad-request', '需要 id')
+          if (typeof payload?.note !== 'string') return fail('remote-peers/bad-request', '需要备注文本（空串表示清空）')
+          if (peerById(id) === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
+          const note = payload.note.trim()
+          peers = peers.map((item) => (item.id === id ? { ...item, note } : item))
+          writePeers(peersFile, peers)
+          return ok({ peers })
+        }
         case 'peers/upsert': {
           const entry = normalizePeer(payload)
           if (entry === undefined) return fail('remote-peers/bad-peer', '需要 host、port、token，port 1–65535，token ≥16 字符')
@@ -396,8 +406,7 @@ export function apply(ctx, config = {}) {
           writePeers(peersFile, peers)
           return ok({ peers, saved: entry.id })
         }
-        case 'peers/remove': {
-          const id = typeof payload?.id === 'string' ? payload.id : undefined
+        case 'peers/remove': {          const id = typeof payload?.id === 'string' ? payload.id : undefined
           if (id === undefined) return fail('remote-peers/bad-request', '需要 id')
           const removed = peers.find((item) => item.id === id)
           peers = peers.filter((item) => item.id !== id)
@@ -1209,9 +1218,12 @@ export function apply(ctx, config = {}) {
       if (await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))) forwardedVips.add(node.vip)
     }
     const token = effectiveToken()
+    // 备注是本地记录，内核表里没有：按 id 从上一次清单带过来，否则每 3 秒同步一次就被抹掉。
+    const notes = new Map(peers.map((item) => [item.id, item.note]))
     const built = nodes.map((node) => ({
       id: `gateway-${node.vip}`,
       name: node.name,
+      note: notes.get(`gateway-${node.vip}`) ?? '',
       host: '127.0.0.1',
       port: forwardPortOf(node.vip),
       token,
@@ -4343,7 +4355,7 @@ function writePinned(file, pinned) {
   writeFileSync(file, `${JSON.stringify({ pinned }, null, 2)}\n`)
 }
 
-/** 校验并归一化一条他端记录：id 缺省即生成，name 缺省用 host:port。 */
+/** 校验并归一化一条他端记录：id 缺省即生成，name 缺省用 host:port，备注原样保留（空串表示没写）。 */
 function normalizePeer(payload) {
   if (payload === null || typeof payload !== 'object') return undefined
   const host = typeof payload.host === 'string' ? payload.host.trim() : ''
@@ -4353,14 +4365,16 @@ function normalizePeer(payload) {
   const token = typeof payload.token === 'string' ? payload.token.trim() : ''
   if (token.length < 16) return undefined
   const name = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : `${host}:${port}`
+  const note = typeof payload.note === 'string' ? payload.note.trim() : ''
   const id = typeof payload.id === 'string' && payload.id !== '' ? payload.id : randomUUID()
   // 跨域网关接入的节点多带两个标记：来源（列表角标）与它在虚拟网里的真实地址（列表展示用）。
-  if (payload.via !== 'gateway') return { id, name, host, port, token }
+  if (payload.via !== 'gateway') return { id, name, note, host, port, token }
   const vip = typeof payload.gateway?.vip === 'string' ? payload.gateway.vip : ''
   const remotePort = Number(payload.gateway?.port)
   return {
     id,
     name,
+    note,
     host,
     port,
     token,

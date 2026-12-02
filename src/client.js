@@ -599,6 +599,10 @@ const markdownLabels = {
       const [renameDraft, setRenameDraft] = useState('')
       const [renaming, setRenaming] = useState(false)
       const [renameError, setRenameError] = useState('')
+      /** 节点备注对话框：`{ id, note }`（note 是确认时的基线，草稿仍走 `renameDraft`）。 */
+      const [noteAsk, setNoteAsk] = useState(null)
+      const [noteBusy, setNoteBusy] = useState(false)
+      const [noteError, setNoteError] = useState('')
       /** 对端模型目录（session/modelCatalog），用于输入区右侧的模型名与切换。 */
       const [catalog, setCatalog] = useState(null)
       /** 对端 Agent 预设清单（agentPresets/list），用来把 agentPreset id 显示成名字。 */
@@ -2247,8 +2251,7 @@ const markdownLabels = {
         }
       }, [call])
 
-      const savePeer = useCallback(async (entry) => {
-        try {
+      const savePeer = useCallback(async (entry) => {        try {
           const saved = await call('peers/upsert', entry)
           setPeers(saved.peers ?? [])
           if (typeof onPeersChanged === 'function') onPeersChanged(saved.peers ?? [], mode)
@@ -2256,6 +2259,24 @@ const markdownLabels = {
           setError('')
         } catch (failure) {
           setError(errorText(failure))
+        }
+      }, [call, onPeersChanged, mode])
+
+      /** 保存节点备注：空串表示清空备注，左栏名字随之退回原名。 */
+      const saveNote = useCallback(async (id, note) => {
+        setNoteBusy(true)
+        setNoteError('')
+        try {
+          const saved = await call('peers/note', { id, note })
+          const next = saved.peers ?? []
+          setPeers(next)
+          if (typeof onPeersChanged === 'function') onPeersChanged(next, mode)
+          setNoteAsk(null)
+          setRenameDraft('')
+        } catch (failure) {
+          setNoteError(errorText(failure))
+        } finally {
+          setNoteBusy(false)
         }
       }, [call, onPeersChanged, mode])
 
@@ -3227,15 +3248,36 @@ const markdownLabels = {
             : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '名称'),
+                  h('th', { style: styles.th }, '备注'),
                   h('th', { style: styles.th }, '地址'),
                   h('th', { style: styles.th }, '状态'),
                   h('th', { style: styles.th }, '远程访问'),
                   h('th', { style: styles.th }, ''),
                 )),
                 h('tbody', null, shownPeers.map((peer) => h('tr', { key: peer.id },
-                  h('td', { style: styles.td },
+                  h('td', { style: { ...styles.td, minWidth: 0, overflowWrap: 'anywhere' } },
                     peer.name === undefined || peer.name === '' ? h('span', { style: styles.muted }, '（未命名）') : peer.name),
-                  h('td', { style: { ...styles.td, ...styles.mono } }, peer.via === 'gateway'
+                  h('td', { style: { ...styles.td, minWidth: 0 } },
+                    h('div', { style: styles.cellActions },
+                      typeof peer.note === 'string' && peer.note !== ''
+                        ? h('span', {
+                            style: { color: T.pri, minWidth: 0, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                            title: peer.note,
+                          }, peer.note)
+                        : null,
+                      h('button', {
+                        style: styles.iconAction,
+                        title: '编辑备注',
+                        'aria-label': '编辑备注',
+                        onClick: () => {
+                          const note = typeof peer.note === 'string' ? peer.note : ''
+                          setRenameDraft(note)
+                          setNoteError('')
+                          setNoteAsk({ id: peer.id, note })
+                        },
+                      }, renameGlyph(13))),
+                  ),
+                  h('td', { style: { ...styles.td, ...styles.mono, overflowWrap: 'anywhere' } }, peer.via === 'gateway'
                     ? `${peer.gateway?.vip ?? ''}:${peer.gateway?.port ?? ''}`
                     : `${peer.host}:${peer.port}`),
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
@@ -3251,8 +3293,8 @@ const markdownLabels = {
                         title: '检测连通性',
                         onClick: () => void checkPeer(peer.id),
                       }, busy === `ping:${peer.id}` ? spinnerGlyph(12) : gaugeGlyph(13)))),
-                  h('td', { style: { ...styles.td, width: 176 } }, sshPeerCell(peer)),
-                  h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
+                  h('td', { style: styles.td }, sshPeerCell(peer)),
+                  h('td', { style: styles.td },
                     h('div', { style: styles.tableActions },
                       pin === undefined ? null : h('button', {
                         style: pinnedPeerIds.has(peer.id) ? styles.pinActionOn : styles.pinAction,
@@ -3353,6 +3395,7 @@ const markdownLabels = {
         sessionMenu === null ? null : renderSessionMenu(),
         renameAsk === null ? null : renderRenameDialog(),
         sessionRenameAsk === null ? null : renderSessionRenameDialog(),
+        noteAsk === null ? null : renderPeerNoteDialog(),
         iconHint === null ? null : renderIconHint(),
       )
 
@@ -3850,10 +3893,7 @@ const markdownLabels = {
 
         return h('div', { style: styles.card },
           h('div', { style: styles.row },
-            h('h3', { style: styles.title },
-              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
-                h('span', { style: { display: 'inline-flex', color: T.ter } }, terminalGlyph(15)),
-                '远程访问')),
+            h('h3', { style: styles.title }, '远程访问'),
             // 整体开关状态照旧留在标题旁；各通道的状态单独一行，不挤在这里。
             statePill(badge.text, badge.color),
             h('div', { style: { flex: 1 } }),
@@ -4889,6 +4929,7 @@ const markdownLabels = {
           sessionMenu === null ? null : renderSessionMenu(),
           renameAsk === null ? null : renderRenameDialog(),
           sessionRenameAsk === null ? null : renderSessionRenameDialog(),
+        noteAsk === null ? null : renderPeerNoteDialog(),
           tooltip === null ? null : h('div', { style: { ...styles.tooltipBox, top: tooltip.top, left: tooltip.centerX } }, tooltip.text),
           iconHint === null ? null : renderIconHint(),
           usageDialog === null ? null : renderUsageDialog(),
@@ -5081,11 +5122,13 @@ const markdownLabels = {
 
       /**
        * 重命名对话框（原生 Modal 外观）：标题 + 全选输入框 + 取消/确认，草稿空或未改动时确认钮禁用。
-       * 工作区与会话共用这一个外壳，只有标题、字段名和提交回调不同。
+       * 工作区、会话与节点备注共用这一个外壳，只有标题、字段名、提交回调与允许空值不同。
        */
       function renderRenameModal(options) {
         const draft = renameDraft.trim()
-        const blocked = renaming || draft === '' || draft === options.title
+        const busy = options.busy === undefined ? renaming : options.busy === true
+        const blocked = busy || (draft === '' && options.allowEmpty !== true) || draft === options.title
+        const message = options.error === undefined ? renameError : options.error
         return h('div', {
           style: { ...styles.permDialogOverlay, backdropFilter: 'var(--dsw-mask-blur, blur(2px))' },
           onClick: (event) => { if (event.target === event.currentTarget) options.close() },
@@ -5114,21 +5157,25 @@ const markdownLabels = {
                   value: renameDraft,
                   autoFocus: true,
                   'aria-label': options.field,
-                  disabled: renaming,
+                  disabled: busy,
                   onFocus: (event) => { event.currentTarget.select() },
-                  onChange: (event) => { setRenameDraft(event.target.value); setRenameError('') },
+                  onChange: (event) => {
+                    setRenameDraft(event.target.value)
+                    if (options.error === undefined) setRenameError('')
+                    else options.touch?.()
+                  },
                   onKeyDown: (event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
                       void options.confirm()
                     }
-                    if (event.key === 'Escape' && !renaming) {
+                    if (event.key === 'Escape' && !busy) {
                       event.preventDefault()
                       options.close()
                     }
                   },
                 }),
-                renameError === '' ? null : h('div', { style: styles.renameErrorText, role: 'alert' }, renameError),
+                message === '' ? null : h('div', { style: styles.renameErrorText, role: 'alert' }, message),
               ),
             ),
             h('div', { style: styles.permDialogFooter },
@@ -5138,7 +5185,7 @@ const markdownLabels = {
                 style: blocked ? { ...styles.permConfirm, ...styles.permConfirmDisabled } : styles.permConfirm,
                 disabled: blocked,
                 onClick: () => void options.confirm(),
-              }, renaming ? '重命名中…' : '重命名'),
+              }, busy ? (options.busyLabel ?? '重命名中…') : (options.confirmLabel ?? '重命名')),
             ),
           ),
         )
@@ -5161,6 +5208,28 @@ const markdownLabels = {
           title: sessionRenameAsk === null ? '' : sessionRenameAsk.title,
           close: closeSessionRename,
           confirm: confirmSessionRename,
+        })
+      }
+
+      /** 节点备注：允许留空（清空后左栏退回原名），所以空草稿也能提交。 */
+      function renderPeerNoteDialog() {
+        return renderRenameModal({
+          heading: '节点备注',
+          field: '备注',
+          title: noteAsk === null ? '' : noteAsk.note,
+          allowEmpty: true,
+          busy: noteBusy,
+          error: noteError,
+          touch: () => setNoteError(''),
+          confirmLabel: '保存',
+          busyLabel: '保存中…',
+          close: () => { setNoteAsk(null); setNoteError(''); setRenameDraft('') },
+          confirm: () => {
+            if (noteAsk === null || noteBusy) return
+            const note = renameDraft.trim()
+            if (note === noteAsk.note) { setNoteAsk(null); return }
+            void saveNote(noteAsk.id, note)
+          },
         })
       }
 
@@ -9428,8 +9497,8 @@ const markdownLabels = {
         },
       }
 
-      /** 左栏行的显示名：用户填的名字优先，否则 host:port。 */
-      const peerLabelOf = (peer) => (peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`)
+      /** 左栏行的显示名：备注优先，其次用户填的名字，最后 host:port。 */
+      const peerLabelOf = (peer) => (peer?.note ? String(peer.note) : (peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`))
 
       /** 注册一条他端的左栏行，order 与「远程端」同一块。 */
       const registerPeerRow = (key, order, holder) => ctx.slots.register({
