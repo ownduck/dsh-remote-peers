@@ -2663,12 +2663,12 @@ const markdownLabels = {
 
       /**
        * 「访问」：建一条会话 → 问初始位置 → 进第一屏。整条链路都在同一个面板状态里推进。
+       * 初始位置只由 Host 按会话身份算：会话页带 `dshSessionId`，节点页什么都不带（落默认工作区）。
        * @param peer - 目标节点。
-       * @param startPath - 会话自己的目录（会话页）；留空则落到该节点的默认工作区（节点页）。
-       * @param options - `sessionScoped` 为真时表示这一屏属于某条会话：没有 `startPath` 就直接报错，
+       * @param options - `sessionScoped` 为真表示这一屏属于某条会话：没有 `dshSessionId` 就直接报错，
        *   不能悄悄换成节点默认工作区，否则「会话的访问」会变成「节点的访问」。
        */
-      const openFileManager = useCallback(async (peer, startPath = '', options = {}) => {
+      const openFileManager = useCallback(async (peer, options = {}) => {
         // 换目录/换节点都算换了一屏：右侧那份预览跟着清掉，别停在上一个文件上。
         closeSftpPreview()
         // 面板同一时刻只跟一个节点：换节点前先把上一条连接断掉，别在对端留一条闲置的会话。
@@ -2705,9 +2705,9 @@ const markdownLabels = {
           upload: null,
         })
         try {
-          // 会话页必须从会话自己的目录起：连 cwd 都没有就没法确定访问根，直接按失败报出来。
-          if (options.sessionScoped === true && startPath === '') {
-            setFm((current) => (current === null ? current : { ...current, phase: 'failed', error: '这个会话没有工作目录，读不到它的访问根' }))
+          // 会话页必须有会话身份：没有它 Host 就算不出这条会话的访问根，直接按失败报出来。
+          if (options.sessionScoped === true && (typeof options.dshSessionId !== 'string' || options.dshSessionId === '')) {
+            setFm((current) => (current === null ? current : { ...current, phase: 'failed', error: '这个会话没有会话标识，读不到它的访问根' }))
             return
           }
           const session = await call('ssh/connect', { id: peer.id })
@@ -2717,12 +2717,10 @@ const markdownLabels = {
             access: session.access === undefined ? '' : session.access,
             writable: session.access !== 'readonly',
           })
-          /* 会话目录随请求一起交给 Host：由它按「会话自己的目录 → 它注册所在的工作区 → 默认工作区」
-             的顺序落地，三档都不成立就报错，不会悄悄换到别的根。`dshSessionId` 让对端按主体服务
-             自己算会话归属，发起端不拼路径。 */
+          /* 访问根由 Host 按会话身份算：「会话当前工作目录 → 它注册所在的工作区 → 默认工作区」，
+             都不成立就报错，不会悄悄换到别的根。发起端不拼路径、也不拿会话列表里的 cwd 顶替。 */
           const roots = await call('ssh/sftpRoots', {
             sessionId: session.sessionId,
-            startPath,
             dshSessionId: typeof options.dshSessionId === 'string' ? options.dshSessionId : '',
           })
           patchFm(peer.id, {
@@ -2746,33 +2744,38 @@ const markdownLabels = {
         setPreviewTab((current) => (current === null || current.source !== 'sftp' ? current : null))
       }
 
-      /** 会话自己落在哪个目录：优先 `session/list` 投影里的 `cwd`（子工作空间的会话就在子目录里）。 */
-      function cwdOfSession(sessionId) {
-        const row = sessions.find((item) => item.sessionId === sessionId)
-        return typeof row?.cwd === 'string' ? row.cwd : ''
-      }
-
       /**
-       * 会话页的「访问」：把对端文件面板对准**这个会话的工作空间**，不是节点默认根。
-       * 已经连着同一个节点就直接换目录，省一次建连；否则现开一条。
+       * 会话页的「访问」：把对端文件面板对准**这条会话当前的工作目录**，不是节点默认根。
+       * 已经连着同一个节点就省一次建连，但仍让 Host 按会话身份重算一次根——切到另一条会话时
+       * 上一屏停在哪个目录不作数。否则现开一条。
        */
       const switchSessionTab = useCallback((next) => {
         if (next === sessionTab) return
         setSessionTab(next)
-        if (next !== 'files') return
+        if (next !== 'files' || openSession === null) return
         const peer = peers.find((item) => item.id === activePeer)
         if (peer === undefined) return
-        const cwd = cwdOfSession(openSession)
-        if (fm !== null && fm.peerId === peer.id && fm.sessionId !== '' && fm.phase === 'ready') {
-          if (cwd === '') {
-            patchFm(peer.id, { phase: 'failed', error: '这个会话没有工作目录，读不到它的访问根' })
-            return
-          }
-          void fmLoad(fm.sessionId, cwd, { stack: 'reset' })
+        const reuse = fm !== null && fm.peerId === peer.id && fm.sessionId !== '' && fm.phase === 'ready'
+        if (!reuse) {
+          void openFileManager(peer, { sessionScoped: true, dshSessionId: openSession })
           return
         }
-        void openFileManager(peer, cwd, { sessionScoped: true, dshSessionId: openSession })
-      }, [sessionTab, peers, activePeer, fm, fmLoad, openFileManager, openSession, sessions])
+        const sessionId = fm.sessionId
+        void (async () => {
+          try {
+            const roots = await call('ssh/sftpRoots', { sessionId, dshSessionId: openSession })
+            const home = typeof roots.home === 'string' ? roots.home : ''
+            if (home === '') {
+              patchFm(peer.id, { phase: 'failed', error: '这个会话没有访问根' })
+              return
+            }
+            patchFm(peer.id, { home })
+            await fmLoad(sessionId, home, { stack: 'reset' })
+          } catch (failure) {
+            patchFm(peer.id, { phase: 'failed', error: errorText(failure) })
+          }
+        })()
+      }, [sessionTab, openSession, peers, activePeer, fm, fmLoad, openFileManager, call, patchFm])
 
       /**
        * 左栏再点一下这个端的图标 = 回到会话列表：收掉会话正文、回到「会话」标签、断开访问连接。
@@ -3984,7 +3987,7 @@ const markdownLabels = {
        * @param peer - 当前节点的记录（面板为空时用它重新连接）
        * @returns 标签页内容节点
        */
-      function renderPeerFiles(peer, startPath = '', options = {}) {
+      function renderPeerFiles(peer, options = {}) {
         const view = fm
         const peerId = peer.id
         return FilesPanel({
@@ -3992,7 +3995,7 @@ const markdownLabels = {
           previewPath: previewTab?.source === 'sftp' ? previewTab.path : '',
           copiedPath,
           actions: {
-            onRetry: () => void openFileManager(peer, startPath, options),
+            onRetry: () => void openFileManager(peer, options),
             onUp: fmUp,
             onBack: fmBack,
             onForward: fmForward,
@@ -4889,7 +4892,7 @@ const markdownLabels = {
               ),
               h('div', { style: styles.bodyArea },
                 sessionTab === 'files'
-                  ? h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(peer, cwdOfSession(openSession), { sessionScoped: true, dshSessionId: openSession }))
+                  ? h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(peer, { sessionScoped: true, dshSessionId: openSession }))
                   : [
                       h('div', { key: 'chat', style: styles.chatPane, ref: paneRef },
                   h('div', { style: styles.convBody, ref: bodyRef, onScroll: onBodyScroll, 'data-remote-peers-scroll': '' },

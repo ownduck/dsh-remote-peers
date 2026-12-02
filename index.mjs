@@ -1649,8 +1649,26 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * 会话的当前工作目录：`workingDirectory` 服务折算出最后一个 `working-directory/change`；
+   * header 的 `cwd` 永远是创建时那个项目目录，会话里 `cd` 过之后就不能再拿它当根。
+   * @param session - 会话句柄（`sessions.get(id)` 的返回值）
+   * @returns 绝对目录；两者都拿不到时为空串
+   */
+  function sessionCwdOf(session) {
+    try {
+      const current = ctx.get('workingDirectory')?.get?.(session)
+      if (typeof current === 'string' && current !== '') return current
+    } catch {
+      // 工作目录服务不在（只跑 Host 的精简装配）：退回 header。
+    }
+    return typeof session?.header?.cwd === 'string'
+      ? session.header.cwd
+      : (typeof session?.cwd === 'string' ? session.cwd : '')
+  }
+
+  /**
    * 对端进程内的会话访问根，按主体的正规口径算，不拼路径：
-   * 1. 会话 header 的 `cwd`（`SessionHeader.cwd`，会话自己的工作目录）；
+   * 1. 会话当前工作目录（`workingDirectory` 投影，`cd` 过的会话落在这里）；
    * 2. 它注册所在的工作区（`workspaceRegistry.list()` 里 `sessionIds` 命中这条会话的那一项的 `path`）。
    * @param sessionId - DSH 的会话 id；空串表示节点页，不回这两档
    * @returns 依次排好的绝对目录（可能为空）
@@ -1661,9 +1679,7 @@ export function apply(ctx, config = {}) {
     try {
       const sessions = ctx.get('sessions')
       const session = typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined
-      const cwd = typeof session?.header?.cwd === 'string'
-        ? session.header.cwd
-        : (typeof session?.cwd === 'string' ? session.cwd : '')
+      const cwd = sessionCwdOf(session)
       if (cwd !== '') roots.push(resolve(cwd))
     } catch {
       // 会话服务不在（只跑 Host 的精简装配）：留给下一档
@@ -2776,23 +2792,22 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 访问根：会话页三档，节点页一档，取到第一个真实存在的目录；一档都取不到就报错。
-   * 会话页：1. 对端算出的会话 header cwd → 2. 它注册所在的工作区 → 3. 包含它们的已注册工作区
+   * 访问根：会话页两档，节点页一档，取到第一个真实存在的目录；一档都取不到就报错。
+   * 会话页：1. 会话当前工作目录 → 2. 它注册所在的工作区 → 3. 包含它们的已注册工作区
    * （前两条目录都没了才用）→ 4. 该节点的默认工作区。
+   * 客户端传来的 startPath 不参与取根：它只是会话 header 里那个创建时目录的抄件，比前两档都旧。
    * 节点页：只认默认工作区。
    * @param session - SSH 会话
-   * @param startPath - 会话自己的目录；节点页为空
-   * @param dshSessionId - DSH 的会话 id：有它才对端才知道该算哪条会话
+   * @param dshSessionId - DSH 的会话 id：会话页才有，节点页传空串
    * @returns 对端上真实存在的访问根
    */
-  async function resolveRemoteHome(session, startPath, dshSessionId = '') {
+  async function resolveRemoteHome(session, dshSessionId = '') {
     const peer = peerById(session.peerId)
     if (peer === undefined) throw sshError('ssh/sftp-no-root', '这个节点已经不在清单里了，读不到它的目录')
     const remote = await sshPeerRoots(peer, dshSessionId)
-    const wanted = normalizeRemotePath(startPath)
-    const scoped = wanted !== '' || dshSessionId !== ''
-    const rank = [remote.sessionDirs[0], remote.sessionDirs[1], wanted].filter((path) => path !== '')
-    // 会话页：先是对端算出的 header cwd，再是它注册所在的工作区，最后是客户端记的 cwd。
+    const scoped = dshSessionId !== ''
+    const rank = remote.sessionDirs.slice(0, 2)
+    // 会话页：先是对端算出的会话当前工作目录，再是它注册所在的工作区。
     for (const candidate of rank) {
       if (await remoteExists(session, candidate)) return candidate
     }
@@ -2808,20 +2823,20 @@ export function apply(ctx, config = {}) {
     // 最后一档：该节点的默认工作区（节点页没有会话，直接落这里）。
     if (remote.dirs[0] !== undefined && await remoteExists(session, remote.dirs[0])) return remote.dirs[0]
     throw sshError('ssh/sftp-no-root', scoped
-      ? `对端既没有这个会话的目录，也没有它所属或默认的工作区：${wanted}`
+      ? `对端既没有这个会话的工作目录，也没有它所属或默认的工作区：${dshSessionId}`
       : '对端没有可用的默认工作区：注册表里没有记下任何存在的工作区目录')
   }
 
   /**
-   * 文件管理器的初始位置：会话页给 `startPath`（会话自己的目录），节点页不给（落默认工作区）。
+   * 文件管理器的初始位置：会话页按会话 id 让对端算根，节点页不给会话 id（落默认工作区）。
    * 虚拟根 `/` 仍指向解析出来的这个目录；`initial` 给绝对路径，客户端直接按它加载第一屏。
-   * @param payload - RPC 参数（`sessionId`、可选的 `startPath` 与 `dshSessionId`）
+   * @param payload - RPC 参数（`sessionId`、可选的 `dshSessionId`）
    * @returns 文件面板需要的根信息（访问根、可写性、初始路径）
    */
   async function sshSftpRoots(payload) {
     const view = await sftpViewOf(payload)
     const { sessionId, access, platform } = view
-    const home = await resolveRemoteHome(view.session, payload?.startPath, payload?.dshSessionId)
+    const home = await resolveRemoteHome(view.session, payload?.dshSessionId)
     return {
       sessionId,
       access,
