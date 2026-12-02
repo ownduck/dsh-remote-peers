@@ -91,6 +91,9 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   在内核缺失时直接回 `remote-peers/kernel-missing`，不再顺手带 33MB 下载。
 - 启停任一种方式后，另一种自动关闭；不属于当前方式的对端在 `proxy` / `peers/ping` 里被拦下。
   网关模式仍需本机监听口（隧道把对端请求落到这里），但局域网那一侧的节点不再出现在列表里。
+- 界面上**只给已启用的方式显示状态**：没启用的标题旁留白，不再写「未启用」这类否定句；
+  已启用仍照旧显示（`已启用` / `已连接 N 个节点` / `正在连接虚拟网…` / `启动失败` / `未连接`）。
+  例外是 `unavailable`（网关代码在插件重载后才可用）：已启用但当下用不了，这条必须留着。
 
 跨域网关（本机 RPC 面新增，`gateway/*`）：
 
@@ -132,6 +135,117 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   预览图片、下载文件都走它，**不需要上传、共享目录或任何映射表**。
 - `POST /api/remote-peers/present-open?id=<peer>&sessionId&seq&index&action=reveal`：
   转发对端 `POST /api/present.open`，在对端桌面显示文件位置。
+- `GET|HEAD /api/remote-peers/sftp?sessionId&path`：走「远程访问」**同一条连接**上的 sftp 通道读单个文件，
+  回 `content-length` 与 `content-disposition`；目录回 400、未知会话回 404。与 `/download` 的差别只在
+  数据来源：范围跟着对端 `ssh/access` 走，不受会话工作区限制。
+
+### 「远程访问」（界面对 `ssh/*` 的称呼）
+
+面板的一级叫法统一是「远程访问」：卡片标题、节点表的列名、检测按钮、连接弹窗都用这个词。
+协议名只在**通道状态**里出现（`SSH` / `SFTP` 各一条胶囊），因为用户要看的是「哪条通道能用」，
+而不是「这个插件用了什么协议」。
+
+开关是**一个**：打开就同时具备命令通道与文件通道（对端服务端把 sftp 挂在同一条 SSH 连接上），
+没有「单独开 sftp」这种状态。开关的整体状态（`已开启` / `启动失败` / `未开启`）留在卡片标题右侧不变，
+各通道的状态另起一行（左侧标签 `通道`），因为它们能独立失败——命令通道通了、文件通道照样可能开不出来。
+
+通道清单只有一份（`src/client.js` 顶层的 `ACCESS_CHANNELS`：`id`、`label`、`hint`、`steps`），
+渲染也只有一个 `channelPill`；加协议时在这张表里加一行，两种界面自动跟上。状态词是
+`CHANNEL_STATE_WORD`（`on` 可用、`failed` 异常、`off` 未开启、`unknown` 未检测）。
+**配色只有一档例外**：正常与「未检测」都走中性灰（`T.ter`），只有 `failed` / `off` 用 `CHANNEL_ALARM_COLOR`
+标红——绿色留给标题旁那枚整体状态，通道胶囊不再标绿。
+悬停明细（端口、错误原因）**只在本机卡片上给**（`channelPill(entry, true)`）；
+节点表那一格是一行两条密排的 tag，不挂 `title`，免得气泡挡住邻行。
+
+- 本机卡片读 Host 回的 `channels`（`sshSnapshot()` 里的 `sshChannels()`）。SFTP 没有自己的开关，
+  所以它的状态跟 SSH 一致，`detail` 写清「随 SSH 会话就绪」。
+- 节点表那一格从四步检测结果推（`channelListOfPeer`）：SSH 看 `enabled` + `hello`，
+  SFTP 看 `sftp` + `sftp-hello`；某条通道的步骤根本没跑到（被前一步挡住）算 `off`，
+  这次检测没覆盖到这条通道算 `unknown`，两者都不是失败。
+
+节点表里的检测按钮按四步跑（`ssh/peerProbe`，任一步不过就停在那一步并带回 `steps`）：
+
+1. `enabled` 对端已开启 —— 问对端的 `/remote-peers/ssh/status`（`sshPeerStatus`）。
+2. `hello` 命令通道 —— 真建一条临时会话并发一次 `echo dsh-alive`（`sshConnect` + `sshExec`）。
+3. `sftp` 文件通道 —— 在同一条会话上 `client.sftp()` 开出通道。
+4. `sftp-hello` 目录读取 —— 对通道做一次 `realpath('/')`，开得出来不代表读得动。
+
+跑完无论成败都 `sshClose`，不留常驻连接。四步只用来推通道结论：前端把那一步的失败原因
+落到对应的通道胶囊上（悬停看明细），节点表不再单独画进度段。
+
+### 远程访问上的 SFTP（客户端面）
+
+对端服务端本来就把 sftp 子系统挂在同一条 SSH 连接上（`session.on('sftp')`），所以本机不建第二条连接、
+也没有单独的开关：`ssh/connect` 建好会话，第一次文件请求才 `client.sftp()` 开通道（`sftpOf`，通道断开
+自动丢掉缓存以便重开）。`readonly` / `workspace` 只接受虚拟根 `/…`，`full` 才放行盘符路径；越界仍由
+对端的 `sftpRealPath` 拦，本机这侧只做路径规范化（`..` 折叠，避免把本机路径发过去）。
+
+目录一次读完再按 `offset`/`limit` 切片，缓存 10 秒、最多 16 个目录（`sftpDirCache` 按会话分组，
+会话断开整组丢弃）。下载复用「本机副本」那套落盘（`.crdownload` → rename），任务进 `liveTransfers`，
+因此 `download/status` 能显示进度、`download/cancel` 也能停。方法：`ssh/sftp`（概况，打开面板时重新
+问一次对端权限档）、`ssh/sftpList`、`ssh/sftpStat`、`ssh/sftpDownload`。
+
+### 访问（节点页的第二个标签）
+
+节点页头部（`renderPeerPageHeader(peer, tabsBelow)`）只有一行「返回节点列表」+ 端名 + 地址胶囊，
+「会话 / 访问」标签平时贴在这一行的最右端；**打开右侧预览后**（`previewTab !== null`）左栏变窄，
+标签才落到端名下面单独一行（`tabsBelow`），避免被挤到地址胶囊边上。
+页签状态在 `peerTab`。端名只在这一处出现：会话卡的标题与「端名 · 工作区 → 会话」副标题都已删掉，
+卡内首行左侧只剩当前分组方式（`groupLabelOf`），右侧仍是搜索与视图选项两个图标钮。
+节点列表里「访问」不再弹窗，而是把用户落到这个端的访问标签：`focusNav` / `activePeer` 设成该端，
+`peerTab='files'`，再走一次 `openFileManager`。切回「会话」标签时连接保留，离开这个端（「返回节点列表」、
+左栏整行、换端）时才关。
+
+会话正文页的「对话」右侧也有一个「访问」（`sessionTab`），切过去就用**这个会话自己的工作目录**当首屏
+（`cwdOfSession` 读 `session/list` 的 `cwd`，为空时回落到权限根）。它和节点页访问共用一个面板状态：
+同一个端已经连着就直接 `fmLoad` 换目录，不用再建一条连接；`openRemoteSession` 会把标签重置回「对话」。
+
+面板的实现拆到 `src/files.js`：`FilesPanel({ fm, downloads, actions })` 只做渲染，状态与回调全由 `client.js`
+的 `renderPeerFiles` 传入，所以它能被探针单独驱动。整屏由 `sshSftpRoots` 决定从哪儿开始：
+
+| 对端权限 | 初始位置 | 写入口 |
+|---|---|---|
+| `readonly` | 虚拟根 `/`（对端的默认工作目录） | 一个都没有：只看、只下载 |
+| `workspace` | 同上 | 行内的改名 / 删除 |
+| `full` + Windows | 列真实存在的盘（`C:/`、`D:/`…），停在选盘视图 | 同上 |
+| `full` + 其它平台 | 根目录 `/` | 同上 |
+
+工具条只保留两个动作：左边「上一级」（`fm.path` 已经是 `/` 或处于选盘视图时整颗按钮不渲染），
+右边「刷新」。新建文件夹、上传文件、断开都不再从工具条露出。
+
+工具条下方那行是路径面包屑（`crumbItems` 把 `C:/a/b`、`/a/b` 拆段）：虚拟根 `/` 那一层不显示斜杠，
+而是对端的真实绝对路径（`sshSftpRoots` 带回来的 `home`）；层与层之间用 12px 的 SVG chevron
+（`crumbSeparatorGlyph`，1.5 描边）而不是「›」字符；祖先层是次级色小按钮，当前层只加粗成主色文本、
+不挂点击——它是「你在哪」而不是跳转。每层最多占半行宽（宽度上限挂在外壳 `span` 上，内层按钮
+100% 跟随），超出省略并挂 `title` 显示全文；路径串末尾紧跟一枚「复制路径」图标（悬停文案与
+`aria-label` 都是这四个字），点了把 `absolutePathOf(fm)` 复制到剪贴板，1.4 秒内变成对勾。
+
+列表里的名字（目录和文件都是）鼠标移上去加细密的虚线下划线：`client.js` 注入
+`.rp-file-link:hover` 的 `underline dotted`，`toggleLinkUnderline` 再写一遍内联样式作为兜底，
+两条谁先到都一样；正在右侧预览的那一项离开也保持点亮。点文件打开的是**会话页那块右侧预览面板**本身（`renderPreviewPane`），只把页签的来源
+标成 `source: 'sftp'`（`openSftpPreview`）：同一份 `styles.previewTabStrip` / `previewHeader` / `previewContent`
+骨架，38px 页签条（文件名 + 关闭 + 全屏/收起）、38px 路径行（目录三级色 + 文件名主色 + 刷新）、
+正文区自己滚动。两条来源只在取字节与工具条上分派：`loadPreviewContent(path, source)` 遇到 `sftp` 走
+`fetch(/api/remote-peers/sftp?…)` 整份读回（这条路由是流式、不分页），图片/PDF/表格/音视频把
+`previewFileUrl` 给出的地址直接交给渲染器；`sftp` 来源没有本机副本，所以「打开 / 显示位置 / 文件树」
+三枚工具不渲染，docx 这类要靠对端转 PDF 的格式也不做，落「无法预览 + 下载」。
+换目录、返回上一层、换端、离开管理页都会把这份预览清掉（`closeSftpPreview`）。
+
+分栏布局落在页面级：节点页的「访问」标签整块换成与会话页同一套「`conversationPage` + `pageRow`」
+结构 —— 左栏 `conversationPane` 里是页头（`headerBlock` + `peerHeaderPad` 的 24/28 内边距）和文件面板，
+右栏就是 `renderPreviewPane()` 本身；两栏同一顶端、通到窗口底边，只有各自的内容区出现滚动条。
+会话页本来就是这种并排（页头也在左栏内），所以两边长得一样。页签条右上角的「全屏 / 收起」
+两种来源同一套语义：`previewFull` 一开就把左栏（`conversationPane`）收成 `display: none`、
+预览吃掉整行；`previewFull` 只在打开新文件时复位，渲染期不做重置，否则点了立刻被弹回。
+
+盘符没有枚举请求，所以 `sshSftpRoots` 对 A–Z 逐个 `lstat` 一次，存在的留下（并发 8）；
+对端没上报平台（旧版本）时也按同样的探测来判定。多盘时 `initial` 为空串，前端渲染成盘符卡片。
+
+写操作各自一条 RPC，范围本身仍由对端 `sftpRealPath` 拦，本机只多挡一层「档位是 readonly 就别发请求」：
+`ssh/sftpMkdir`、`ssh/sftpRename`（先探目标，已存在回 `ssh/sftp-exists`，免得撞上 Windows 覆盖不了的行为）、
+`ssh/sftpRemove`（目录走非递归 `rmdir`，不替用户删整棵树）、`ssh/sftpPut`（512 KiB 一块，`offset` 0 从头并截断、
+`last` 收尾，打开的写句柄留在 Host 的 `sftpPutHandles` 里跨多次 RPC）、`ssh/sftpLocal`
+（把已下载的本机副本交给系统打开或定位）。写成功后对应父目录的读缓存立刻作废，列表不会停在旧内容。
 
 ## 左栏入口
 
@@ -146,6 +260,16 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   （`ctx.slots.subscribe('sidebar.panellist')`）时才重读 `label`（`ui-sidebar/src/client/index.ts:57-70`），
   只改 `holder.current` 名字不会触发重读；重注册时 `main` 页不动，所以正开着的会话页不受影响。
   接管「工作区」分组仍不在本插件范围内。
+- **再点一下自己那条入口 = 回到会话列表**：主体对同一个 `panelId` 的重复点击只写 `activePanelId`，
+  immer 发现值没变就不产生新 state，插件拿不到任何信号（`ui-layout/src/client/stores.ts:94`）；
+  图标槽位也只有 `size` / `active`，没有点击回调（`ui-sidebar/src/client/contract/slots.ts` 的
+  `SidebarPanelIconOwnerProps`）。
+  所以这条退回动作挂在**整行按钮**上：`peerRowIconOf` 只在本端的图标上标一个
+  `data-rp-peer-row="<peerId>"`，`apply` 里在 `document` 的**捕获阶段**听一次 `click`
+  （`handlePeerRowClick`），点到行按钮（图标、名字、空白都算）时按行内那个图标反查 peerId，
+  再发 `requestSessionList('remote-peers:<peerId>')`，由该端已挂载的 `main` 面板在 effect 里订阅
+  （`SESSION_LIST_RESET`）。它收掉会话正文与流、切回「会话」标签、断开「访问」那条连接；
+  捕获不拦冒泡，主体的 `selectPanel` 照旧执行。
 
 ### 为什么左栏做不成「文件夹」
 
@@ -201,7 +325,8 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 标题 + 模式标签：模式名取 `session/list` 的 `projections.values.agentPreset`（`null` = 对端默认预设），
   再用 `agentPresets/list` 的清单映射成名字；内置预设宿主不给 `name`，按宿主文案映射
   （`standard` 标准模式 / `ptc` PTC 模式 / `minimal` 极简模式 / `cordis` 创造模式）；
-- 只有 `对话` 一个 tab：`轨迹` 需要事件级的调用树，本插件不提供，直接不做；
+- 两个 tab：`对话`（正文 + composer）与 `访问`（这个会话的工作目录，复用节点页的文件面板）。
+  原生还有 `轨迹`，它需要事件级的调用树，本插件不提供，直接不做；
 - 正文通栏 `maxWidth: 820`：助手不加气泡，用户靠右浅灰气泡；
 - 正文渲染支持围栏代码块、整行加粗的小标题、无序/有序列表的悬挂缩进、段落折行；
 - 代码块用原生代码卡片：给 `MarkdownText` 的 `labels.code` 传 `toolbarLabels`

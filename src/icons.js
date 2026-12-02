@@ -11,6 +11,32 @@ try {
   hostPrimitives = null
 }
 
+/** 上一级 / 回退 / 前进、回到工作目录（文件面板面包屑左侧那排导航）。 */
+export function navBackGlyph(size = 15) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+    h('path', { d: 'M14 8H2.4' }),
+    h('path', { d: 'M7.4 3L2.4 8l5 5' }))
+}
+
+export function navForwardGlyph(size = 15) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+    h('path', { d: 'M2 8h11.6' }),
+    h('path', { d: 'M8.6 3l5 5-5 5' }))
+}
+
+export function navUpGlyph(size = 15) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+    h('path', { d: 'M8 14V2.4' }),
+    h('path', { d: 'M3 7.4L8 2.4l5 5' }))
+}
+
+/** 回到打开面板时的工作目录（资源管理器那排里的「主页」位置）。 */
+export function navHomeGlyph(size = 15) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+    h('path', { d: 'M2.6 7.4L8 2.8l5.4 4.6' }),
+    h('path', { d: 'M4.2 6.6v6.6h2.9v-3.6h1.8v3.6h2.9v-6.6' }))
+}
+
 /** 复制图标：ui-primitives `copy-outline`（16 视图框、regular 线重）。 */
 export function copyGlyph(size = 14) {
   return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1 },
@@ -347,6 +373,18 @@ export function chevronGlyph(expanded, size = 14) {
         : 'M12 10L8.70711 6.70711C8.31658 6.31658 7.68342 6.31658 7.29289 6.70711L4 10',
       stroke: 'currentColor',
     }))
+}
+
+/** 提问卡 pager 的左右箭头：原生 `chevron-left-outline` / `chevron-right-outline`。 */
+export function chevronLeftGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M10 4L6.70711 7.29289C6.31658 7.68342 6.31658 8.31658 6.70711 8.70711L10 12', stroke: 'currentColor' }))
+}
+
+/** 与 `chevronLeftGlyph` 成对的右箭头。 */
+export function chevronRightGlyph(size = 14) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, style: styles.iconBox, 'aria-hidden': 'true' },
+    h('path', { d: 'M6 4L9.29289 7.29289C9.68342 7.68342 9.68342 8.31658 9.29289 8.70711L6 12', stroke: 'currentColor' }))
 }
 
 /** 按钮内的转圈指示器：底环 + 旋转弧，沿用原生 1.5s 周期。 */

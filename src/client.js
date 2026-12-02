@@ -1,16 +1,28 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, terminalGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
+import { FilesPanel, fmJoin } from './files.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 
-/** 节点 SSH 的文件通道权限：与 DSH 会话权限同三档、同措辞。 */
+/** 远程访问的文件权限：与 DSH 会话权限同三档、同措辞。 */
 const SSH_ACCESS_OPTIONS = [
   { id: 'readonly', label: '仅可查看' },
   { id: 'workspace', label: '工作区内修改' },
   { id: 'full', label: '完全权限' },
 ]
+/**
+ * 远程访问对外提供的通道：一条协议一行，各自带状态。
+ * 加协议只改这里（顺序即展示顺序）；`steps` 是四步检测里判定这条通道的步骤 id。
+ */
+const ACCESS_CHANNELS = [
+  { id: 'ssh', label: 'SSH', hint: '远程命令与会话', steps: ['enabled', 'hello'] },
+  { id: 'sftp', label: 'SFTP', hint: '文件浏览与上传下载', steps: ['sftp', 'sftp-hello'] },
+]
+/** 通道状态的白话；颜色只有一种例外——异常标红，正常与「未知」都走中性灰。 */
+const CHANNEL_STATE_WORD = { on: '可用', failed: '异常', off: '未开启', unknown: '未检测' }
+const CHANNEL_ALARM_COLOR = '#c0392b'
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
 const PROCESS_ROW_ICONS = {
   think: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"></path><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"></path><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"></path></svg>',
@@ -34,6 +46,14 @@ const PROCESS_ROW_ICONS = {
      * 所以这里存的是从 `download/status` 同步来的快照，不持有任何句柄。
      */
     const LIVE_DOWNLOADS = new Map()
+
+    /** 从键值表里去掉一个键；本来就没有就原样返回，避免一次无变化的状态更新。 */
+    function dropKey(map, key) {
+      if (map[key] === undefined) return map
+      const next = { ...map }
+      delete next[key]
+      return next
+    }
     /** 已经提示过失败的 Host 任务（`key:startedAt`），避免每轮轮询都弹一次。 */
     const FAILED_NOTICE = new Set()
     /**
@@ -41,6 +61,21 @@ const PROCESS_ROW_ICONS = {
      * 实现笔记与代码注释仍沿用「对端 / 他端」这两个技术代称，不进界面。
      */
     const PEER_NOUN = '节点'
+
+    /**
+     * 字节转 base64：分块拼字符串再 `btoa`，避免 `String.fromCharCode(...bytes)` 在 512 KiB 上炸栈。
+     * @param bytes - 待编码字节
+     * @returns base64 字符串
+     */
+    function base64OfBytes(bytes) {
+      let binary = ''
+      const step = 0x8000
+      for (let at = 0; at < bytes.length; at += step) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(at, at + step))
+      }
+      return btoa(binary)
+    }
+
     /** 一个工作区默认露出的会话行数，其余折在「展开其余 N 个会话」一行里（原生 `SESSION_WATERMARK_BASE`）。 */
     const SESSION_WATERMARK_BASE = 5
     /** 刚点过取消的本地 key → 时间戳：Host 清理有延迟，这段时间内不把任务贴回来。 */
@@ -273,6 +308,36 @@ const markdownLabels = {
     }
 
     const PANEL_ID = 'remote-peers'
+    /** 主体的 `layout` 服务：回到节点列表时用它把主面板选中改回「远程端」。热更新期内留在模块级，避免组件闭包拿不到 `ctx`。 */
+    let layoutPort = null
+    /**
+     * 左栏每个端行的「回到会话列表」：图标渲染在主体的行按钮里，拿不到点击回调，
+     * 所以图标自己调这里，由该端的面板消费（键就是 main 的注册键）。
+     * 点一下就必须落到会话列表：面板已挂载就直接重置；面板在别处被切走、还没挂载时
+     * 把意图记下来，等它下一次挂载再消费——不靠「本来就该是列表」这种猜测。
+     */
+    const SESSION_LIST_RESET = new Map()
+    /** 待消费的「回会话列表」意图（键同 main 的注册键），面板未挂载时留存。 */
+    const SESSION_LIST_PENDING = new Set()
+    /** 已挂载面板的监听器：意图在别人挂载前落下时，也能立刻送给目标面板。 */
+    const SESSION_LIST_WATCHERS = new Set()
+
+    /**
+     * 请求某个端回到会话列表。
+     * @param key - main 面板的注册键（`remote-peers:<peerId>`）
+     */
+    function requestSessionList(key) {
+      SESSION_LIST_PENDING.add(key)
+      const reset = SESSION_LIST_RESET.get(key)
+      if (reset !== undefined) {
+        SESSION_LIST_PENDING.delete(key)
+        reset()
+        return
+      }
+      for (const watcher of [...SESSION_LIST_WATCHERS]) {
+        try { watcher(key) } catch { /* 视图正在卸载 */ }
+      }
+    }
     /**
      * 左栏入口的 order 基数：`sidebar.panellist` 按 order 升序、同值按注册顺序，
      * 原生入口只用到 0/10 这种小值，所以给本插件一个远离它们的大基数 ——
@@ -372,6 +437,8 @@ const markdownLabels = {
       const [peerFormError, setPeerFormError] = useState('')
       /** 局域网地址逐条复制的回执：记下刚复制的那一条。 */
       const [copiedAddress, setCopiedAddress] = useState('')
+      /** 「访问」里复制目录绝对路径的回执：记下刚复制的那条完整路径。 */
+      const [copiedPath, setCopiedPath] = useState('')
       /** 需要确认的破坏性动作：关闭连接方式、切到完全权限。 */
       const [confirmAsk, setConfirmAsk] = useState(null)
       /** 弹确认的唯一入口：正文说清代价，确认后才执行。 */
@@ -381,12 +448,14 @@ const markdownLabels = {
       const openNoticeTimer = useRef(0)
       const tokenCopiedTimer = useRef(0)
       const addressCopiedTimer = useRef(0)
+      const pathCopiedTimer = useRef(0)
       const gatewayCopiedTimer = useRef(0)
       useEffect(() => () => {
         clearTimeout(tokenCopiedTimer.current)
         clearTimeout(addressCopiedTimer.current)
         clearTimeout(openNoticeTimer.current)
         clearTimeout(gatewayCopiedTimer.current)
+        clearTimeout(pathCopiedTimer.current)
       }, [])
       /** 统一回执 toast：成功 2.4s；失败默认 8s（失败内容要看得清，不能一闪就没）。 */
       const notice = useCallback((text, ok, holdMs) => {
@@ -419,10 +488,22 @@ const markdownLabels = {
       const [sshLocal, setSshLocal] = useState(null)
       /** SSH 动作的忙碌标记：`enable` / `status` / `peer:<id>` / `connect` / `exec`。 */
       const [sshBusy, setSshBusy] = useState('')
-      /** 对端 SSH 状态的快照：peerId → `ssh/peerStatus` 的返回。 */
+      /** 对端远程访问状态的快照：peerId → `ssh/peerStatus` 的返回。 */
       const [sshPeers, setSshPeers] = useState({})
       /** SSH 连接弹窗：null 表示关着。 */
       const [sshDialog, setSshDialog] = useState(null)
+      /**
+       * 「访问」标签页的面板状态：null 表示还没连。一个对象装齐它的全部状态（会话、权限、当前位置、
+       * 条目、行内重命名草稿、上传进度），面板本身按 `phase` 显示「连接中 / 就绪 / 失败」。
+       */
+      const [fm, setFm] = useState(null)
+      /** 最新的面板状态：左栏「回到会话列表」的回调可能在很久以后才触发，闭包里只能读 ref。 */
+      const fmRef = useRef(null)
+      fmRef.current = fm
+      /** 节点页当前标签：`sessions` 看会话、`files` 看那边的文件。 */
+      const [peerTab, setPeerTab] = useState('sessions')
+      /** 会话页自己的标签：`chat` 对话、`files` 看这个会话所在目录。 */
+      const [sessionTab, setSessionTab] = useState('chat')
       const [sessions, setSessions] = useState([])
       const [openSession, setOpenSession] = useState(null)
       const [messages, setMessages] = useState([])
@@ -438,12 +519,7 @@ const markdownLabels = {
         const key = `${peerId}:${sessionId}`
         setDraftBySession((previous) => {
           if ((previous[key] ?? '') === value) return previous
-          if (value === '') {
-            if (previous[key] === undefined) return previous
-            const next = { ...previous }
-            delete next[key]
-            return next
-          }
+          if (value === '') return dropKey(previous, key)
           return { ...previous, [key]: value }
         })
       }
@@ -554,10 +630,19 @@ const markdownLabels = {
       const derivedChangesRef = useRef(new Map())
       /** 已向前翻页的历史记录（`session/events` 的 `beforeSeq` 页），比当前窗口更早。 */
       const olderRecordsRef = useRef([])
-      /** 向前翻页状态：`loading` 防重入，`hasMore` 来自对端 `hasMore`。 */
-      const olderStateRef = useRef({ loading: false, hasMore: false })
-      /** `hasMore` 的可渲染镜像 —— 顶部那条 `加载更早的消息 / 已到会话开头` 提示要跟着变。 */
-      const [historyMore, setHistoryMore] = useState(false)
+      /**
+       * 向前翻页的唯一状态：既是渲染源（React state），也是回调里的同步判据（ref 指同一个对象）。
+       * `status` 三态 —— `unknown` 首帧快照还没到、对更早的历史一无所知（不出徽标、不放行翻页）；
+       * `more` / `end` 是对端在快照或翻页响应里明确给出的 `hasMore`。`failed` 表示流没起来。
+       * 把「不知道」和「已到开头」分开，是为了不让初始值冒充结论。
+       */
+      const olderRef = useRef({ status: 'unknown', loading: false })
+      const [older, setOlder] = useState(olderRef.current)
+      /** 改状态机：先写 ref（同步守卫），再把新对象推给 React。 */
+      const commitOlder = useCallback((patch) => {
+        olderRef.current = { ...olderRef.current, ...patch }
+        setOlder(olderRef.current)
+      }, [])
       /** `rawEvents` 的同步镜像，供回调里重建消息列表（避免闭包读到旧值）。 */
       const eventsMirrorRef = useRef([])
       /** 已由 `session/follow` 快照接管消息的会话；首屏那次 `session/events` 晚到时不得覆盖它。 */
@@ -855,12 +940,7 @@ const markdownLabels = {
       function setPendingCommandFor(peerId, sessionId, value) {
         const key = `${peerId}:${sessionId}`
         setPendingCommandBySession((previous) => {
-          if (value === null) {
-            if (previous[key] === undefined) return previous
-            const next = { ...previous }
-            delete next[key]
-            return next
-          }
+          if (value === null) return dropKey(previous, key)
           return { ...previous, [key]: value }
         })
       }
@@ -982,7 +1062,7 @@ const markdownLabels = {
           // 网关状态只是附加信息：读不到不影响主清单。
           await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
           // SSH 是本机能力：读不到就显示「检测失败」，不挡节点清单。
-          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal({ running: false, enabled: false, error: '读不到节点 SSH 状态' }))
+          await call('ssh/status').then(setSshLocal).catch(() => setSshLocal({ running: false, enabled: false, error: '读不到远程访问状态' }))
           setError('')
         } catch (failure) {
           setError(errorText(failure))
@@ -1429,8 +1509,8 @@ const markdownLabels = {
             turnStartsRef.current = new Map()
             seenRef.current = new Set(collected.map((item) => item.seq))
             olderRecordsRef.current = []
-            olderStateRef.current = { loading: false, hasMore: frame.hasMore === true }
-            setHistoryMore(frame.hasMore === true)
+            /* 首帧带了 `hasMore`，这一刻起才谈得上「有更多」还是「已到开头」。 */
+            commitOlder({ status: frame.hasMore === true ? 'more' : 'end', loading: false })
             setMessages(collected)
             setInboxItems(foldInbox(snapshotEvents))
             setRawEvents(snapshotEvents)
@@ -1543,20 +1623,26 @@ const markdownLabels = {
               setLiveReasoningOpen(false)
             }
           }
-        }).catch(() => { /* 流断开：重新打开会话即可，消息不受影响 */ })
-      }, [closeStream, loadProjections])
+        }).catch((failure) => {
+          /* 流没起来（不是被换会话 abort 掉）：翻页状态落到 `failed`，
+           * 别让「正在加载」无限挂着，也别冒充「已到会话开头」。
+           * 重新打开会话即可，消息不受影响。 */
+          if (!controller.signal.aborted && olderRef.current.status === 'unknown') commitOlder({ status: 'failed' })
+          void failure
+        })
+      }, [closeStream, loadProjections, commitOlder])
 
       /** `rawEvents` 镜像，供 `loadOlderHistory` 重建消息列表。 */
       useEffect(() => { eventsMirrorRef.current = rawEvents }, [rawEvents])
 
       /** 向前翻页：原生 `events.prepend({ beforeSeq })` —— 走 `session/events` 读一页更早的 记录，拼到当前窗口前面，再按新窗口重建消息列表，并把滚动位置补偿回原来那一屏。 对端返回 `hasMore` 时还能继续翻。 */
       const loadOlderHistory = useCallback(async (peerId, sessionId) => {
-        const state = olderStateRef.current
-        if (state.loading || !state.hasMore) return
+        const state = olderRef.current
+        if (state.loading || state.status !== 'more') return
         const mirror = eventsMirrorRef.current
         const firstSeq = olderRecordsRef.current[0]?.event?.seq ?? mirror[0]?.seq
         if (typeof firstSeq !== 'number') return
-        state.loading = true
+        commitOlder({ loading: true })
         const body = bodyRef.current
         const before = body === null ? 0 : body.scrollHeight
         try {
@@ -1577,8 +1663,8 @@ const markdownLabels = {
           if (envelope?.ok !== true) return
           const value = envelope.value ?? {}
           const records = Array.isArray(value.records) ? value.records : []
-          state.hasMore = value.hasMore === true
-          setHistoryMore(state.hasMore)
+          /* 翻页响应里也有 `hasMore`：这一页之后有没有更早的，只有它说了算。 */
+          commitOlder({ status: value.hasMore === true ? 'more' : 'end' })
           if (records.length === 0) return
           olderRecordsRef.current = [...records, ...olderRecordsRef.current]
           const rebuilt = collectMessages([
@@ -1593,9 +1679,9 @@ const markdownLabels = {
           })
         } catch (failure) {
         } finally {
-          state.loading = false
+          commitOlder({ loading: false })
         }
-      }, [call])
+      }, [call, commitOlder])
 
       /** 从对端取模型目录；失败只影响模型名显示，不影响会话本体。 */
       const loadCatalog = useCallback(async (peerId) => {
@@ -1703,6 +1789,8 @@ const markdownLabels = {
       const openRemoteSession = useCallback(async (peerId, sessionId) => {
         setBusy('history')
         setOpenSession(sessionId)
+        /* 换会话回到「对话」：上一段会话停在文件页不算数。 */
+        setSessionTab('chat')
         /* 不依赖 openSession effect 这一条通道：打开会话时直接排聚焦（effect 会随状态变化再排一次）。 */
         scheduleComposerFocus()
         setLiveText('')
@@ -1717,6 +1805,9 @@ const markdownLabels = {
         setQueueExpanded(false)
         setMessages([])
         setRawEvents([])
+        /* 换会话：翻页状态退回「未知」，在首帧快照到达之前不对外说任何关于更早历史的话。 */
+        olderRecordsRef.current = []
+        commitOlder({ status: 'unknown', loading: false })
         // 正文先走流：`session/events` 那一小页只为兜底元数据，重会话响应可达数 MB，
         // 代理通道超时/超限时不能让它挡住转写。
         setError('')
@@ -1738,9 +1829,6 @@ const markdownLabels = {
           })
           const envelope = envelopeOf(result, '对端返回失败')
           const records = envelope.value?.records ?? []
-          olderRecordsRef.current = []
-          olderStateRef.current = { loading: false, hasMore: false }
-          setHistoryMore(false)
           // 这一小页只作元数据兜底，正文与窗口交给 `session/follow` 快照。
           const eventList = records.map((record) => record.event ?? record)
           const nextCatalog = catalog ?? await loadCatalog(peerId)
@@ -1761,7 +1849,7 @@ const markdownLabels = {
         } finally {
           setBusy('')
         }
-      }, [call, openStream, catalog, loadCatalog, loadPresets, loadPermissionCatalog,
+      }, [call, openStream, commitOlder, catalog, loadCatalog, loadPresets, loadPermissionCatalog,
         permissionOptions.length, presets.length, sessions])
 
       /**
@@ -2202,13 +2290,21 @@ const markdownLabels = {
         addressCopiedTimer.current = setTimeout(() => setCopiedAddress(''), 1400)
       }, [])
 
+      /** 复制目录的完整绝对路径：回执挂在「复制路径」那枚图标上，1.4s 后回到常态。 */
+      const copyFilePath = useCallback(async (value) => {
+        await copyText(value)
+        setCopiedPath(value)
+        clearTimeout(pathCopiedTimer.current)
+        pathCopiedTimer.current = setTimeout(() => setCopiedPath(''), 1400)
+      }, [])
+
       /** 「192.168.5.159 (WLAN)」→ 地址与网卡名分开，复制仍只给地址。 */
       const splitAddress = (raw) => {
         const match = /^(\S+)\s+\((.+)\)$/.exec(String(raw).trim())
         return match === null ? { host: String(raw).trim().split(' ')[0], iface: '' } : { host: match[1], iface: match[2] }
       }
 
-      /** 一串「地址:端口 + 复制钮」：局域网卡和节点 SSH 卡共用同一副样貌。 */
+      /** 一串「地址:端口 + 复制钮」：局域网卡和远程访问卡共用同一副样貌。 */
       const addressChips = (items, port) => (items.length === 0
         ? h('span', { style: styles.muted }, '未检测到非回环网卡')
         : h('span', { style: styles.addressList },
@@ -2327,7 +2423,10 @@ const markdownLabels = {
         }
       }, [call, mode, onPeersChanged])
 
-      /** 一键检测 SSH：Host 先问对端开没开，开了再真连一次端口，两段结果直接落进那一列。 */
+      /**
+       * 一键检测「远程访问」：Host 那边按四步依次跑（对端开关 → 命令通道 → 文件通道 → 目录读取），
+       * 结果原样落进那一列，失败停在哪一步就显示哪一步。
+       */
       const probeSshPeer = useCallback(async (id) => {
         setBusy(`ssh:${id}`)
         try {
@@ -2353,7 +2452,7 @@ const markdownLabels = {
       }, [call])
 
       /**
-       * 打开/关闭本机节点 SSH。Host 直接在自己进程里监听一个 SSH 服务端，
+       * 打开/关闭本机「远程访问」。Host 直接在自己进程里起服务，
        * 没有安装步骤、没有管理员授权；打开后其它节点点「连接」直接进来。
        */
       const toggleSsh = useCallback(async (enabled) => {
@@ -2361,7 +2460,7 @@ const markdownLabels = {
         try {
           const next = await call(enabled ? 'ssh/enable' : 'ssh/disable')
           setSshLocal(next)
-          notice(enabled ? `节点 SSH 已开启：${next?.port ?? ''} 端口在监听` : '节点 SSH 已关闭', enabled && next?.running === true)
+          notice(enabled ? `远程访问已开启：端口 ${next?.port ?? ''}` : '远程访问已关闭', enabled && next?.running === true)
         } catch (failure) {
           notice(`${enabled ? '开启' : '关闭'}失败：${errorText(failure)}`, false)
         } finally {
@@ -2448,22 +2547,403 @@ const markdownLabels = {
         setSshDialog(null)
       }, [call, sshDialog])
 
-      /** 本机卡片的状态徽标：未开启 / 已开启 / 开着但起不来。 */
-      function sshLocalBadge() {
-        if (sshLocal === null) return { text: '读取中', color: T.ter }
-        if (sshLocal.running === true) return { text: '已开启', color: '#1a7f37' }
-        if (sshLocal.enabled === true) return { text: '启动失败', color: '#c0392b' }
-        return { text: '未开启', color: T.ter }
+      // ── 「访问」标签页（节点页第二个标签，面板本体在 src/files.js） ─────────
+      // 浏览范围完全由对端的「远程访问」权限决定：只读档只看不动，工作区档在工作目录里读写，
+      // 完全权限档在 Windows 上从选盘开始、其它平台从根目录开始。这边不另设范围。
+
+      /** 面板状态的单点更新：面板已关、或早退回来的旧回包，一律丢弃。 */
+      function patchFm(peerId, patch) {
+        setFm((previous) => (previous === null || previous.peerId !== peerId ? previous : { ...previous, ...patch }))
+      }
+
+      /** 同上，但按会话认：换目录/换节点的旧回包不能落到新的一屏上。 */
+      function patchFmSession(sessionId, patch) {
+        setFm((previous) => (previous === null || previous.sessionId !== sessionId ? previous : { ...previous, ...patch }))
+      }
+
+      /** 读一个目录的完整列表（`total` 可能大于 2000，面板一次读满并提示截断）。 */
+      /** 路径末段名：做面包屑第一层的名字（工作目录本身）。 */
+      function lastSegmentOf(value) {
+        const clean = String(value ?? '').replace(/[\\/]+$/u, '')
+        const parts = clean.split(/[\\/]/u).filter(Boolean)
+        return parts.length === 0 ? clean : parts[parts.length - 1]
       }
 
       /**
-       * 在本机打开对端文件：`open-local` 先按 `/api/file` 把字节拉回本机缓存目录，
-       * 再交给系统关联程序（`action: 'reveal'` 只在资源管理器里定位并选中）。
-       * 注意不能用对端的 `session/openWorkspacePath`——那会在对端桌面上开窗口。
-       * 失败时退到本地「文件信息」页，至少把绝对路径留在眼前。
-       * 必须定义在会话页的提前 `return` 之前：会话页走的是那条早退分支，晚定义的
-       * `const` 在该次渲染里永远是 TDZ，点击时才炸成「没有反应」。
+       * 绝对路径的逐层面包屑：`C:/Users/Administrator/Documents/vertax-work` →
+       * 盘符 + 每一段目录，每层都带自己的路径（盘符层是 `C:/`）。
+       * 只在完全权限下用：那时虚拟根就是真实盘符，祖先目录也能直接列出来。
+       * @param path - 对端绝对路径（`/` 或 `\\` 分隔都行）
+       * @returns 逐层 `{ label, target }`；不是绝对路径时为空
        */
+      function absoluteCrumbStackOf(path) {
+        const clean = String(path ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '')
+        if (!/^[A-Za-z]:/u.test(clean)) return []
+        const parts = clean.split('/').filter(Boolean)
+        const items = []
+        let target = ''
+        for (const part of parts) {
+          target = target === '' ? part : `${target}/${part}`
+          items.push({ label: part, target: /^[A-Za-z]:$/u.test(part) ? `${part}/` : target })
+        }
+        return items
+      }
+
+      /**
+       * 读一个目录的完整列表（`total` 可能大于 2000，面板一次读满并提示截断）。
+       * 面包屑不比对任何路径字符串：`options.stack` 说明这次读目录在层级栈上做什么，
+       * `reset` 换一根（打开面板/切会话）、`push` 进下一层、`truncate` 回到第 index 层。
+       */
+      const fmLoad = useCallback(async (sessionId, path, options = {}) => {
+        setFm((previous) => (previous === null ? previous : { ...previous, loading: true, error: '', rename: null, creating: false }))
+        try {
+          const list = await call('ssh/sftpList', { sessionId, path, limit: 2000 })
+          setFm((previous) => {
+            if (previous === null || previous.sessionId !== sessionId) return previous
+            const crumbs = Array.isArray(previous.crumbs) ? previous.crumbs : []
+            let nextCrumbs = crumbs
+            if (options.stack === 'reset') {
+              /* 完全权限下虚拟根就是真实盘符：面包屑从盘符起，把工作目录的父级和所有祖先都列出来；
+                 其他权限档仍然只从访问根开始，不露外面的路径。 */
+              const absolute = (list.access ?? previous.access) === 'full' ? absoluteCrumbStackOf(list.path) : []
+              nextCrumbs = absolute.length > 0
+                ? absolute
+                : [{ label: lastSegmentOf(list.path), target: list.path }]
+            } else if (options.stack === 'push') nextCrumbs = [...crumbs, { label: options.label ?? lastSegmentOf(list.path), target: list.path }]
+            else if (options.stack === 'truncate') nextCrumbs = crumbs.slice(0, Number(options.index ?? 1))
+            /* 历史：后退/前进只挪指针；换了目录才把指针之后的历史剪掉再追加。 */
+            let history = Array.isArray(previous.history) ? previous.history : []
+            let historyAt = Number.isInteger(previous.historyAt) ? previous.historyAt : -1
+            if (Number.isInteger(options.historyAt)) historyAt = options.historyAt
+            else if (list.path !== previous.path) {
+              history = [...history.slice(0, historyAt + 1), list.path]
+              historyAt = history.length - 1
+            }
+            return {
+              ...previous,
+              loading: false,
+              crumbs: nextCrumbs,
+              history,
+              historyAt,
+              path: list.path,
+              parent: list.parent,
+              entries: Array.isArray(list.entries) ? list.entries : [],
+              total: Number(list.total ?? 0),
+              truncated: list.truncated === true,
+              access: list.access,
+              writable: list.access !== 'readonly',
+              error: '',
+            }
+          })
+        } catch (failure) {
+          patchFmSession(sessionId, { loading: false, error: errorText(failure) })
+        }
+      }, [call])
+
+      /**
+       * 「访问」：建一条会话 → 问初始位置 → 进第一屏。整条链路都在同一个面板状态里推进。
+       * @param peer - 目标节点。
+       * @param startPath - 会话自己的目录（会话页）；留空则落到该节点的默认工作区（节点页）。
+       * @param options - `sessionScoped` 为真时表示这一屏属于某条会话：没有 `startPath` 就直接报错，
+       *   不能悄悄换成节点默认工作区，否则「会话的访问」会变成「节点的访问」。
+       */
+      const openFileManager = useCallback(async (peer, startPath = '', options = {}) => {
+        // 换目录/换节点都算换了一屏：右侧那份预览跟着清掉，别停在上一个文件上。
+        closeSftpPreview()
+        // 面板同一时刻只跟一个节点：换节点前先把上一条连接断掉，别在对端留一条闲置的会话。
+        if (fm !== null && fm.peerId !== peer.id && fm.sessionId !== '') {
+          void call('ssh/close', { sessionId: fm.sessionId }).catch(() => {})
+        }
+        const label = peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`
+        setFm({
+          peerId: peer.id,
+          label,
+          phase: 'connecting',
+          sessionId: '',
+          access: '',
+          writable: false,
+          platform: '',
+          layout: 'list',
+          home: '',
+          /* 面包屑层级栈：工作目录是第 0 层，往下每进一层追加一项，不比对任何路径字符串。 */
+          crumbs: [],
+          /* 导航历史：访问过的路径 + 当前指针，后退/前进只挪指针，新开目录才追加。 */
+          history: [],
+          historyAt: -1,
+          path: '',
+          parent: '',
+          entries: [],
+          total: 0,
+          truncated: false,
+          loading: false,
+          error: '',
+          busy: '',
+          rename: null,
+          creating: false,
+          newName: '',
+          upload: null,
+        })
+        try {
+          // 会话页必须从会话自己的目录起：连 cwd 都没有就没法确定访问根，直接按失败报出来。
+          if (options.sessionScoped === true && startPath === '') {
+            setFm((current) => (current === null ? current : { ...current, phase: 'failed', error: '这个会话没有工作目录，读不到它的访问根' }))
+            return
+          }
+          const session = await call('ssh/connect', { id: peer.id })
+          // 会话一建好就记进状态：后面哪怕问初始位置失败，关闭面板也还能把它断干净。
+          patchFm(peer.id, {
+            sessionId: session.sessionId,
+            access: session.access === undefined ? '' : session.access,
+            writable: session.access !== 'readonly',
+          })
+          /* 会话目录随请求一起交给 Host：由它按「会话自己的目录 → 它注册所在的工作区 → 默认工作区」
+             的顺序落地，三档都不成立就报错，不会悄悄换到别的根。`dshSessionId` 让对端按主体服务
+             自己算会话归属，发起端不拼路径。 */
+          const roots = await call('ssh/sftpRoots', {
+            sessionId: session.sessionId,
+            startPath,
+            dshSessionId: typeof options.dshSessionId === 'string' ? options.dshSessionId : '',
+          })
+          patchFm(peer.id, {
+            phase: 'ready',
+            sessionId: session.sessionId,
+            access: roots.access,
+            writable: roots.writable === true,
+            platform: roots.platform ?? '',
+            home: typeof roots.home === 'string' ? roots.home : '',
+            path: '',
+          })
+          // 首屏就是 Host 解析出来的访问根；它已是真实存在的目录，不再拿本地 cwd 顶替。
+          if (roots.home !== '') await fmLoad(session.sessionId, roots.home, { stack: 'reset' })
+        } catch (failure) {
+          patchFm(peer.id, { phase: 'failed', error: errorText(failure) })
+        }
+      }, [call, fm, fmLoad])
+
+      /** 关掉从「访问」点开的那份预览；会话自己的预览页签不受影响。 */
+      function closeSftpPreview() {
+        setPreviewTab((current) => (current === null || current.source !== 'sftp' ? current : null))
+      }
+
+      /** 会话自己落在哪个目录：优先 `session/list` 投影里的 `cwd`（子工作空间的会话就在子目录里）。 */
+      function cwdOfSession(sessionId) {
+        const row = sessions.find((item) => item.sessionId === sessionId)
+        return typeof row?.cwd === 'string' ? row.cwd : ''
+      }
+
+      /**
+       * 会话页的「访问」：把对端文件面板对准**这个会话的工作空间**，不是节点默认根。
+       * 已经连着同一个节点就直接换目录，省一次建连；否则现开一条。
+       */
+      const switchSessionTab = useCallback((next) => {
+        if (next === sessionTab) return
+        setSessionTab(next)
+        if (next !== 'files') return
+        const peer = peers.find((item) => item.id === activePeer)
+        if (peer === undefined) return
+        const cwd = cwdOfSession(openSession)
+        if (fm !== null && fm.peerId === peer.id && fm.sessionId !== '' && fm.phase === 'ready') {
+          if (cwd === '') {
+            patchFm(peer.id, { phase: 'failed', error: '这个会话没有工作目录，读不到它的访问根' })
+            return
+          }
+          void fmLoad(fm.sessionId, cwd, { stack: 'reset' })
+          return
+        }
+        void openFileManager(peer, cwd, { sessionScoped: true, dshSessionId: openSession })
+      }, [sessionTab, peers, activePeer, fm, fmLoad, openFileManager, openSession, sessions])
+
+      /**
+       * 左栏再点一下这个端的图标 = 回到会话列表：收掉会话正文、回到「会话」标签、断开访问连接。
+       * 主体对同一个 panel 的重复点击不发任何信号，所以这条入口只挂在左栏图标自己身上。
+       */
+      const focusPeerId = focusPeer === null || focusPeer === undefined ? '' : String(focusPeer.id)
+      useEffect(() => {
+        if (focusPeerId === '') return undefined
+        const key = `${PANEL_ID}:${focusPeerId}`
+        const reset = () => {
+          closeStream()
+          setBusy('')
+          setOpenSession(null)
+          setSessionTab('chat')
+          setPeerTab('sessions')
+          setSessionMenu(null)
+          setViewMenu(null)
+          setSessionQuery('')
+          setSessionSearchOpen(false)
+          setIconHint(null)
+          const view = fmRef.current
+          if (view !== null && view.sessionId !== '') void call('ssh/close', { sessionId: view.sessionId }).catch(() => {})
+          setFm(null)
+          closeSftpPreview()
+        }
+        SESSION_LIST_RESET.set(key, reset)
+        /** 挂载前就点过这一行时，这次挂载要把残留的会话/访问状态收掉，落到列表。 */
+        const consume = () => {
+          if (!SESSION_LIST_PENDING.has(key)) return false
+          SESSION_LIST_PENDING.delete(key)
+          reset()
+          return true
+        }
+        const watcher = (changed) => { if (changed === key) consume() }
+        SESSION_LIST_WATCHERS.add(watcher)
+        consume()
+        return () => {
+          SESSION_LIST_WATCHERS.delete(watcher)
+          if (SESSION_LIST_RESET.get(key) === reset) SESSION_LIST_RESET.delete(key)
+        }
+      }, [focusPeerId, call, closeStream])
+
+      /** 双击/点目录行：进入下一层，面包屑上追加一段。 */
+      function fmEnter(entry) {
+        if (fm === null || entry?.directory !== true) return
+        void fmLoad(fm.sessionId, entry.path, { stack: 'push', label: entry.name })
+      }
+
+      /** 上一级：到顶（虚拟根）或完全权限下的盘符根不动作。 */
+      function fmUp() {
+        if (fm === null || fm.path === '' || fm.path === '/') return
+        /* 完全权限下盘符根已是最高一层，再往上没有意义。 */
+        if (fm.access === 'full' && /^[A-Za-z]:\/?$/u.test(String(fm.path))) return
+        /* 上一级会改变层级，面包屑按新路径重排（完全权限下重排成完整祖先链）。 */
+        void fmLoad(fm.sessionId, fm.parent === '' ? '/' : fm.parent, { stack: 'reset' })
+      }
+
+      /** 后退/前进：只在历史里挪指针，不追加新记录。 */
+      function fmGoHistory(at) {
+        if (fm === null) return
+        const history = Array.isArray(fm.history) ? fm.history : []
+        const current = Number.isInteger(fm.historyAt) ? fm.historyAt : -1
+        if (at === current || at < 0 || at >= history.length) return
+        void fmLoad(fm.sessionId, history[at], { stack: 'reset', historyAt: at })
+      }
+
+      function fmBack() {
+        if (fm === null) return
+        fmGoHistory((Number.isInteger(fm.historyAt) ? fm.historyAt : 0) - 1)
+      }
+
+      function fmForward() {
+        if (fm === null) return
+        fmGoHistory((Number.isInteger(fm.historyAt) ? fm.historyAt : 0) + 1)
+      }
+
+      /** 回到打开面板时定的工作目录（节点/会话「访问」的访问根）。 */
+      function fmHome() {
+        if (fm === null || fm.home === '' || fm.path === fm.home) return
+        void fmLoad(fm.sessionId, fm.home, { stack: 'reset' })
+      }
+
+      /** 面板写操作的同一套流程：置忙 → 执行 → 清忙并重读当前目录；失败只在面板里报一句。 */
+      async function fmWrite(busy, run, done = {}) {
+        if (fm === null) return
+        const peerId = fm.peerId
+        const sessionId = fm.sessionId
+        const base = fm.path
+        setFm((previous) => (previous === null ? previous : { ...previous, busy, error: '' }))
+        try {
+          await run({ sessionId, base })
+          patchFm(peerId, { busy: '', ...done })
+          await fmLoad(sessionId, base)
+        } catch (failure) {
+          patchFm(peerId, { busy: '', error: errorText(failure) })
+        }
+      }
+
+      /** 新建文件夹：只在当前目录里建一层，名字由行内输入给。 */
+      async function fmMkdirCommit() {
+        if (fm === null || fm.path === '' || fm.busy !== '') return
+        const name = String(fm.newName ?? '').trim()
+        if (name === '') {
+          patchFm(fm.peerId, { creating: false })
+          return
+        }
+        await fmWrite('mkdir', ({ sessionId, base }) => call('ssh/sftpMkdir', { sessionId, path: fmJoin(base, name) }), { creating: false, newName: '' })
+      }
+
+      /** 改名：目标名只能在当前目录内换，路径本身不动。 */
+      async function fmRenameCommit() {
+        if (fm === null || fm.rename === null || fm.busy !== '') return
+        const target = fm.rename
+        const name = String(target.name ?? '').trim()
+        if (name === '' || name === target.name) {
+          patchFm(fm.peerId, { rename: null })
+          return
+        }
+        await fmWrite(`rename:${target.path}`, ({ sessionId, base }) => call('ssh/sftpRename', { sessionId, from: target.path, to: fmJoin(base, name) }), { rename: null })
+      }
+
+      /** 删除是不可逆的：先问一句，再动手。 */
+      function fmAskRemove(entry) {
+        ask('删除这个项？', `「${entry?.name ?? ''}」会直接从对端删掉，不进回收站，也没有撤销。`, '删除', () => void fmRemove(entry))
+      }
+
+      async function fmRemove(entry) {
+        if (fm === null || fm.busy !== '') return
+        await fmWrite(`remove:${entry.path}`, ({ sessionId }) => call('ssh/sftpRemove', { sessionId, path: entry.path }))
+      }
+
+      /** 下载：复用「本机副本」那条链路，进度由 `download/status` 的轮询贴回来。 */
+      async function fmDownload(entry) {
+        if (fm === null) return
+        try {
+          await call('ssh/sftpDownload', { sessionId: fm.sessionId, path: entry.path })
+        } catch (failure) {
+          notice(errorText(failure), false)
+        }
+      }
+
+      /** 定位本机副本：只有下载过才有；没下过就提示先下载。 */
+      async function fmReveal(entry) {
+        if (fm === null) return
+        try {
+          await call('ssh/sftpLocal', { sessionId: fm.sessionId, path: entry.path, action: 'reveal' })
+        } catch (failure) {
+          notice(errorText(failure), false)
+        }
+      }
+
+      /** 上传：一条文件按 512 KiB 切片写过去，逐块回报进度；空文件也要走一次 begin+last。 */
+      async function fmUploadFiles(fileList) {
+        if (fm === null || fm.path === '' || fm.writable !== true) return
+        const files = Array.from(fileList ?? [])
+        for (const file of files) await fmUploadOne(file)
+      }
+
+      async function fmUploadOne(file) {
+        if (fm === null) return
+        const peerId = fm.peerId
+        const sessionId = fm.sessionId
+        const base = fm.path
+        const path = fmJoin(base, file.name)
+        const chunkSize = 512 * 1024
+        setFm((previous) => (previous === null ? previous : { ...previous, upload: { name: file.name, percent: 0 }, error: '' }))
+        try {
+          if (file.size === 0) {
+            await call('ssh/sftpPut', { sessionId, path, offset: 0, data: '', last: true })
+          } else {
+            let offset = 0
+            while (offset < file.size) {
+              const slice = file.slice(offset, offset + chunkSize)
+              const bytes = new Uint8Array(await slice.arrayBuffer())
+              await call('ssh/sftpPut', {
+                sessionId,
+                path,
+                offset,
+                data: base64OfBytes(bytes),
+                last: offset + bytes.length >= file.size,
+              })
+              offset += bytes.length
+              patchFm(peerId, { upload: { name: file.name, percent: Math.floor((offset / file.size) * 100) } })
+            }
+          }
+          patchFm(peerId, { upload: null })
+          await fmLoad(sessionId, base)
+        } catch (failure) {
+          patchFm(peerId, { upload: null, error: `上传「${file.name}」失败：${errorText(failure)}` })
+        }
+      }
+
       /**
        * 在本机打开对端文件：`open-local` 先按 `/api/file` 把字节拉回本机缓存目录，
        * 再交给系统关联程序（zip / md / docx 相同）。不能走对端的 `session/openWorkspacePath`
@@ -2507,12 +2987,6 @@ const markdownLabels = {
       }, [activePeer, localCopies, fileSizes, openLocalCopy])
 
 
-      /**
-       * 「显示文件位置」本体：只有本机已经有这份副本才去定位（资源管理器里选中）。
-       * 没下载过返回 false，由调用方回退到「右侧路径页」的老行为。
-       * @param file - 卡片/预览里的文件条目
-       * @returns 是否真的定位了
-       */
       /**
        * 「显示文件位置」本体：只有本机已经有这份副本才去定位（资源管理器里选中）。
        * 反馈固定 2 秒：不再检测资源管理器窗口（explorer 自己起窗就要 2 秒上下，检测只是多一跳 PowerShell）。
@@ -2715,8 +3189,17 @@ const markdownLabels = {
           ? '还没有跨域节点。在上方「跨域网关」里粘贴对方的连接码即可接入。'
           : `还没有${PEER_NOUN}。在另一台机器装上同一插件、拿到它的地址与密钥后添加。`
 
-      return h('div', { style: styles.page, 'data-remote-peers-scroll': '' },
-        isFocused ? renderPeerPageHeader(focusedPeer) : null,
+      /**
+       * 「访问」标签：整块换成页面级左右分栏（和会话页同一套 `conversationPage` + `pageRow`）——
+       * 左栏是页头 + 文件面板，右栏是预览面板，从页头同一高度通到窗口底边。
+       */
+      const filesView = isFocused && activePeer !== '' && peerTab === 'files'
+
+      return h('div', {
+        style: filesView ? styles.conversationPage : styles.page,
+        'data-remote-peers-scroll': '',
+      },
+        isFocused && filesView === false ? renderPeerPageHeader(focusedPeer) : null,
 
         error === '' ? null : h('div', { style: styles.error }, error),
 
@@ -2746,7 +3229,7 @@ const markdownLabels = {
                   h('th', { style: styles.th }, '名称'),
                   h('th', { style: styles.th }, '地址'),
                   h('th', { style: styles.th }, '状态'),
-                  h('th', { style: styles.th }, 'SSH'),
+                  h('th', { style: styles.th }, '远程访问'),
                   h('th', { style: styles.th }, ''),
                 )),
                 h('tbody', null, shownPeers.map((peer) => h('tr', { key: peer.id },
@@ -2768,7 +3251,7 @@ const markdownLabels = {
                         title: '检测连通性',
                         onClick: () => void checkPeer(peer.id),
                       }, busy === `ping:${peer.id}` ? spinnerGlyph(12) : gaugeGlyph(13)))),
-                  h('td', { style: { ...styles.td, width: 128 } }, sshPeerCell(peer)),
+                  h('td', { style: { ...styles.td, width: 176 } }, sshPeerCell(peer)),
                   h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
                     h('div', { style: styles.tableActions },
                       pin === undefined ? null : h('button', {
@@ -2782,10 +3265,23 @@ const markdownLabels = {
                         onClick: () => {
                           setFocusNav(peer.id)
                           setActivePeer(peer.id)
+                          setPeerTab('sessions')
                           setSessions([])
                           void loadSessions(peer.id)
                         },
                       }, '会话'),
+                      // 「访问」不再弹窗：落到这个端的「访问」标签页，节点页打开后自己建连接。
+                      h('button', {
+                        style: styles.tableAction,
+                        onClick: () => {
+                          setFocusNav(peer.id)
+                          setActivePeer(peer.id)
+                          setPeerTab('files')
+                          setSessions([])
+                          void loadSessions(peer.id)
+                          if (fm === null || fm.peerId !== peer.id) void openFileManager(peer)
+                        },
+                      }, '访问'),
                       peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
                       h('button', { style: styles.tableAction, onClick: () => setPeerDelete(peer) }, '删除'),
                     ),
@@ -2837,7 +3333,21 @@ const markdownLabels = {
           ),
         ),
 
-        activePeer === '' || isFocused === false ? null : renderRemoteSessions(),
+        filesView
+          ? h('div', { style: styles.pageRow },
+              h('div', { style: previewFull ? { ...styles.conversationPane, display: 'none' } : styles.conversationPane },
+                h('div', { style: styles.headerBlock },
+                  h('div', { style: styles.peerHeaderPad },
+                    // 预览一打开，左栏窄了：标签挪到端名下面那一行。
+                    renderPeerPageHeader(focusedPeer, previewTab !== null),
+                  ),
+                ),
+                // 与会话页的「访问」用同一套容器（同一个面板、同样的内边距）。
+                h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(focusedPeer)),
+              ),
+              renderPreviewPane(),
+            )
+          : (activePeer === '' || isFocused === false ? null : renderRemoteSessions()),
         renderViewMenu(),
         wsMenu === null ? null : renderWorkspaceMenu(),
         sessionMenu === null ? null : renderSessionMenu(),
@@ -3049,27 +3559,27 @@ const markdownLabels = {
         const joinCodeIncomplete = joinCode !== '' && !joinCode.startsWith('DSHG1-')
         const busyHere = gatewayBusy !== ''
 
-        const lanStatus = lanEnabled ? '已启用' : mode === 'gateway' ? '未启用（当前为跨域网关）' : '未启用'
-        const gatewayStatus = unavailable
-          ? '插件重载后可用'
-          : downloading
+        // 状态只给已启用的方式：没启用的不写「未启用」，标题旁留白即可。
+        // `unavailable`（插件重载后网关才可用）例外：它是已启用但当下用不了，得让人看见。
+        const lanStatus = lanEnabled ? '已启用' : ''
+        const gatewayStatus = !gatewayEnabled
+          ? ''
+          : unavailable
+            ? '插件重载后可用'
+            : downloading
             ? '正在下载内核'
-            : !downloaded
-              ? '内核未安装'
-              : !gatewayEnabled
-                ? '内核已安装，未启用'
-                : phase === 'running'
-                  ? (online === 0 ? '已就绪，等待对方加入' : `已连接 ${online} 个节点`)
-                  : phase === 'starting'
-                    ? '正在连接虚拟网…'
-                    : phase === 'error'
-                      ? '启动失败'
-                      : '未连接'
+            : phase === 'running'
+              ? (online === 0 ? '已就绪，等待对方加入' : `已连接 ${online} 个节点`)
+              : phase === 'starting'
+                ? '正在连接虚拟网…'
+                : phase === 'error'
+                  ? '启动失败'
+                  : '未连接'
 
-        /** 一个方式的小标题行：名字 + 状态 + 右侧唯一动作钮。 */
+        /** 一个方式的小标题行：名字 + 状态（可能为空）+ 右侧唯一动作钮。 */
         const modeRow = (title, hint, action) => h('div', { style: styles.row },
           h('h4', { style: styles.modeTitle }, title),
-          h('span', { style: styles.gatewayHint }, hint),
+          hint === '' ? null : h('span', { style: styles.gatewayHint }, hint),
           h('div', { style: { flex: 1 } }),
           action,
         )
@@ -3121,7 +3631,7 @@ const markdownLabels = {
               : (lanEnabled ? '关闭' : '启用')),
           ),
           lanEnabled
-            ? h('div', { style: styles.row },
+            ? h('div', { style: { ...styles.row, alignItems: 'flex-start' } },
                 h('span', { style: styles.muted }, '监听'),
                 addressChips(status?.addresses ?? [], status?.port ?? 0),
               )
@@ -3162,15 +3672,16 @@ const markdownLabels = {
             : null,
           gatewayError === '' ? null : h('div', { style: styles.error }, gatewayError),
           gatewayEnabled
-            ? h('div', { style: styles.row },
-                h('span', { style: styles.muted }, '连接码'),
+            ? h('div', { style: { ...styles.row, flexWrap: 'nowrap' } },
+                h('span', { style: { ...styles.muted, flexShrink: 0 } }, '连接码'),
                 h('span', {
-                  style: styles.gatewayCode,
+                  // 单行、约五分之一行宽、超出省略；复制钮紧跟在后面，不另起一行。
+                  style: { ...styles.gatewayCode, flex: '1 1 0px', maxWidth: '20%' },
                   title: '点击复制完整连接码',
                   onClick: () => void copyGatewayCode(code),
                 }, code === '' ? '—' : code),
                 h('button', {
-                  style: gatewayCopied ? styles.buttonCopied : styles.button,
+                  style: gatewayCopied ? { ...styles.buttonCopied, flexShrink: 0 } : { ...styles.button, flexShrink: 0 },
                   disabled: code === '',
                   onClick: () => void copyGatewayCode(code),
                 }, gatewayCopied
@@ -3226,24 +3737,60 @@ const markdownLabels = {
           text)
       }
 
-      function sshPeerBadgeOf(peer) {
-        const reported = sshPeers[peer.id]
-        if (reported === undefined) return { text: '未检测', color: T.ter }
-        if (reported.reachable === false || reported.usable === false) return { text: '不通', color: '#c0392b', hint: reported.reason }
-        if (reported.running !== true) return { text: '未开启', color: T.ter, hint: '对端没有打开节点 SSH 开关' }
-        return { text: '已开启', color: '#1a7f37', hint: `端口 ${reported.port > 0 ? reported.port : 36400}${reported.banner ? ` · ${reported.banner}` : ''}` }
+      /**
+       * 一条通道的胶囊：`SSH 可用`。正常只走中性灰，只有异常（检测没过 / 未开启）才标红。
+       * `withHint` 只在卡片上开：节点表一行两条密排，挂 title 会把表格撑出气泡，不挂。
+       */
+      function channelPill(entry, withHint = false) {
+        const word = CHANNEL_STATE_WORD[entry.state] ?? CHANNEL_STATE_WORD.unknown
+        const alarm = entry.state === 'failed' || entry.state === 'off'
+        const hint = withHint && typeof entry.detail === 'string' && entry.detail !== '' ? entry.detail : undefined
+        return statePill(`${entry.label ?? entry.id} ${word}`, alarm ? CHANNEL_ALARM_COLOR : T.ter, hint)
       }
 
-      /** 节点表里的 SSH 格：状态点 + 文字，右侧一个检测钮（勾选图标）。 */
+      /** 本机卡片上的通道状态。 */
+      function localChannels() {
+        if (sshLocal === null) return ACCESS_CHANNELS.map((entry) => ({ ...entry, state: 'unknown', detail: '读取中' }))
+        return Array.isArray(sshLocal.channels) ? sshLocal.channels : []
+      }
+
+      /**
+       * 节点表里每个通道的状态，从四步检测结果推：
+       * 「另一条通道没被检测到」是 `unknown`（不是失败），被前一步挡住是 `off`。
+       */
+      function channelListOfPeer(peer) {
+        const steps = sshStepsOf(peer)
+        return ACCESS_CHANNELS.map((entry) => {
+          if (steps.length === 0) return { ...entry, state: 'unknown', detail: '还没有检测' }
+          const rows = entry.steps
+            .map((id) => steps.find((step) => step.id === id))
+            .filter((step) => step !== undefined)
+          if (rows.length === 0) return { ...entry, state: 'unknown', detail: '未覆盖' }
+          const failed = rows.find((step) => step.state === 'fail')
+          if (failed !== undefined) return { ...entry, state: 'failed', detail: failed.detail }
+          const blocked = rows.find((step) => step.state === 'skip')
+          if (blocked !== undefined) return { ...entry, state: 'off', detail: blocked.detail }
+          return { ...entry, state: 'on', detail: rows.map((step) => step.detail).filter((part) => part !== '').join(' · ') }
+        })
+      }
+
+      /** 检测结果的四步明细；没检测过就是空表。 */
+      function sshStepsOf(peer) {
+        const reported = sshPeers[peer.id]
+        return Array.isArray(reported?.steps) ? reported.steps : []
+      }
+
+      /** 节点表里的「远程访问」格：每条通道一行状态 + 检测钮。 */
       function sshPeerCell(peer) {
-        const badge = sshPeerBadgeOf(peer)
         const probing = busy === `ssh:${peer.id}`
         return h('div', { style: styles.cellActions },
-          statePill(badge.text, badge.color, badge.hint),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+            channelListOfPeer(peer).map((entry) => channelPill(entry, true)),
+          ),
           h('button', {
             style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
             disabled: probing,
-            title: '检测SSH',
+            title: '检测远程访问',
             onClick: () => void probeSshPeer(peer.id),
           }, probing ? spinnerGlyph(12) : searchGlyph(13)))
       }
@@ -3270,9 +3817,17 @@ const markdownLabels = {
           ))
       }
 
+      /** 本机卡片标题旁的整体状态：未开启 / 已开启 / 开着但起不来。 */
+      function sshLocalBadge() {
+        if (sshLocal === null) return { text: '读取中', color: T.ter }
+        if (sshLocal.running === true) return { text: '已开启', color: '#1a7f37' }
+        if (sshLocal.enabled === true) return { text: '启动失败', color: '#c0392b' }
+        return { text: '未开启', color: T.ter }
+      }
+
       /**
-       * 本机节点 SSH 卡片：一个开关 + 监听地址。
-       * 打开就是在插件进程里起一个 SSH 服务端，没有安装、没有管理员授权。
+       * 本机「远程访问」卡片：一个开关 + 各通道状态 + 地址 + 文件权限。
+       * 打开就是在本机起一个服务，没有安装、没有管理员授权。
        */
       function renderSshCard() {
         const badge = sshLocalBadge()
@@ -3298,16 +3853,26 @@ const markdownLabels = {
             h('h3', { style: styles.title },
               h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
                 h('span', { style: { display: 'inline-flex', color: T.ter } }, terminalGlyph(15)),
-                '节点 SSH')),
-            h('span', { style: { ...styles.sshBadge, color: badge.color } },
-              h('span', { style: styles.sshDot }),
-              badge.text),
+                '远程访问')),
+            // 整体开关状态照旧留在标题旁；各通道的状态单独一行，不挤在这里。
+            statePill(badge.text, badge.color),
             h('div', { style: { flex: 1 } }),
             action,
           ),
-          running
+          typeof local.nodeName === 'string' && local.nodeName !== ''
             ? h('div', { style: styles.row },
-                h('span', { style: styles.muted }, '监听'),
+                h('span', { style: styles.muted }, '本机'),
+                h('span', { style: styles.mono }, local.nodeName),
+              )
+            : null,
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '通道'),
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              localChannels().map((entry) => channelPill(entry, true))),
+          ),
+          running
+            ? h('div', { style: { ...styles.row, alignItems: 'flex-start' } },
+                h('span', { style: styles.muted }, '地址'),
                 addressChips(hosts, port),
               )
             : null,
@@ -3338,6 +3903,84 @@ const markdownLabels = {
             h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : '默认工作区')),
           ),
         )
+      }
+
+      /** 文件面板里那一份文件的原始字节地址（任意路径走 SFTP 流，不经过会话工作区 API）。 */
+      function fmSftpUrl(path, nonce) {
+        const params = new URLSearchParams()
+        params.set('sessionId', String(fmRef.current?.sessionId ?? ''))
+        params.set('path', path)
+        if (nonce !== undefined) params.set('_r', String(nonce))
+        return `/api/remote-peers/sftp?${params.toString()}`
+      }
+
+      /** 当前预览是不是从「访问」标签点进来的：是的话字节走 SFTP，不经过会话工作区 API。 */
+      function isSftpPreview() {
+        return previewTab !== null && previewTab.source === 'sftp'
+      }
+
+      /** 预览用的字节地址：SFTP 来源走 sftp 路由，其余仍走会话工作区的 `/api/remote-peers/file`。 */
+      function previewFileUrl(path, nonce) {
+        if (isSftpPreview()) return fmSftpUrl(path, nonce)
+        return remoteFileUrl(activePeer, path, { _r: nonce })
+      }
+
+      /**
+       * 「访问」标签里点开一行文件：用的还是会话那个预览面板，只把来源标成 `sftp`。
+       * 取字节那一步由 `loadPreviewContent` 按来源分派。
+       * @param entry - 文件面板里的条目（`name` / `path`）
+       */
+      function openSftpPreview(entry) {
+        setPreviewFull(false)
+        // SFTP 来源没有文件树（对端目录由左侧文件面板负责），把这个只对会话有效的开关收掉。
+        setNavOpen(false)
+        setPreviewTab({ path: entry.path, absolutePath: entry.path, description: '', info: false, source: 'sftp' })
+        void loadPreviewContent(entry.path, 'sftp')
+      }
+
+      /**
+       * 「访问」标签页：面板本体由 `files.js` 的 `FilesPanel` 渲染，这里只负责把状态与回调接上。
+       * 与会话标签页共用同一张卡片，所以权限说明与范围提示都写在面板自己的底栏里。
+       * @param peer - 当前节点的记录（面板为空时用它重新连接）
+       * @returns 标签页内容节点
+       */
+      function renderPeerFiles(peer, startPath = '', options = {}) {
+        const view = fm
+        const peerId = peer.id
+        return FilesPanel({
+          fm: view,
+          previewPath: previewTab?.source === 'sftp' ? previewTab.path : '',
+          copiedPath,
+          actions: {
+            onRetry: () => void openFileManager(peer, startPath, options),
+            onUp: fmUp,
+            onBack: fmBack,
+            onForward: fmForward,
+            onHome: fmHome,
+            onRefresh: () => { if (view !== null) void fmLoad(view.sessionId, view.path === '' ? '/' : view.path) },
+            onPath: (path) => { if (view !== null) void fmLoad(view.sessionId, path) },
+            /* 面包屑点第 index 层：栈截到该层并重新读它。 */
+            onCrumb: (index) => {
+              if (view === null) return
+              const crumb = (view.crumbs ?? [])[index]
+              if (crumb === undefined) return
+              void fmLoad(view.sessionId, crumb.target, { stack: 'truncate', index: index + 1 })
+            },
+            onEnter: fmEnter,
+            onCopyPath: (value) => void copyFilePath(value),
+            onNewName: (value) => patchFm(peerId, { newName: value }),
+            onMkdir: () => void fmMkdirCommit(),
+            onStartRename: (entry) => patchFm(peerId, { rename: { path: entry.path, name: entry.name } }),
+            onRename: (entry, name) => patchFm(peerId, { rename: { path: entry.path, name } }),
+            onRenameCommit: () => void fmRenameCommit(),
+            onRenameCancel: () => patchFm(peerId, { rename: null }),
+            onDownload: (entry) => void fmDownload(entry),
+            onReveal: (entry) => void fmReveal(entry),
+            onRemove: (entry) => fmAskRemove(entry),
+            onPreview: (entry) => openSftpPreview(entry),
+            onPickFiles: (files) => void fmUploadFiles(files),
+          },
+        })
       }
 
       /** 相对时间（原生左栏口径：刚刚 / N分钟 / N小时 / N天，超一周给日期）。 */
@@ -3694,15 +4337,16 @@ const markdownLabels = {
         return h('div', { style: styles.sessionTree }, renderWorkspaceSection(groups, orphans, groupMode === 'tree'))
       }
 
-      /** 对端显示名：优先用户填的名字，没有就用 host:port。 */
-      function peerNameOf(id) {
-        const peer = peers.find((item) => item.id === id)
-        return peer?.name || (peer === undefined ? '远程端' : `${peer.host}:${peer.port}`)
-      }
-
       /** 回到远程端列表：断开该端的流与选中态，恢复管理页。 */
       function backToPeerList() {
         setFocusNav('list')
+        setPeerTab('sessions')
+        // 离开这个端就把「访问」那条连接断掉，别在对端留一条没人用的会话。
+        if (fm !== null) {
+          if (fm.sessionId !== '') void call('ssh/close', { sessionId: fm.sessionId }).catch(() => {})
+          setFm(null)
+        }
+        closeSftpPreview()
         closeStream()
         closeEvents()
         closeWorkspaceStream()
@@ -3713,10 +4357,47 @@ const markdownLabels = {
         setSessionQuery('')
         setSessionSearchOpen(false)
         setViewMenu(null)
+        /** 主面板选中改回「远程端」：否则左栏高亮还停在这个节点行（`activePanelId` 仍是它）。 */
+        if (layoutPort !== null) {
+          try {
+            layoutPort.selectPanel(PANEL_ID)
+          } catch {
+            /* 主面板没注册时（例如插件刚被卸载）就算了，这里只是修一下高亮。 */
+          }
+        }
       }
 
-      /** 远程端主界面头部：醒目的「返回节点列表」胶囊 + 该端标题与地址。 */
-      function renderPeerPageHeader(peer) {
+      /**
+       * 节点页的标签条：会话 / 访问。切到「访问」时才去建连接，上面那张标签不会因为浏览文件而占一条连接。
+       * @param peer - 当前节点
+       * @returns 标签条节点
+       */
+      function renderPeerTabs(peer) {
+        const tabButton = (id, label) => h('button', {
+          key: id,
+          type: 'button',
+          style: peerTab === id ? styles.peerTabOn : styles.peerTabOff,
+          'data-rp-peer-tab': id,
+          onClick: () => {
+            if (peerTab === id) return
+            setPeerTab(id)
+            if (id === 'files' && (fm === null || fm.peerId !== peer.id)) void openFileManager(peer)
+          },
+        }, label)
+        return h('div', { style: styles.peerTabs },
+          tabButton('sessions', '会话'),
+          tabButton('files', '访问'),
+        )
+      }
+
+      /**
+       * 远程端主界面头部：返回胶囊 + 端名 + 地址。
+       * 「会话 / 访问」标签平时贴在这一行的右上角；右侧预览打开时整行让给左栏，标签落到端名下面一行
+       * —— 否则窄下来的左栏里标签会被挤到地址胶囊边上。
+       * @param peer - 当前节点
+       * @param tabsBelow - 标签是否单独占第二行
+       */
+      function renderPeerPageHeader(peer, tabsBelow = false) {
         const hoverOn = (event) => {
           event.currentTarget.style.background = T.hover
           event.currentTarget.style.borderColor = 'var(--dsw-alias-border-l3, #d0d3d6)'
@@ -3725,7 +4406,7 @@ const markdownLabels = {
           event.currentTarget.style.background = 'var(--dsw-alias-bg-base, #fff)'
           event.currentTarget.style.borderColor = 'var(--dsw-alias-border-l2, #e3e4e6)'
         }
-        return h('div', { style: styles.peerPageHeader },
+        const firstRow = h('div', { style: styles.peerHeaderRow },
           h('button', {
             type: 'button',
             style: styles.peerBackPill,
@@ -3733,9 +4414,14 @@ const markdownLabels = {
             onMouseLeave: hoverOff,
             onClick: backToPeerList,
           }, backArrowGlyph(16), h('span', null, '返回节点列表')),
-          h('div', null,
-            h('h2', { style: styles.peerTitle }, peer.name || `${peer.host}:${peer.port}`),
-            h('div', { style: styles.muted }, `${peer.host}:${peer.port}`)),
+          h('h2', { style: styles.peerTitle }, peer.name || `${peer.host}:${peer.port}`),
+          h('span', { style: styles.peerAddr }, `${peer.host}:${peer.port}`),
+          h('div', { style: { flex: 1 } }),
+          tabsBelow ? null : renderPeerTabs(peer),
+        )
+        return h('div', { style: styles.peerPageHeader },
+          firstRow,
+          tabsBelow ? h('div', { style: styles.peerHeaderRow }, renderPeerTabs(peer)) : null,
         )
       }
 
@@ -3790,6 +4476,11 @@ const markdownLabels = {
         }, h('span', null, iconHint.label))
       }
 
+      /** 会话卡的「当前视图」一句话：端名与「会话」在页头已经有了，这里只说分组方式。 */
+      function groupLabelOf() {
+        return groupMode === 'workspace' ? '工作区 → 会话' : groupMode === 'tree' ? '工作区目录树' : '单列表'
+      }
+
       function renderRemoteSessions() {
         /** 图标钮的原生 tooltip（深色气泡，贴着按钮下缘居中）。 */
         const hintOf = (label) => ({
@@ -3801,8 +4492,11 @@ const markdownLabels = {
           onMouseLeave: () => setIconHint(null),
         })
         return h('div', { style: styles.card, 'data-rp-tree': '' },
-          h('div', { style: styles.row },
-            h('h3', { style: styles.title }, '会话'), h('div', { style: { flex: 1 } }),
+          h('div', { style: styles.sectionHeader },
+            // 视图说明就位当标题：端名与「会话」在页头已经有了，这里不再重复。
+            h('span', { style: styles.groupLabel }, groupLabelOf()),
+            // 搜索与视图选项靠右：左侧只留分组说明。
+            h('span', { key: 'spacer', style: { flex: '1 1 auto' } }),
             // 搜索展开后就地变成一条 240px 的输入框（原生只占工具条这一小段，不铺满整行）
             sessionSearchOpen
               ? h('div', {
@@ -3853,22 +4547,8 @@ const markdownLabels = {
               },
             }, slidersGlyph()),
           ),
-          h('div', { style: styles.muted }, `${peerNameOf(activePeer)} · ${groupMode === 'workspace' ? '工作区 → 会话' : groupMode === 'tree' ? '工作区目录树' : '单列表'}`),
           interactions.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 4 } },
-            interactions.map((item) => h('div', { key: item.eventId, style: { ...styles.card, background: 'var(--dsh-surface-weak, #fafafa)' } },
-              h('div', { style: styles.row },
-                h('span', { style: { fontWeight: 600, fontSize: 13 } },
-                  item.kind === 'approval' ? `需要审批：${item.toolName}` : `需要回答：${item.toolName}`),
-                h('span', { style: styles.muted }, item.detail),
-                item.sessionId === '' ? null : h('span', { style: { ...styles.mono, opacity: 0.55 } }, item.sessionId),
-              ),
-              h('div', { style: styles.row },
-                item.kind === 'approval' ? h('button', { style: styles.primary, onClick: () => void answerInteraction(item, 'allowed-once') }, '允许一次') : null,
-                item.kind === 'approval' ? h('button', { style: styles.button, onClick: () => void answerInteraction(item, 'rejected') }, '拒绝') : null,
-                h('button', { style: styles.button, onClick: () => void answerInteraction(item, 'next') },
-                  item.kind === 'approval' ? '交给下一个处理器' : '跳过（不在这里回答）'),
-              ),
-            )),
+            interactions.map((item) => renderInteraction(item, answerInteraction, answerInteraction)),
           ),
           busy === 'history' || busy === 'sessions' ? h('div', { style: styles.muted }, '读取中…') : null,
           sessions.length === 0
@@ -3940,16 +4620,31 @@ const markdownLabels = {
         return [...byTurn.values()].sort((left, right) => left.turn - right.turn)
       }
 
-      /** 历史边缘提示（原生 `.older`）：还有更早的历史时是可点的「加载更早的消息」， 翻完以后变成禁用的「已到会话开头」——它就在消息列最顶上，滚到顶才看得见。 */
+      /**
+       * 历史边缘提示（原生 `.older`）：还有更早的历史时是可点的「加载更早的消息」，
+       * 对端确认到底以后变成禁用的「已到会话开头」——它就在消息列最顶上，滚到顶才看得见。
+       * 只有拿到 `hasMore` 才出这条，`unknown` / `failed` 时整行不渲染。
+       */
       function renderHistoryEdge() {
+        if (older.status !== 'more' && older.status !== 'end') return null
+        const more = older.status === 'more'
         return h('div', { style: styles.historyEdge },
           h('button', {
             type: 'button',
-            disabled: !historyMore,
-            style: historyMore ? styles.historyEdgeButton : { ...styles.historyEdgeButton, cursor: 'default', opacity: 0.6 },
-            onClick: () => { if (historyMore) void loadOlderHistory(activePeer, openSession) },
-          }, historyMore ? '加载更早的消息' : '已到会话开头'),
+            disabled: !more,
+            style: more ? styles.historyEdgeButton : { ...styles.historyEdgeButton, cursor: 'default', opacity: 0.6 },
+            onClick: () => { if (more) void loadOlderHistory(activePeer, openSession) },
+          }, more ? '加载更早的消息' : '已到会话开头'),
         )
+      }
+
+      /**
+       * 正文区空态文案：首帧未到只说「正在加载」，拿到 `hasMore` 之后才敢断言这条会话没有正文。
+       */
+      function transcriptEmptyText() {
+        if (older.status === 'unknown') return '正在加载会话…'
+        if (older.status === 'failed') return '会话正文没有加载出来，重新打开会话再试。'
+        return '这条会话没有可读的文本消息。'
       }
 
       /** 某一轮提问行（`data-rp-turn-anchor`）；缺失时退到该轮任意一行。 */
@@ -3973,13 +4668,13 @@ const markdownLabels = {
        * `beforeSeq` 翻页，直到窗口覆盖该轮的 seq 再滚动 —— 不预读整段历史。
        */
       async function jumpToTurn(item) {
-        if (olderStateRef.current.loading) return
+        if (olderRef.current.loading) return
         let guard = 0
         while (guard < 20) {
           if (turnAnchorOf(item.turn) !== null) break
           const first = olderRecordsRef.current[0]?.event?.seq ?? eventsMirrorRef.current[0]?.seq
           if (typeof item.seq !== 'number' || typeof first !== 'number' || first <= item.seq) break
-          if (!olderStateRef.current.hasMore) break
+          if (olderRef.current.status !== 'more') break
           await loadOlderHistory(activePeer, openSession)
           // 翻页只是把新窗口交给 React：`setMessages` 要到下一帧才落到 DOM，
           // 不等它就直接判定“没有这一轮”，跳转会被静默丢掉（最早那根刻度就是这么失灵的）。
@@ -4108,29 +4803,13 @@ const markdownLabels = {
                     },
                     onClick: () => { closeStream(); setOpenSession(null); setMessages([]) },
                   }, backArrowGlyph(16)),
-                  workspaceCrumb === null ? null : h('button', {
+                  /* 工作区名只做展示：这里不提供下拉，重命名入口在工作区自己的 ⋯ 菜单上。 */
+                  workspaceCrumb === null ? null : h('span', {
                     key: 'crumb-workspace',
-                    type: 'button',
-                    style: styles.crumbButton,
+                    style: { ...styles.crumbButton, cursor: 'default' },
                     'data-rp-anchor': '',
                     'aria-label': `工作区 ${workspaceCrumb.title}`,
-                    ...hoverBackdrop(T.hover),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      if (wsMenu !== null && wsMenu.workspaceId === workspaceCrumb.workspaceId) {
-                        setWsMenu(null)
-                        return
-                      }
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      setSessionMenu(null)
-                      setWsMenu({ workspaceId: workspaceCrumb.workspaceId, title: workspaceCrumb.title, top: clampMenuTop(rect), left: clampMenuLeft(rect.left) })
-                    },
-                  },
-                    h('span', { style: styles.crumbLabel }, workspaceCrumb.title),
-                    h('span', { style: styles.crumbCaret },
-                      h('svg', { width: 10, height: 10, viewBox: '0 0 12 12' },
-                        h('path', { d: 'M3 4.5L6 7.5L9 4.5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
-                  ),
+                  }, h('span', { style: styles.crumbLabel }, workspaceCrumb.title)),
                   workspaceCrumb === null ? null : h('span', { key: 'crumb-sep', style: styles.crumbSep }, '/'),
                   h('div', { style: styles.convTitle }, sessionTitleOf(openSession)),
                   mode === null ? null : h('span', { style: styles.modeChip },
@@ -4154,16 +4833,30 @@ const markdownLabels = {
                   ),
                 ),
                 h('div', { style: styles.tabs },
-                  h('div', { style: styles.tabActive }, '对话'),
+                  h('button', {
+                    type: 'button',
+                    style: sessionTab === 'chat' ? styles.tabActive : styles.tabIdle,
+                    'data-rp-session-tab': 'chat',
+                    onClick: () => switchSessionTab('chat'),
+                  }, '对话'),
+                  h('button', {
+                    type: 'button',
+                    style: sessionTab === 'files' ? styles.tabActive : styles.tabIdle,
+                    'data-rp-session-tab': 'files',
+                    onClick: () => switchSessionTab('files'),
+                  }, '访问'),
                 ),
               ),
               h('div', { style: styles.bodyArea },
-                h('div', { style: styles.chatPane, ref: paneRef },
+                sessionTab === 'files'
+                  ? h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(peer, cwdOfSession(openSession), { sessionScoped: true, dshSessionId: openSession }))
+                  : [
+                      h('div', { key: 'chat', style: styles.chatPane, ref: paneRef },
                   h('div', { style: styles.convBody, ref: bodyRef, onScroll: onBodyScroll, 'data-remote-peers-scroll': '' },
                     h('div', { style: { ...styles.convColumn, maxWidth: `${Math.round(contentWidth)}px` }, ref: columnRef },
                       messages.length === 0 && liveText === '' && liveReasoning === '' && turnStartedAt === 0
                         && sessions.find((item) => item.sessionId === openSession)?.blank !== true
-                        ? h('div', { style: styles.muted }, '这条会话没有可读的文本消息。')
+                        ? h('div', { style: styles.muted }, transcriptEmptyText())
                         : null,
                       renderHistoryEdge(),
                       messages.map((message, index) => renderMessage(message, index, tailIndexes.get(message.turn) === index)),
@@ -4184,10 +4877,11 @@ const markdownLabels = {
                   ),
                   renderTurnRail(),
                 ),
-              ),
-              renderComposer(),
+              ],
             ),
-            renderPreviewPane(),
+            sessionTab === 'files' ? null : renderComposer(),
+          ),
+          renderPreviewPane(),
           ),
           renderPermissionDialog(),
           pathMenu === null ? null : renderPathMenu(),
@@ -5047,14 +5741,14 @@ const markdownLabels = {
        * 写入/编辑类工具调用（同时留字面参数路径，原生叫 `argumentPath`）+ present 卡片。
        */
       function turnFileEntriesOf(turn) {
-        const older = olderRecordsRef.current
+        const olderRecords = olderRecordsRef.current
         const live = eventsMirrorRef.current
-        const key = `${turn}|${older.length}|${live.length}`
+        const key = `${turn}|${olderRecords.length}|${live.length}`
         const cache = turnFilesCacheRef.current
         const hit = cache.get(key)
         if (hit !== undefined) return hit
         const events = []
-        for (const record of older) if (record?.event !== undefined) events.push(record.event)
+        for (const record of olderRecords) if (record?.event !== undefined) events.push(record.event)
         for (const event of live) events.push(event)
         const entries = new Map()
         const calls = new Map()
@@ -5790,13 +6484,24 @@ const markdownLabels = {
         openFilePreview(file)
       }
 
-      /** 读对端字节：文本类走 `workspaceFiles/read`，页大小与原生一致（按行分页）。 */
-      function loadPreviewContent(path) {
+      /**
+       * 读预览字节：会话里的文件走 `workspaceFiles/read`，从「访问」点开的文件走 SFTP 流。
+       * 两类来源共用同一个预览面板与同一份 `previewState`。
+       * @param path - 对端路径（sftp 来源时就是面板里的绝对路径）
+       * @param source - 显式来源；不传时读 `previewTab`（点开文件那一刻状态还没落下来，所以允许提前给）。
+       */
+      function loadPreviewContent(path, source = previewTab?.source ?? '') {
+        const sftpSource = source === 'sftp'
         const mode = previewModeOf(path)
         diagNote(`preview load ${mode} ${path}`)
         setPreviewState({ status: 'loading', mode, text: '' })
         // 每次读取都换一个 nonce：图片走 `<img>` 缓存，靠它把旧字节真正换掉。
         setPreviewNonce((current) => current + 1)
+        // docx 这类要「对端先转 PDF」的格式只对会话工作区有效，SFTP 来源落 unsupported。
+        if (mode === 'office' && sftpSource) {
+          setPreviewState({ status: 'ready', mode: 'unsupported', text: '' })
+          return
+        }
         // 图片由 `<img>` 的 onLoad 翻转；PDF/Office/Excel/音视频把字节直接交给元素或渲染器。
         if (mode === 'image' || mode === 'pdf' || mode === 'office' || mode === 'excel' || mode === 'video' || mode === 'audio') {
           setPreviewState({ status: 'ready', mode, text: '' })
@@ -5805,6 +6510,17 @@ const markdownLabels = {
         if (mode === 'binary') {
           // 不可预览：不进「路径」页，交给预览区渲染主体的 unsupported 空态。
           setPreviewState({ status: 'ready', mode: 'unsupported', text: '' })
+          return
+        }
+        if (sftpSource) {
+          // 文本类：整份取回来再渲染（这条路由是流式的，不分页）。
+          fetch(fmSftpUrl(path, Date.now()))
+            .then((response) => {
+              if (!response.ok) throw new Error(`对端读了 ${response.status} 回来`)
+              return response.text()
+            })
+            .then((text) => { setPreviewState({ status: 'ready', mode, text, eof: true }) })
+            .catch((failure) => { setPreviewState({ status: 'error', mode, text: '', message: errorText(failure) }) })
           return
         }
         const args = {
@@ -5938,15 +6654,19 @@ const markdownLabels = {
       /** 右侧预览面板：页签条 + 路径行 + 正文（+ 可开的文件树）。 */
       function renderPreviewPane() {
         if (previewTab === null) return null
+        /** 从「访问」点开的文件：字节在 SFTP 上，本机没有副本，「打开 / 显示位置 / 文件树」都不适用。 */
+        const sftp = isSftpPreview()
         const path = previewTab.path
         const shownPath = previewTab.absolutePath ?? path
         // 目录路径带尾斜杠，`basename` 会取到空串，页签名先去掉分隔符。
         const name = baseNameOf(path.replace(/[\\/]+$/u, ''))
         const mode = previewTab.info === true ? 'info' : previewModeOf(path)
         // 下载态与卡片同源：预览工具条上那个下载图标也要跟着变成「取消 / 转圈」。
-        const paneUi = downloadUiOf(transferKeyOf(activePeer, shownPath), shownPath, localCopies)
+        const paneUi = sftp
+          ? { local: false, active: false, loading: false, hint: '下载到本机' }
+          : downloadUiOf(transferKeyOf(activePeer, shownPath), shownPath, localCopies)
         /** 预览工具条上的「显示文件位置」也在等窗口：图标转圈、tooltip 换成「正在打开…」。 */
-        const paneRevealing = revealing[transferKeyOf(activePeer, shownPath)] === true
+        const paneRevealing = sftp ? false : revealing[transferKeyOf(activePeer, shownPath)] === true
         const paneDownloadTip = paneUi.loading ? '正在开始下载…（点击取消）' : paneUi.hint
         // 页签条：38px（28px 行 + 10px 上边距）、gap 4、页签圆角 8 无描边。
         const tabs = h('div', { style: styles.previewTabStrip },
@@ -6002,7 +6722,7 @@ const markdownLabels = {
             ),
           ),
           previewTool('refresh', () => { reopenPreviewFile() }, '重新读取文件'),
-          h('span', { style: styles.previewFolderSplit },
+          sftp ? null : h('span', { style: styles.previewFolderSplit },
             h('button', {
               type: 'button',
               style: styles.previewFolderMain,
@@ -6044,19 +6764,20 @@ const markdownLabels = {
               },
             }, paneRevealing ? spinnerGlyph(13) : folderGlyph(13)),
           ),
-          previewTool('nav', () => toggleNavigator(), navOpen ? '隐藏文件树' : '显示文件树'),
+          sftp ? null : previewTool('nav', () => toggleNavigator(), navOpen ? '隐藏文件树' : '显示文件树'),
         )
         return h('div', {
           style: previewFull
             ? { ...styles.previewPane, ...styles.previewPaneFull }
             : styles.previewPane,
+          'data-rp-preview': '',
           'data-remote-peers-scroll': '',
         },
           tabs,
           header,
           h('div', { style: styles.previewContentRow },
             h('div', { style: styles.previewContent }, renderPreviewBody(mode, path)),
-            navOpen ? renderNavigator() : null,
+            navOpen && !sftp ? renderNavigator() : null,
           ),
         )
       }
@@ -6264,7 +6985,7 @@ const markdownLabels = {
         if (mode === 'image') {
           return h(previewTypesRef.current.image, {
             key: `image:${previewTab?.absolutePath ?? path}:${previewNonce}`,
-            url: remoteFileUrl(activePeer, previewTab?.absolutePath ?? path, { _r: previewNonce }),
+            url: previewFileUrl(previewTab?.absolutePath ?? path, previewNonce),
             name: baseNameOf(path),
           })
         }
@@ -6285,14 +7006,14 @@ const markdownLabels = {
         if (mode === 'pdf') {
           return h(previewTypesRef.current.pdf, {
             key: `pdf:${previewTab?.absolutePath ?? path}:${previewNonce}`,
-            url: remoteFileUrl(activePeer, previewTab?.absolutePath ?? path, { _r: previewNonce }),
+            url: previewFileUrl(previewTab?.absolutePath ?? path, previewNonce),
             name: baseNameOf(path),
           })
         }
         if (mode === 'excel') {
           return h(previewTypesRef.current.excel, {
             key: `excel:${previewTab?.absolutePath ?? path}:${previewNonce}`,
-            url: remoteFileUrl(activePeer, previewTab?.absolutePath ?? path, { _r: previewNonce }),
+            url: previewFileUrl(previewTab?.absolutePath ?? path, previewNonce),
           })
         }
         if (mode === 'html') {
@@ -6308,9 +7029,21 @@ const markdownLabels = {
           )
         }
         if (mode === 'unsupported' || mode === 'binary' || previewState.mode === 'unsupported') {
+          const file = { path: previewTab?.path ?? path, absolutePath: previewTab?.absolutePath ?? path }
+          if (isSftpPreview()) {
+            // SFTP 来源没有本机副本、也没有 Host 的文件入口：只留一个「下载」，落到面板同一个下载格。
+            return h('div', { style: styles.unsupported },
+              fileGlyph(36),
+              h('p', { style: styles.unsupportedLine }, '该格式文件暂时无法预览'),
+              h('button', {
+                type: 'button',
+                style: { ...styles.splitLarge, height: 32, minWidth: 96 },
+                onClick: () => void fmDownload(file),
+              }, downloadGlyph(15), h('span', null, '下载')),
+            )
+          }
           // 照抄主体 `TextPreview` 的 `css.empty`：36px 灰化文件图标 + 「该格式文件暂时无法预览」
           // + 交给 Host 的「打开」入口（这里就是卡片同一套分段按钮：主格打开、caret 显示文件位置）。
-          const file = { path: previewTab?.path ?? path, absolutePath: previewTab?.absolutePath ?? path }
           const emptyUi = downloadUiOf(transferKeyOf(activePeer, file.absolutePath), file.absolutePath, localCopies)
           return h('div', { style: styles.unsupported },
             fileGlyph(36),
@@ -6342,7 +7075,7 @@ const markdownLabels = {
         if (mode === 'video') {
           return h('div', { style: styles.previewMediaWrap },
             h('video', {
-              src: remoteFileUrl(activePeer, previewTab?.absolutePath ?? path, { _r: previewNonce }),
+              src: previewFileUrl(previewTab?.absolutePath ?? path, previewNonce),
               controls: true,
               style: styles.previewVideo,
               onError: () => setPreviewState({ status: 'error', mode: 'video', text: '', message: '视频无法播放，可能格式不受支持或已被移动' }),
@@ -6352,7 +7085,7 @@ const markdownLabels = {
         if (mode === 'audio') {
           return h('div', { style: styles.previewMediaWrap },
             h('audio', {
-              src: remoteFileUrl(activePeer, previewTab?.absolutePath ?? path, { _r: previewNonce }),
+              src: previewFileUrl(previewTab?.absolutePath ?? path, previewNonce),
               controls: true,
               style: styles.previewAudio,
             }),
@@ -6923,17 +7656,7 @@ const markdownLabels = {
             showToBottom ? h('div', { style: { position: 'absolute', right: 16, bottom: 16 } }, renderToBottom()) : null,
           ),
           interactions.length === 0 ? null : h('div', { style: { ...styles.convApprovals, maxWidth: cardWidth } },
-            interactions.map((entry) => h('div', { key: entry.eventId, style: styles.approvalCard },
-              h('div', { style: { fontSize: 13, fontWeight: 600 } },
-                entry.kind === 'approval' ? `需要审批：${entry.toolName}` : `需要回答：${entry.toolName}`),
-              h('div', { style: styles.muted }, entry.detail),
-              h('div', { style: styles.row },
-                entry.kind === 'approval' ? h('button', { style: styles.primary, onClick: () => void answerInteraction(entry, 'allowed-once') }, '允许一次') : null,
-                entry.kind === 'approval' ? h('button', { style: styles.button, onClick: () => void answerInteraction(entry, 'rejected') }, '拒绝') : null,
-                h('button', { style: styles.button, onClick: () => void answerInteraction(entry, 'next') },
-                  entry.kind === 'approval' ? '交给下一个处理器' : '跳过'),
-              ),
-            )),
+            interactions.map((entry) => renderInteraction(entry, answerInteraction, answerInteraction)),
           ),
           /* 排队栏压在输入卡上方（原生 conversation.input.dock，order 20）：只在这里出现，
              正文里不再有 pending 气泡。 */
@@ -7263,7 +7986,7 @@ const markdownLabels = {
               h('div', { style: styles.row },
                 h('span', { style: styles.buttonBusy }, spinnerGlyph(14), '正在连接…'),
               ),
-              h('div', { style: styles.gatewayHint }, '走对端的节点 SSH，用两端共享的密钥认证：不用输用户名，也不用输密码。'),
+              h('div', { style: styles.gatewayHint }, '走对端的「远程访问」，用两端共享的密钥认证：不用输用户名，也不用输密码。'),
             )
           : connected
           ? h('div', { style: styles.permDialogBody },
@@ -7294,7 +8017,7 @@ const markdownLabels = {
             )
           : h('div', { style: styles.permDialogBody },
               h('div', { style: styles.error }, dialog.error === '' ? '连接没有建立' : dialog.error),
-              h('div', { style: styles.gatewayHint }, '对端要在那边把「节点 SSH」开关打开，这边才能直接连上。'),
+              h('div', { style: styles.gatewayHint }, '对端要在那边把「远程访问」开关打开，这边才能直接连上。'),
             )
 
         const footer = connected
@@ -7911,10 +8634,256 @@ const markdownLabels = {
           eventId: frame.eventId,
           toolName: '提问',
           detail: typeof first?.question === 'string' ? first.question : JSON.stringify(first ?? request).slice(0, 200),
+          /* 完整问题集交给提问卡：原生 `AskUserQuestionItem` 只取展示需要的几项，回答按 `id` 回填。 */
+          questions: questions
+            .filter((item) => item !== null && typeof item === 'object' && typeof item.id === 'string')
+            .map((item) => ({
+              id: item.id,
+              question: String(item.question ?? ''),
+              header: typeof item.header === 'string' ? item.header : '',
+              detail: typeof item.detail === 'string' ? item.detail : '',
+              multiSelect: item.multiSelect === true,
+              options: Array.isArray(item.options)
+                ? item.options
+                  .filter((option) => option !== null && typeof option === 'object' && typeof option.label === 'string')
+                  .map((option) => ({
+                    label: option.label,
+                    description: typeof option.description === 'string' ? option.description : '',
+                  }))
+                : [],
+            })),
           sessionId,
         }
       }
       return undefined
+    }
+
+    /** 原生 `parseRecommendedLabel`：选项末尾的「（推荐）」只作徽标，答案值仍是原标签。 */
+    function recommendedOf(label) {
+      const text = String(label ?? '')
+      const suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/iu
+      return suffix.test(text)
+        ? { label: text.replace(suffix, ''), recommended: true }
+        : { label: text, recommended: false }
+    }
+
+    /**
+     * 提问卡：复刻原生 `QuestionComposer` 的展示与流程（eyebrow、标题、编号选项 + 推荐徽标、
+     * 自定义答案、分页、跳过与提交）。回答按 `AskUserQuestionAnswer`
+     * （`{ answers: [{ id, selected, custom? }] }`）回传，和原生客户端提交的形状一致。
+     */
+    function QuestionCard({ entry, onAnswer, onNext }) {
+      const questions = Array.isArray(entry.questions) && entry.questions.length > 0 ? entry.questions : null
+      const [index, setIndex] = useState(0)
+      // 初值同原生 `recommendedOptions`：单选预选第一个带「推荐」的选项，多选预选全部带「推荐」的。
+      const [drafts, setDrafts] = useState(() => (questions ?? []).map((item) => {
+        const labels = item.options.map((option) => option.label)
+        const picks = item.multiSelect ? labels : labels.slice(0, 1)
+        return { selected: picks.filter((label) => recommendedOf(label).recommended), custom: '' }
+      }))
+      const [minimized, setMinimized] = useState(false)
+      const [typing, setTyping] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      if (questions === null) return null
+      const total = questions.length
+      const question = questions[index]
+      const draft = drafts[index]
+      const answered = draft.selected.length > 0 || draft.custom.trim() !== ''
+
+      const update = (patch) => {
+        setDrafts((previous) => previous.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)))
+        setError('')
+      }
+
+      const choose = (label) => {
+        if (busy) return
+        if (question.multiSelect) {
+          const selected = draft.selected.includes(label)
+            ? draft.selected.filter((item) => item !== label)
+            : [...draft.selected, label]
+          update({ selected })
+          return
+        }
+        update({ selected: [label], custom: '' })
+        // 原生：单选选中后自动翻到下一题，最后一题留在原地等提交。
+        if (index < total - 1) setIndex(index + 1)
+      }
+
+      const send = async (answer) => {
+        setBusy(true)
+        setError('')
+        try {
+          await onAnswer(entry, answer)
+        } catch (failure) {
+          setBusy(false)
+          setError(errorText(failure))
+        }
+      }
+
+      const submit = () => {
+        const missing = drafts.findIndex((item) => item.selected.length === 0 && item.custom.trim() === '')
+        if (missing >= 0) {
+          setIndex(missing)
+          setError('还有问题没有回答')
+          return
+        }
+        void send({
+          answers: questions.map((item, itemIndex) => {
+            const value = drafts[itemIndex]
+            const custom = value.custom.trim()
+            return {
+              id: item.id,
+              // 单选的自定义答案会顶掉选项；多选可以两者并存（原生同一口径）。
+              selected: custom === '' || item.multiSelect ? value.selected : [],
+              ...(custom === '' ? {} : { custom }),
+            }
+          }),
+        })
+      }
+
+      const continueFlow = () => {
+        if (!answered) {
+          setError('这道题还没有回答')
+          return
+        }
+        if (index < total - 1) {
+          setIndex(index + 1)
+          setError('')
+          return
+        }
+        submit()
+      }
+
+      const skip = () => {
+        void send({ answers: questions.map((item) => ({ id: item.id, selected: [] })) })
+      }
+
+      const iconButton = (styleOverride, label, disabled, onClick, glyph) => h('button', {
+        type: 'button',
+        style: disabled ? { ...styles.questionIconButton, ...styles.questionIconButtonOff } : styles.questionIconButton,
+        'aria-label': label,
+        title: label,
+        disabled,
+        onClick,
+      }, glyph)
+
+      const answerField = (block) => h(block ? 'textarea' : 'input', {
+        className: 'rp-question-input',
+        style: block ? styles.questionAnswerBlock : styles.questionAnswer,
+        rows: block ? 2 : undefined,
+        value: draft.custom,
+        disabled: busy,
+        placeholder: '输入你的答案',
+        onFocus: () => setTyping(true),
+        onBlur: () => setTyping(false),
+        onChange: (event) => update({
+          custom: event.target.value,
+          selected: question.multiSelect ? draft.selected : [],
+        }),
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter' || event.shiftKey) return
+          if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+          event.preventDefault()
+          continueFlow()
+        },
+      })
+
+      return h('section', { style: styles.questionCard, 'data-rp-question': entry.eventId },
+        h('header', { style: minimized ? { ...styles.questionHeader, paddingBottom: 14 } : styles.questionHeader },
+          h('div', { style: styles.questionHeaderBlock },
+            question.header === '' ? null : h('div', { style: styles.questionEyebrow }, question.header),
+            minimized ? h('h2', { style: styles.questionTitle }, question.question) : null),
+          h('div', { style: styles.questionHeaderActions },
+            iconButton(null, minimized ? '展开' : '收起', busy, () => { setMinimized(!minimized) }, chevronGlyph(minimized, 14)),
+            iconButton(null, '交给下一个处理器', busy, () => void onNext(entry), closeGlyph(12))),
+        ),
+        minimized ? null : h('div', { style: styles.questionBody },
+          h('div', null,
+            h('h2', { style: styles.questionTitle, id: `rp-question-${entry.eventId}-${String(index)}` }, question.question),
+            question.detail === '' ? null : h('div', { style: { ...styles.questionDetail, marginTop: 6 } }, question.detail),
+          ),
+          h('div', { style: styles.questionOptions, role: question.multiSelect ? 'group' : 'radiogroup' },
+            question.options.map((option, optionIndex) => {
+              const display = recommendedOf(option.label)
+              const on = draft.selected.includes(option.label)
+              return h('button', {
+                key: `${option.label}-${String(optionIndex)}`,
+                type: 'button',
+                style: on ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn } : styles.questionOptionRow,
+                role: question.multiSelect ? 'checkbox' : 'radio',
+                'aria-checked': on,
+                'aria-label': display.label,
+                disabled: busy,
+                onClick: () => choose(option.label),
+              },
+                question.multiSelect
+                  ? h('span', { style: styles.questionCheckbox, 'aria-hidden': 'true' },
+                    h('span', { style: on ? { ...styles.questionCheckboxBox, ...styles.questionCheckboxOn } : styles.questionCheckboxBox }),
+                    on ? h('span', { style: { gridArea: '1 / 1', display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-primary-foreground, #fff)' } }, checkOutlineGlyph(12)) : null)
+                  : h('span', { style: styles.questionNumber }, String(optionIndex + 1)),
+                h('span', { style: styles.questionOptionCopy },
+                  h('span', { style: styles.questionOptionLine },
+                    h('span', { style: styles.questionOptionLabel }, display.label),
+                    display.recommended ? h('span', { style: styles.questionBadge }, '推荐') : null),
+                  option.description === '' ? null : h('span', { style: styles.questionDescription }, option.description))
+              )
+            }),
+            question.options.length === 0
+              ? answerField(true)
+              : h('div', {
+                  style: draft.custom !== '' || typing
+                    ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
+                    : styles.questionOptionRow,
+                },
+                h('span', { style: styles.questionNumber, 'aria-hidden': 'true' },
+                  question.multiSelect ? null : editOutlineGlyph(12)),
+                answerField(false))
+          ),
+        ),
+        h('footer', { style: styles.questionFooter },
+          h('div', { style: styles.questionPager },
+            iconButton(null, '上一题', index === 0 || busy, () => { setIndex(index - 1); setError('') }, chevronLeftGlyph(14)),
+            h('span', { style: styles.questionProgress }, `${index + 1} / ${total}`),
+            iconButton(null, '下一题', index === total - 1 || busy, () => { setIndex(index + 1); setError('') }, chevronRightGlyph(14))),
+          h('div', { style: styles.questionFeedback, role: 'status' }, error),
+          h('div', { style: styles.questionFooterActions },
+            h('button', { type: 'button', style: styles.questionSkip, disabled: busy, onClick: skip }, '跳过'),
+            h('button', {
+              type: 'button',
+              style: busy || !answered ? { ...styles.questionSubmit, ...styles.questionSubmitOff } : styles.questionSubmit,
+              disabled: busy || !answered,
+              onClick: continueFlow,
+            }, busy ? '发送中' : index === total - 1 ? '提交' : '下一题'))),
+      )
+    }
+
+    /**
+     * 一条 forwarded 交互的落地视图：带完整问题的提问走原生提问卡，其余（审批）沿用原卡片。
+     * @param item - `describeWaterfall` 归一出来的条目
+     * @param answer - 提交答案的回调（提问传 answer 对象，审批传结果字符串）
+     * @param next - 交给下一个处理器的回调
+     */
+    function renderInteraction(item, answer, next) {
+      if (item.kind === 'question' && Array.isArray(item.questions) && item.questions.length > 0) {
+        return h(QuestionCard, { key: item.eventId, entry: item, onAnswer: answer, onNext: next })
+      }
+      if (item.kind === 'question') {
+        // 对端没给出完整问题（旧协议或空问题集）：保留一句话和「交给下一个处理器」，不谎报成审批。
+        return h('div', { key: item.eventId, style: styles.approvalCard },
+          h('div', { style: { fontSize: 13, fontWeight: 600 } }, '需要回答：提问'),
+          h('div', { style: styles.muted }, item.detail),
+          h('div', { style: styles.row },
+            h('button', { style: styles.button, onClick: () => void next(item) }, '交给下一个处理器')))
+      }
+      return h('div', { key: item.eventId, style: styles.approvalCard },
+        h('div', { style: { fontSize: 13, fontWeight: 600 } }, `需要审批：${item.toolName}`),
+        h('div', { style: styles.muted }, item.detail),
+        h('div', { style: styles.row },
+          h('button', { style: styles.primary, onClick: () => void answer(item, 'allowed-once') }, '允许一次'),
+          h('button', { style: styles.button, onClick: () => void answer(item, 'rejected') }, '拒绝'),
+          h('button', { style: styles.button, onClick: () => void next(item) }, '交给下一个处理器')),
+      )
     }
 
     /** 异常转可读文案（取 message，非 Error 时原样转字符串）。 */
@@ -8308,18 +9277,79 @@ const markdownLabels = {
         .join('')
     }
 
-    /** 侧栏图标：两端口互通示意。 */
+    /** 侧栏图标：两端口互通示意。左栏行入口在它身上标一个节点 id，行被点中时据此反查。 */
     function RemotePeersIcon(props) {
       const size = props?.size ?? 20
-      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, opacity: props?.active === false ? 0.7 : 1 },
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        opacity: props?.active === false ? 0.7 : 1,
+        'data-rp-peer-row': props?.peerId,
+        onClick: props?.onClick,
+        style: props?.onClick === undefined ? undefined : { cursor: 'pointer' },
+      },
         h('path', { d: 'M4 8h6v8H4z M14 8h6v8h-6z' }),
         h('path', { d: 'M10 12h4' }),
       )
     }
 
+    /**
+     * 某个端的左栏行图标：行被点中时让这个端退回会话列表。
+     * 图标槽位只拿到 `size` / `active`，没有点击回调，所以图标只标节点 id；
+     * 真正的判断在 `handlePeerRowClick` 里按「行按钮内含哪个图标」反查。
+     * @param peerIdOf - 取当前 peerId（行改名时会换新 holder，id 不变）
+     * @returns `sidebar.panellist` 的图标组件
+     */
+    function peerRowIconOf(peerIdOf) {
+      function PeerRowIcon(props) {
+        return h(RemotePeersIcon, {
+          size: props?.size,
+          active: props?.active,
+          peerId: peerIdOf(),
+        })
+      }
+      return PeerRowIcon
+    }
+
+    /**
+     * 左栏行点击（捕获阶段）：点整行——图标、名字、空白都算——都要回到该端的会话列表。
+     * 主体对同一面板的重复点击不发任何信号，只有整行按钮自己的 click 能拿到。
+     * @param event - DOM 点击事件
+     * @returns 是否命中某个端的左栏行
+     */
+    function handlePeerRowClick(event) {
+      const target = event?.target
+      if (target === null || target === undefined || typeof target.closest !== 'function') return false
+      const button = target.closest('button')
+      if (button === null) return false
+      const glyph = typeof button.querySelector === 'function' ? button.querySelector('[data-rp-peer-row]') : null
+      const peerId = glyph === null ? '' : String(glyph.getAttribute?.('data-rp-peer-row') ?? '')
+      if (peerId === '') return false
+      const key = `${PANEL_ID}:${peerId}`
+      /**
+       * 无条件把主面板切到这个端：不看当前停在哪个界面、也不先判断它是不是已经在显示。
+       * 切面板失败时什么都不做也不退到节点列表——回会话列表的意图已记下，等它挂载时消费。
+       */
+      if (layoutPort !== null) {
+        try {
+          layoutPort.selectPanel(key)
+        } catch {
+          /* 这个端的主面板还没注册：意图留存，挂载时补上。 */
+        }
+      }
+      requestSessionList(key)
+      return true
+    }
+
     /** Client 插件入口：管理面板 + 每个他端一条左栏入口。 */
     function apply(ctx) {
       ensureScrollSkin()
+      /** 主体的导航服务：回到节点列表时把主面板选中改回「远程端」，否则高亮还留在刚才那个节点行上。 */
+      layoutPort = ctx.get('layout') ?? null
       const api = {
         async call(endpoint, payload) {
           const connection = ctx.get('connection')
@@ -8337,6 +9367,34 @@ const markdownLabels = {
         globalThis.__rpErrorHook = true
         globalThis.addEventListener('error', (event) => reportClientFailure(api, `window-error ${String(event?.message ?? '')}`, event?.error ?? event?.message))
         globalThis.addEventListener('unhandledrejection', (event) => reportClientFailure(api, 'unhandledrejection', event?.reason))
+      }
+
+      /**
+       * 名字的 hover 下划线：手写 `h` 拿不到 `:hover`，改为注入一条小规则到 `head`，
+       * 由浏览器自己判 hover。每次 apply 都重写内容——旧版本留下的规则不会留在页面上，避免叠成两层线。
+       */
+      if (globalThis.document?.head?.appendChild !== undefined) {
+        const head = globalThis.document.head
+        const cached = globalThis.__rpFileLinkStyle
+        const style = typeof cached?.setAttribute === 'function' ? cached : globalThis.document.createElement('style')
+        /** 旧版本注入的规则拿不到引用，只能按内容清掉，否则会和这条叠成两层线。 */
+        if (typeof head.querySelectorAll === 'function') {
+          for (const node of head.querySelectorAll('style')) {
+            if (node !== style && typeof node.textContent === 'string' && node.textContent.includes('rp-file-link')) node.textContent = ''
+          }
+        }
+        style.textContent = '.rp-file-link:hover,[data-rp-file-link]:hover{text-decoration:underline dotted !important;text-decoration-thickness:1px;text-underline-offset:2px}'
+        if (style !== cached) {
+          style.setAttribute('id', 'rp-file-link-style')
+          head.appendChild(style)
+          globalThis.__rpFileLinkStyle = style
+        }
+      }
+
+      /** 左栏行的整行点击：捕获阶段装在 document 上（冒泡照旧走主体自己的 `selectPanel`），热更新装一次即可。 */
+      if (globalThis.__rpPeerRowClick !== true && globalThis.document?.addEventListener !== undefined) {
+        globalThis.__rpPeerRowClick = true
+        globalThis.document.addEventListener('click', handlePeerRowClick, true)
       }
 
       /** 已注册的左栏入口：peerId → { panel 释放器, main 释放器, holder }。 */
@@ -8380,7 +9438,7 @@ const markdownLabels = {
         // 与「远程端」同属一块，排在该槽位最后（见 PANEL_ORDER_BASE）。
         order,
         label: () => peerLabelOf(holder.current),
-      }, RemotePeersIcon)
+      }, peerRowIconOf(() => holder.current?.id ?? ''))
 
       /**
        * 以「当前隧道 + 持久化固定名单」为准增删左栏入口；改名时换一行注册（原生只在槽位变化时重读 label）。
@@ -8459,3 +9517,5 @@ const markdownLabels = {
     exports.inject = inject
     exports.apply = apply
     exports.PANEL_ID = PANEL_ID
+    exports.requestSessionList = requestSessionList
+    exports.handlePeerRowClick = handlePeerRowClick

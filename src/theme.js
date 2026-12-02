@@ -150,7 +150,7 @@ export const styles = {
   shimmerDecoration: { position: 'absolute', inset: 0, overflow: 'clip', pointerEvents: 'none', userSelect: 'none' },
   shimmerSweep: { position: 'absolute', inset: 0, overflow: 'hidden', color: 'var(--dsw-alias-label-shimmer, #c3c8d1)', maskImage: 'linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%)', WebkitMaskImage: 'linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%)', transform: 'translateX(-100%)', animation: 'dsh-rp-shimmer 1.5s steps(48, end) 0.3s infinite' },
   /** 局域网地址：逐条排开，每条后面跟一个复制图标。 */
-  addressList: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 6, minWidth: 0 },
+  addressList: { display: 'flex', flex: '1 1 0px', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 6, minWidth: 0 },
   addressChip: { display: 'inline-flex', alignItems: 'center', gap: 2, minWidth: 0 },
   addressCopy: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: 'transparent', color: T.ter, cursor: 'pointer', lineHeight: 1 },
   addressCopyDone: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: 'transparent', color: '#1a7f37', cursor: 'default', lineHeight: 1, animation: 'dsh-rp-copied 260ms ease-out', transformOrigin: 'center' },
@@ -241,8 +241,12 @@ export const styles = {
   /* 复制结果 toast：shell.overlay 的浮层提示 */
   toastWrap: { position: 'absolute', left: '50%', bottom: 28, transform: 'translateX(-50%)', zIndex: 200, padding: '8px 14px', borderRadius: T.radiusMd, background: 'var(--dsw-alias-bg-layer-3, rgba(30,30,30,0.86))', color: 'var(--dsw-alias-label-on-color, #fff)', fontSize: 13, lineHeight: '20px', boxShadow: T.elevationProminent },
   /* 页签行：25px 行高、10px 上距、8px 左内边距、32px 间距 —— ConversationRoot `.tabs` / `.viewTabs` / `.tab` */
-  tabs: { display: 'flex', gap: 32, minHeight: 25, marginTop: 10, paddingLeft: 8, boxSizing: 'border-box' },
-  tabActive: { position: 'relative', fontSize: 13, lineHeight: '16px', fontWeight: 500, color: 'var(--dsw-alias-state-business-primary, #1f6feb)', padding: '10px 10px 9px', marginTop: -10, borderBottom: '2px solid var(--dsw-alias-state-business-primary, #1f6feb)', cursor: 'default' },
+  tabs: { display: 'flex', gap: 4, minHeight: 25, marginTop: 10, paddingLeft: 8, boxSizing: 'border-box' },
+  tabActive: { position: 'relative', fontSize: 13, lineHeight: '16px', fontWeight: 500, color: 'var(--dsw-alias-state-business-primary, #1f6feb)', padding: '10px 10px 9px', marginTop: -10, border: 'none', borderBottom: '2px solid var(--dsw-alias-state-business-primary, #1f6feb)', background: 'transparent', fontFamily: 'inherit', cursor: 'default' },
+  tabIdle: { position: 'relative', fontSize: 13, lineHeight: '16px', fontWeight: 500, color: T.ter, padding: '10px 10px 9px', marginTop: -10, border: 'none', borderBottom: '2px solid transparent', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' },
+  /** 会话页「访问」标签的内容区：和正文一样占满，只是里面是文件面板。 */
+  /* 「访问」标签背后那块文件区：顶部留 14px，否则「上一级 / 刷新」贴着页头分隔线。 */
+  sessionFilesPane: { flex: '1 1 0', minHeight: 0, minWidth: 0, overflow: 'hidden', padding: '14px 16px 16px', boxSizing: 'border-box', display: 'flex' },
   /* 正文滚动区：上下 16px、左右 = 输入卡留白 16 + 16 —— ChatView `.scroll` */
   convBody: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 32px', marginRight: 2, scrollbarGutter: 'stable' },
   /* 正文区（滚动区 + 右侧预览）整体 */
@@ -448,10 +452,23 @@ scrollbarGutter: 'stable',
   sessionSearchIcon: { display: 'inline-flex', flex: 'none', color: T.ter },
   sessionSearchInput: { flex: 1, minWidth: 0, height: 26, padding: 0, border: 0, outline: 'none', background: 'transparent', color: T.pri, fontSize: 13, lineHeight: '20px', fontFamily: 'inherit' },
   sessionSearchClear: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: 20, height: 20, padding: 0, border: 0, borderRadius: 4, background: 'transparent', color: T.ter, cursor: 'pointer' },
-  /* 远程端主界面头部：返回胶囊 + 标题 + 副标题 */
-  peerPageHeader: { display: 'flex', flexDirection: 'column', gap: 10 },
-  peerBackPill: { display: 'inline-flex', alignItems: 'center', gap: 7, alignSelf: 'flex-start', height: 32, padding: '0 14px 0 11px', border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 8, background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, fontSize: 13, fontWeight: 500, lineHeight: '20px', cursor: 'pointer', transition: 'background-color 120ms ease, border-color 120ms ease' },
-  peerTitle: { fontSize: 22, fontWeight: 600, lineHeight: '30px', margin: 0, color: T.pri },
+  /* 远程端主界面头部：一行放下返回、标题、地址与「会话 / 访问」标签 */
+  peerPageHeader: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 12, minWidth: 0 },
+  /* 头部每一行：返回胶囊 + 端名 + 地址在上一行，标签条单独下一行。 */
+  peerHeaderRow: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 },
+  peerBackPill: { display: 'inline-flex', alignItems: 'center', gap: 7, flex: 'none', height: 32, padding: '0 14px 0 11px', border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 8, background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, fontSize: 13, fontWeight: 500, lineHeight: '20px', cursor: 'pointer', transition: 'background-color 120ms ease, border-color 120ms ease' },
+  peerTitle: { fontSize: 20, fontWeight: 600, lineHeight: '28px', margin: 0, color: T.pri, minWidth: 0 },
+  /** 标题右侧的地址：小号等宽、浅底，不另起一行。 */
+  peerAddr: { display: 'inline-flex', alignItems: 'center', flex: 'none', height: 22, padding: '0 8px', borderRadius: 6, background: 'var(--dsw-alias-fill-tag, #f3f4f6)', color: T.ter, fontSize: 12, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+  /** 节点页的「会话 / 访问」标签条：一条浅底分段，选中项白底浮起。 */
+  peerTabs: { display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none', padding: 3, borderRadius: 9, background: 'var(--dsw-alias-fill-tag, #f3f4f6)' },
+  peerTabOn: { border: 'none', background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, borderRadius: 7, padding: '5px 16px', cursor: 'pointer', fontSize: 13, fontWeight: 600, boxShadow: '0 1px 2px rgba(0,0,0,0.06)' },
+  peerTabOff: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary, #4b5563)', borderRadius: 7, padding: '5px 16px', cursor: 'pointer', fontSize: 13, fontWeight: 500 },
+  /** 会话卡首行左侧的「当前视图」说明（端名与「会话」在页头，不再重复）。 */
+  /** 会话卡首行的分组说明：照主体 `WorkspaceBrowser.module.css` 的 `.sectionLabel` 排（13px、次级色、单行、限宽 45%）。 */
+  groupLabel: { flex: 'none', maxWidth: '45%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, fontWeight: 500, color: T.sec, lineHeight: '20px' },
+  /** 照主体 `.sectionHeader`：高 36、gap 4、标题在左、动作贴右。 */
+  sectionHeader: { display: 'flex', alignItems: 'center', gap: 4, minHeight: 36, flexWrap: 'nowrap' },
   /* 卡片图标按钮的深色 tooltip（原生 hover 提示同款） */
   tooltipBox: { position: 'fixed', zIndex: 240, transform: 'translateX(-50%)', padding: '6px 10px', borderRadius: 6, background: 'rgba(28,28,30,0.92)', color: '#fff', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', pointerEvents: 'none' },
   /* 路径信息正文：对端原路径 + 解析后的绝对路径，两块等宽文本 */
@@ -482,8 +499,13 @@ scrollbarGutter: 'stable',
   previewAudio: { width: '100%' },
   pathInfoLabel: { fontSize: 11, lineHeight: '16px', fontWeight: 500, color: T.ter },
   pathInfoValue: { marginTop: 6, padding: '8px 10px', borderRadius: T.radiusMd, border: '0.5px solid var(--dsw-alias-border-l1, #ececec)', background: 'var(--dsw-alias-card-fill, #f8f9fa)', fontFamily: 'var(--dsw-font-mono, ui-monospace, monospace)', fontSize: 12, lineHeight: '18px', wordBreak: 'break-all', userSelect: 'text' },
-  /* ── 右侧预览面板：真侧窗（占满内容区高度，与左侧会话并排）── */
-  pageRow: { display: 'flex', flex: 1, minHeight: 0, minWidth: 0 },
+  /**
+   * 分栏行：左栏（页头 + 内容）与右侧预览并排，右栏从页头同一高度通到窗口底边。
+   * 外层用 `conversationPage`（无内边距、`overflow: hidden`），内边距交给各栏自己。
+   */
+  pageRow: { display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' },
+  /** 分栏时页头的内边距：`page` 原本给整页的 24/28，这里只给左栏顶部。 */
+  peerHeaderPad: { flex: 'none', padding: '24px 28px 16px', boxSizing: 'border-box' },
   conversationPane: { display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, minHeight: 0 },
   previewPane: {
     display: 'flex', flexDirection: 'column', flex: '0 0 54%', minWidth: 380,
@@ -593,6 +615,99 @@ scrollbarGutter: 'stable',
   composerWrap: { padding: '0 16px 4px', display: 'flex', flexDirection: 'column', gap: 0 },
   convApprovals: { display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 'calc(clamp(680px, 64%, 920px) + 32px)', margin: '0 auto', width: '100%' },
   approvalCard: { border: '1px solid var(--dsw-alias-border-l2, #e5e5e5)', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 },
+  /* ── 提问卡：原生 `QuestionComposer.module.css` 逐值（eyebrow、标题、编号选项、推荐徽标、分页、跳过/提交） ── */
+  questionCard: {
+    display: 'flex', flexDirection: 'column', boxSizing: 'border-box', width: '100%', maxHeight: 'min(60vh, 520px)',
+    padding: '0 0 10px', border: '0', borderRadius: 'var(--dsw-radius-xl, 16px)',
+    background: 'var(--dsw-specific-input-major, #fff)',
+    boxShadow: 'var(--dsw-elevation-panel, 0 0 0 0.5px rgba(0,0,0,0.06), 0 10px 30px rgba(0,0,0,0.10))',
+    color: T.pri, overflow: 'hidden',
+  },
+  questionHeader: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexShrink: 0, padding: '20px 16px 0 24px' },
+  questionHeaderBlock: { flex: '1 1 auto', minWidth: 0 },
+  questionHeaderActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, marginLeft: 'auto' },
+  questionIconButton: {
+    display: 'grid', placeItems: 'center', width: 24, height: 24, padding: 0, border: 0,
+    borderRadius: 999, background: 'transparent', color: T.ter, cursor: 'pointer', lineHeight: 1,
+  },
+  questionIconButtonOff: { color: 'var(--dsw-alias-label-dimmed, #c3c6ca)', cursor: 'default' },
+  questionEyebrow: { marginBottom: 5, color: T.ter, fontSize: 11, lineHeight: '16px' },
+  questionTitle: {
+    margin: '5px 24px 0', fontSize: 16, lineHeight: '22px', fontWeight: 500,
+    whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+  },
+  questionDetail: { margin: '0 24px 8px', color: T.ter, fontSize: 13, lineHeight: '20px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  questionBody: { display: 'flex', flex: '1 1 auto', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' },
+  questionOptions: { display: 'flex', flexDirection: 'column', gap: 1, margin: '8px 0 0', padding: '4px 12px' },
+  questionOptionRow: {
+    position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
+    width: '100%', minHeight: 40, flexShrink: 0, padding: '8px 12px 8px 8px',
+    border: '0.5px solid transparent', borderRadius: T.radiusMd, background: 'transparent',
+    color: 'inherit', font: 'inherit', textAlign: 'left', transition: 'background-color 120ms ease, border-color 120ms ease',
+  },
+  questionOptionRowOn: {
+    background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
+    borderColor: 'var(--dsw-alias-border-l2, #e3e4e6)',
+  },
+  questionNumber: {
+    display: 'grid', placeItems: 'center', flex: '0 0 20px', width: 20, height: 20, marginTop: 2, boxSizing: 'border-box',
+    borderRadius: 'var(--dsw-radius-xs, 4px)', background: 'var(--dsw-alias-bg-overlay, rgba(0,0,0,0.04))',
+    color: T.sec, fontSize: 12, fontWeight: 500, lineHeight: '18px',
+  },
+  questionCheckbox: {
+    display: 'grid', placeItems: 'center', flex: '0 0 20px', width: 20, height: 20, marginTop: 2, boxSizing: 'border-box',
+  },
+  questionCheckboxBox: {
+    gridArea: '1 / 1', boxSizing: 'border-box', width: 14, height: 14,
+    border: '0.5px solid var(--dsw-alias-border-l4, #d0d0d0)', borderRadius: 'var(--dsw-radius-xs, 4px)',
+  },
+  questionCheckboxOn: { borderColor: 'var(--dsw-alias-label-primary, #1f2329)', background: 'var(--dsw-alias-label-primary, #1f2329)' },
+  questionOptionCopy: { display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 6px', minWidth: 0 },
+  questionOptionLine: { display: 'flex', maxWidth: '100%', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 6px' },
+  questionOptionLabel: { fontSize: 14, lineHeight: '24px', fontWeight: 500 },
+  questionBadge: {
+    padding: '0 4px', borderRadius: 'var(--dsw-radius-xs, 4px)',
+    background: 'var(--dsw-specific-sidebar-nav-item-active-accent, #eaf0ff)',
+    color: 'var(--dsw-alias-button-info-fill, #2f6bff)', fontSize: 11, lineHeight: '18px', fontWeight: 600,
+  },
+  questionDescription: {
+    display: 'block', width: 'max-content', maxWidth: '100%', minWidth: 0,
+    color: T.ter, fontSize: 13, lineHeight: '20px', fontWeight: 400,
+    whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+  },
+  questionAnswer: {
+    flex: '1 1 auto', minWidth: 0, minHeight: 24, padding: 0, border: 0, outline: 'none',
+    background: 'transparent', color: T.pri, font: 'inherit', fontSize: 14, lineHeight: '24px',
+    resize: 'none', overflow: 'hidden',
+  },
+  questionAnswerBlock: {
+    display: 'block', boxSizing: 'border-box', width: '100%', minHeight: 64, flexShrink: 0,
+    margin: '8px 12px 0', padding: '8px 12px', border: '0.5px solid var(--dsw-alias-border-l4, #d0d0d0)',
+    borderRadius: 'var(--dsw-radius-lg, 10px)', background: 'var(--dsw-alias-bg-module-platform, #fafafa)',
+    color: T.pri, font: 'inherit', fontSize: 14, lineHeight: '24px', outline: 'none', resize: 'none',
+  },
+  questionFooter: {
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0,
+    marginTop: 12, padding: '0 10px 0 18px',
+  },
+  questionPager: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 },
+  questionProgress: { padding: '0 4px', color: T.sec, fontSize: 14, lineHeight: '24px', fontWeight: 500, whiteSpace: 'nowrap', wordSpacing: '-2px' },
+  questionFeedback: { flex: '1 1 auto', minHeight: 16, color: 'var(--dsw-alias-state-error-primary, #c0392b)', fontSize: 11, lineHeight: '16px', textAlign: 'right' },
+  questionFooterActions: { display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 },
+  questionSkip: {
+    boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    minWidth: 56, height: 32, padding: '0 12px', borderRadius: T.radiusMd,
+    border: '0.5px solid transparent', boxShadow: 'inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-border-l3, #d0d0d0)',
+    background: 'transparent', color: T.pri, cursor: 'pointer', fontSize: 13, lineHeight: '22px', fontFamily: 'inherit',
+  },
+  questionSubmit: {
+    boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    minWidth: 56, height: 32, padding: '0 14px', borderRadius: T.radiusMd, border: 0,
+    background: 'var(--dsw-alias-button-primary-fill, #1f2329)', color: 'var(--dsw-alias-label-primary-foreground, #fff)',
+    cursor: 'pointer', fontSize: 13, lineHeight: '22px', fontFamily: 'inherit',
+  },
+  questionSubmitOff: { opacity: 0.45, cursor: 'default' },
+
   /* 排队栏（原生 QueueDock.module.css）：dock 用卡片宽度内缩 8px、向上探出 3px 压进输入卡，
      panel 只留上圆角、底部不描边（由输入卡自己收口），背景是同款菜单材质 + 背景模糊。 */
   queueDock: { boxSizing: 'border-box', flex: 'none', width: '100%', margin: '6px auto -3px', padding: '0 8px' },

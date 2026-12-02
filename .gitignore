@@ -24,3 +24,6 @@ Thumbs.db
 *.tgz
 dist/
 .pack-holdout/
+
+# Local debug probes
+tmp-*.mjs

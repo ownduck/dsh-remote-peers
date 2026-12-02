@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
-const files = ['client.js', 'preview.js', 'conversation.js', 'icons.js', 'theme.js']
+const files = ['client.js', 'preview.js', 'files.js', 'conversation.js', 'icons.js', 'theme.js']
 
 /** 收集 `export function|const|class NAME` 与 `export { a, b }` 两种导出形态。 */
 function exportsOf(code) {

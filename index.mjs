@@ -119,6 +119,81 @@ const TOKEN_HEADER = 'x-dsh-lan-token'
  * @param ctx - 插件 Context，需已注入 connection。
  * @param config - loader 传入的配置（listenHost / listenPort / stateDir / allowedCidrs）。
  */
+/**
+ * 折叠 `.`/`..` 与重复分隔符；盘符路径（对端完全权限才出现）保留盘符。
+ * 纯字符串逻辑，不碰文件系统 —— `tests/sftp-path.test.mjs` 直接打这里。
+ * @param text - 已换成正斜杠的路径
+ * @returns 规范化后的路径，恒以 `/` 结尾分隔段
+ */
+export function normalizeSftpSegments(text) {
+  const drive = /^[A-Za-z]:/u.exec(text)?.[0] ?? ''
+  const rest = drive === '' ? text : text.slice(drive.length)
+  const parts = []
+  for (const piece of rest.split('/')) {
+    if (piece === '' || piece === '.') continue
+    if (piece === '..') { if (parts.length > 0) parts.pop(); continue }
+    parts.push(piece)
+  }
+  return `${drive}/${parts.join('/')}`
+}
+
+/**
+ * 客户端要访问的路径：统一正斜杠。`/…` 是对端虚拟根，`C:/…` 只有在完全权限下才有意义。
+ * 空路径与含 `\0` 的一律拒绝，避免把脏串拼给对端。
+ * @param raw - 客户端给的路径
+ * @returns 规范化后的 sftp 路径
+ */
+export function sftpPathOf(raw) {
+  const text = String(raw ?? '').replace(/\\/gu, '/').trim()
+  if (text === '' || text.includes('\0')) {
+    throw Object.assign(new Error('需要文件路径'), { code: 'ssh/sftp-bad-path' })
+  }
+  if (/^[A-Za-z]:\//u.test(text)) return normalizeSftpSegments(text)
+  return normalizeSftpSegments(text.startsWith('/') ? text : `/${text}`)
+}
+
+/**
+ * 上一层：虚拟根与盘符根都回到 `/`（前端面包屑只用它做「回到上一级」）。
+ * @param path - 规范化后的 sftp 路径
+ * @returns 父路径
+ */
+export function sftpParentOf(path) {
+  if (/^[A-Za-z]:\/?$/u.test(path) || path === '/') return '/'
+  const at = path.lastIndexOf('/')
+  if (at <= 0) return '/'
+  const parent = path.slice(0, at)
+  // `C:/Windows` 的上一层是盘符根 `C:/`，不是 `C:` —— 少了斜杠会被下一跳当成相对路径，绕出族外。
+  return /^[A-Za-z]:$/u.test(parent) ? `${parent}/` : parent
+}
+
+/**
+ * 目录 + 名字拼成一个 sftp 路径，根与盘符根都只有一条分隔符。
+ * @param dir - 父目录路径
+ * @param name - 条目名
+ * @returns 拼好的路径
+ */
+export function joinSftpPath(dir, name) {
+  return dir === '/' || dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`
+}
+
+/**
+ * 目录条目：`mode` 高位判断类型（对端给的是 POSIX mode，Windows 上也照此编码）。
+ * @param dir - 该条目所在目录
+ * @param item - ssh2 `readdir` 回的一项（`filename` + `attrs`）
+ * @returns 面板用的条目对象
+ */
+export function sftpEntryOf(dir, item) {
+  const mode = Number(item?.attrs?.mode ?? 0)
+  return {
+    name: String(item?.filename ?? ''),
+    path: joinSftpPath(dir, String(item?.filename ?? '')),
+    directory: (mode & 0o170000) === 0o040000,
+    size: Number(item?.attrs?.size ?? 0),
+    mtime: Number(item?.attrs?.mtime ?? 0) * 1000,
+    mode,
+  }
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx.logger('remote-peers')
   const settings = resolveSettings(config)
@@ -364,7 +439,78 @@ export function apply(ctx, config = {}) {
             return fail(error?.code ?? 'ssh/exec-failed', error instanceof Error ? error.message : String(error))
           }
         }
+        case 'ssh/sftp': {
+          try {
+            return ok(await sshSftpSnapshot(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpList': {
+          try {
+            return ok(await sshSftpList(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpStat': {
+          try {
+            return ok(await sshSftpStat(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpDownload': {
+          try {
+            return ok(await sshSftpDownload(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpRoots': {
+          try {
+            return ok(await sshSftpRoots(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpMkdir': {
+          try {
+            return ok(await sshSftpMkdir(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpRename': {
+          try {
+            return ok(await sshSftpRename(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpRemove': {
+          try {
+            return ok(await sshSftpRemove(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpPut': {
+          try {
+            return ok(await sshSftpPut(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        case 'ssh/sftpLocal': {
+          try {
+            return ok(await sshSftpLocal(payload))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
         case 'ssh/close':
+          dropSftpChannel(typeof payload?.sessionId === 'string' ? payload.sessionId : '')
           return ok(sshClose(payload?.sessionId))
         case 'proxy':
           return ok({ result: await forward(payload, signal) })
@@ -1232,18 +1378,35 @@ export function apply(ctx, config = {}) {
     return ssh2Module
   }
 
-  function readSshEnabled() {
+  /** `ssh/` 下的单值配置文件：还没写过就回 `undefined`，由调用方决定默认值。 */
+  function readSshJson(file) {
     try {
-      return parseJsonObject(readFileSync(sshEnabledPath(), 'utf8'))?.enabled === true
+      return parseJsonObject(readFileSync(file, 'utf8'))
     } catch {
-      // 没有开关文件：默认关着，第一次点「开启」会写出来。
-      return false
+      return undefined
     }
   }
 
-  function writeSshEnabled(enabled) {
+  function writeSshJson(file, value) {
     mkdirSync(sshDir, { recursive: true })
-    writeFileSync(sshEnabledPath(), `${JSON.stringify({ enabled })}\n`)
+    writeFileSync(file, `${JSON.stringify(value)}\n`)
+  }
+
+  /** 开关重载后自动恢复；第一次点「开启」才写出来。 */
+  const readSshEnabled = () => readSshJson(sshEnabledPath())?.enabled === true
+  const writeSshEnabled = (enabled) => writeSshJson(sshEnabledPath(), { enabled })
+
+  /** 远程访问对外提供的通道：SSH 承载命令，SFTP 挂在 SSH 会话里，随它一起就绪。 */
+  function sshChannels() {
+    const running = sshServer.running === true
+    const enabled = sshServer.enabled === true
+    const port = sshServer.port > 0 ? sshServer.port : settings.sshServerPort
+    const state = running ? 'on' : enabled ? 'failed' : 'off'
+    const channel = (id, label, hint, up, down) => ({ id, label, hint, state, detail: running ? up : enabled ? down : '' })
+    return [
+      channel('ssh', 'SSH', '远程命令与会话', `端口 ${port}`, '服务没起来'),
+      channel('sftp', 'SFTP', '文件浏览与上传下载', '随 SSH 就绪', '等服务起来'),
+    ]
   }
 
   /** 面板与对端共用的一份状态：开关、是否在监听、端口、失败原因、文件权限。 */
@@ -1255,7 +1418,10 @@ export function apply(ctx, config = {}) {
       error: sshServer.error,
       access: sshAccess,
       root: sshHomeDir(),
+      nodeName: hostname(),
+      platform: process.platform,
       addresses: lanAddresses(),
+      channels: sshChannels(),
     }
   }
 
@@ -1470,19 +1636,121 @@ export function apply(ctx, config = {}) {
     return join(dshHomeDir(), 'default-workspace')
   }
 
-  function readSshAccess() {
+  /**
+   * 对端进程内的会话访问根，按主体的正规口径算，不拼路径：
+   * 1. 会话 header 的 `cwd`（`SessionHeader.cwd`，会话自己的工作目录）；
+   * 2. 它注册所在的工作区（`workspaceRegistry.list()` 里 `sessionIds` 命中这条会话的那一项的 `path`）。
+   * @param sessionId - DSH 的会话 id；空串表示节点页，不回这两档
+   * @returns 依次排好的绝对目录（可能为空）
+   */
+  function sessionRootsLocal(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return []
+    const roots = []
     try {
-      return normalizeSshAccess(parseJsonObject(readFileSync(sshAccessPath(), 'utf8'))?.mode)
+      const sessions = ctx.get('sessions')
+      const session = typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined
+      const cwd = typeof session?.header?.cwd === 'string'
+        ? session.header.cwd
+        : (typeof session?.cwd === 'string' ? session.cwd : '')
+      if (cwd !== '') roots.push(resolve(cwd))
     } catch {
-      // 没有权限文件：默认「工作区内修改」。
-      return 'workspace'
+      // 会话服务不在（只跑 Host 的精简装配）：留给下一档
     }
+    try {
+      const registry = ctx.get('workspaceRegistry')
+      const owned = typeof registry?.list === 'function'
+        ? registry.list().find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sessionId))
+        : undefined
+      if (typeof owned?.path === 'string' && owned.path !== '') roots.push(resolve(owned.path))
+    } catch {
+      // 注册表不可用：只留 header 的 cwd
+    }
+    return [...new Set(roots)]
   }
 
-  function writeSshAccess(mode) {
-    mkdirSync(sshDir, { recursive: true })
-    writeFileSync(sshAccessPath(), `${JSON.stringify({ mode })}\n`)
+  /** 本进程注册表里的工作区目录：默认工作区排第一，随后按注册表顺序去重。 */
+  function workspaceDirsLocal() {
+    const dirs = []
+    try {
+      const state = parseJsonObject(readFileSync(join(dshHomeDir(), 'storages', 'workspace.json'), 'utf8'))
+      const table = state?.tables?.workspaces ?? {}
+      const order = Array.isArray(state?.global?.workspaceIds) ? state.global.workspaceIds : []
+      for (const id of [state?.global?.defaultWorkspaceId, ...order, ...Object.keys(table)]) {
+        const path = typeof id === 'string' ? table[id]?.path : undefined
+        if (typeof path === 'string' && path !== '') dirs.push(resolve(path))
+      }
+    } catch {
+      // 注册表还没写出来：空清单，由调用方决定报错还是兜底。
+    }
+    return [...new Set(dirs)]
   }
+
+  /** 注册表缓存：新建工作区后三秒内自动跟上，不必每个 sftp 请求都读一次盘。 */
+  let sshRootsCache = { at: 0, dirs: [] }
+
+  /**
+   * 前两档允许的范围：注册表里的**每一个**工作区目录，而不只是默认那个。
+   * 会话的 cwd 是它自己所属的工作区，常常和默认工作区并列（例如 `vertax-work/priest-batch`）。
+   * @returns 去重后的绝对目录列表，第一个恒为默认工作区
+   */
+  function sshWorkspaceRoots() {
+    const now = Date.now()
+    if (sshRootsCache.dirs.length > 0 && now - sshRootsCache.at < 3000) return sshRootsCache.dirs
+    const dirs = [resolve(sshHomeDir())]
+    try {
+      const state = parseJsonObject(readFileSync(join(dshHomeDir(), 'storages', 'workspace.json'), 'utf8'))
+      const table = state?.tables?.workspaces ?? {}
+      const order = Array.isArray(state?.global?.workspaceIds) ? state.global.workspaceIds : []
+      for (const id of [...order, ...Object.keys(table)]) {
+        const path = typeof id === 'string' ? table[id]?.path : undefined
+        if (typeof path === 'string' && path !== '') dirs.push(resolve(path))
+      }
+    } catch {
+      // 注册表还没写出来：只放开默认工作区，行为与旧版一致。
+    }
+    const seen = new Set()
+    const out = []
+    for (const dir of dirs) {
+      const key = dir.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(dir)
+    }
+    sshRootsCache = { at: now, dirs: out }
+    return out
+  }
+
+  /** `target` 是否落在 `root` 内（含 root 自身）；Windows 路径按大小写不敏感比。 */
+  function insideRoot(target, root) {
+    const t = target.toLowerCase()
+    const r = root.toLowerCase()
+    return t === r || t.startsWith(`${r}${sep}`)
+  }
+
+  /**
+   * 前两档的虚拟根 `/`：所有工作区的公共父目录，面包屑用它显示绝对路径。
+   * 工作区跨盘时退回默认工作区本身（范围校验仍按每个工作区逐个判断）。
+   * @returns 虚拟根对应的真实目录
+   */
+  function sshScopeHome() {
+    const dirs = sshWorkspaceRoots()
+    let base = dirs[0]
+    for (const dir of dirs.slice(1)) {
+      let covers = false
+      while (true) {
+        if (insideRoot(dir, base)) { covers = true; break }
+        const up = dirname(base)
+        if (up === base) break
+        base = up
+      }
+      if (!covers) return dirs[0]
+    }
+    return base
+  }
+
+  /** 没有权限文件时默认「工作区内修改」。 */
+  const readSshAccess = () => normalizeSshAccess(readSshJson(sshAccessPath())?.mode)
+  const writeSshAccess = (mode) => writeSshJson(sshAccessPath(), { mode })
 
   /** 正在连着的 SFTP 会话在下一次请求时就按新一档走，不需要断开重连。 */
   sshAccess = readSshAccess()
@@ -1504,10 +1772,8 @@ export function apply(ctx, config = {}) {
     } else full = join(sshHomeDir(), text)
     const target = resolve(full)
     if (sshAccess !== 'full') {
-      const home = resolve(sshHomeDir())
-      const lowered = target.toLowerCase()
-      const homeLowered = home.toLowerCase()
-      if (lowered !== homeLowered && !lowered.startsWith(`${homeLowered}${sep}`)) {
+      const roots = sshWorkspaceRoots()
+      if (!roots.some((root) => insideRoot(target, root))) {
         throw sshError('sftp/denied', '这个路径不在允许范围内')
       }
     }
@@ -1516,7 +1782,7 @@ export function apply(ctx, config = {}) {
 
   /** 回给客户端的路径：主目录显示成 `/`，边界外才给完整路径。 */
   function sftpVirtualPath(real) {
-    const home = resolve(sshHomeDir())
+    const home = resolve(sshScopeHome())
     const rel = relative(home, real)
     if (rel === '') return '/'
     if (!rel.startsWith('..') && !isAbsolute(rel)) return `/${rel.split(sep).join('/')}`
@@ -1559,15 +1825,27 @@ export function apply(ctx, config = {}) {
 
     const entryOf = (handle) => handles.get(handle.toString())
 
-    sftp.on('OPEN', (reqid, filename, pflags) => {
-      if (wantsWrite(pflags) && !writable()) { sftp.status(reqid, DENIED); return }
-      let path
+    /** 路径解析：越界或非法直接回 DENIED，调用方拿 `undefined` 就收手。 */
+    const realPathOf = (reqid, filename) => {
       try {
-        path = sftpRealPath(filename)
+        return sftpRealPath(filename)
       } catch {
         sftp.status(reqid, DENIED)
-        return
+        return undefined
       }
+    }
+
+    /** 写操作的前置：不可写回 DENIED，路径非法也回 DENIED，剩下的交给 `run`。 */
+    const onWrite = (reqid, filename, run) => {
+      if (!writable()) { sftp.status(reqid, DENIED); return }
+      const path = realPathOf(reqid, filename)
+      if (path !== undefined) run(path)
+    }
+
+    sftp.on('OPEN', (reqid, filename, pflags) => {
+      if (wantsWrite(pflags) && !writable()) { sftp.status(reqid, DENIED); return }
+      const path = realPathOf(reqid, filename)
+      if (path === undefined) return
       fsp.open(path, openFlag(pflags)).catch((error) => {
         // `r+` 只在文件已存在时成立；OpenSSH 的 scp 先 `CREAT` 打开，新文件要退回 `w` 建出来。
         if (error?.code === 'ENOENT' && openFlag(pflags) === 'r+') return fsp.open(path, 'w')
@@ -1614,13 +1892,8 @@ export function apply(ctx, config = {}) {
     })
 
     sftp.on('OPENDIR', (reqid, filename) => {
-      let path
-      try {
-        path = sftpRealPath(filename)
-      } catch {
-        sftp.status(reqid, DENIED)
-        return
-      }
+      const path = realPathOf(reqid, filename)
+      if (path === undefined) return
       fsp.readdir(path, { withFileTypes: true }).then((list) => {
         seq += 1
         handles.set(String(seq), { kind: 'dir', path, names: list.map((item) => item.name), at: 0 })
@@ -1647,13 +1920,8 @@ export function apply(ctx, config = {}) {
     })
 
     const statOf = (method) => (reqid, filename) => {
-      let path
-      try {
-        path = sftpRealPath(filename)
-      } catch {
-        sftp.status(reqid, DENIED)
-        return
-      }
+      const path = realPathOf(reqid, filename)
+      if (path === undefined) return
       fsp[method](path).then((stats) => sftp.attrs(reqid, SFTP_ATTRS(stats))
       ).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
     }
@@ -1668,64 +1936,34 @@ export function apply(ctx, config = {}) {
     })
 
     sftp.on('REALPATH', (reqid, filename) => {
-      let path
-      try {
-        path = sftpRealPath(filename)
-      } catch {
-        sftp.status(reqid, DENIED)
-        return
-      }
+      const path = realPathOf(reqid, filename)
+      if (path === undefined) return
       const virtual = sftpVirtualPath(path)
       sftp.name(reqid, [{ filename: virtual, longname: virtual, attrs: {} }])
     })
 
-    sftp.on('REMOVE', (reqid, filename) => {
-      if (!writable()) { sftp.status(reqid, DENIED); return }
-      try {
-        fsp.unlink(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
-      } catch {
-        sftp.status(reqid, DENIED)
-      }
-    })
+    sftp.on('REMOVE', (reqid, filename) => onWrite(reqid, filename, (path) => {
+      fsp.unlink(path).then(() => sftp.status(reqid, 0)).catch((error) => sftp.status(reqid, error?.code === 'ENOENT' ? MISSING : FAILURE))
+    }))
 
-    sftp.on('RMDIR', (reqid, filename) => {
-      if (!writable()) { sftp.status(reqid, DENIED); return }
-      try {
-        fsp.rmdir(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
-      } catch {
-        sftp.status(reqid, DENIED)
-      }
-    })
+    sftp.on('RMDIR', (reqid, filename) => onWrite(reqid, filename, (path) => {
+      fsp.rmdir(path).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+    }))
 
-    sftp.on('MKDIR', (reqid, filename) => {
-      if (!writable()) { sftp.status(reqid, DENIED); return }
-      try {
-        fsp.mkdir(sftpRealPath(filename)).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
-      } catch {
-        sftp.status(reqid, DENIED)
-      }
-    })
+    sftp.on('MKDIR', (reqid, filename) => onWrite(reqid, filename, (path) => {
+      fsp.mkdir(path).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
+    }))
 
     sftp.on('RENAME', (reqid, from, to) => {
       if (!writable()) { sftp.status(reqid, DENIED); return }
-      try {
-        const source = sftpRealPath(from)
-        const target = sftpRealPath(to)
-        fsp.rename(source, target).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
-      } catch {
-        sftp.status(reqid, DENIED)
-      }
+      const source = realPathOf(reqid, from)
+      if (source === undefined) return
+      const target = realPathOf(reqid, to)
+      if (target === undefined) return
+      fsp.rename(source, target).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
     })
 
-    sftp.on('SETSTAT', (reqid, filename, attrs) => {
-      if (!writable()) { sftp.status(reqid, DENIED); return }
-      let path
-      try {
-        path = sftpRealPath(filename)
-      } catch {
-        sftp.status(reqid, DENIED)
-        return
-      }
+    sftp.on('SETSTAT', (reqid, filename, attrs) => onWrite(reqid, filename, (path) => {
       const steps = []
       if (attrs?.mode !== undefined) steps.push(fsp.chmod(path, attrs.mode))
       if (attrs?.size !== undefined) steps.push(fsp.truncate(path, attrs.size))
@@ -1733,7 +1971,7 @@ export function apply(ctx, config = {}) {
         steps.push(fsp.utimes(path, attrs.atime ?? attrs.mtime ?? 0, attrs.mtime ?? attrs.atime ?? 0))
       }
       Promise.all(steps).then(() => sftp.status(reqid, 0)).catch(() => sftp.status(reqid, FAILURE))
-    })
+    }))
 
     sftp.on('FSETSTAT', (reqid, handle, attrs) => {
       const entry = entryOf(handle)
@@ -1888,13 +2126,24 @@ export function apply(ctx, config = {}) {
     return sshSnapshot()
   }
 
+  /** 节点记录 + 连接方式检查：命中返回 `{ entry }`，否则 `{ code, reason }`（reason 已经是给用户看的一句话）。 */
+  function peerForAccess(id) {
+    const entry = typeof id === 'string' ? peerById(id) : undefined
+    if (entry === undefined) return { code: 'ssh/unknown-peer', reason: '对端记录不存在' }
+    if (peerModeOff(entry)) {
+      return {
+        code: 'ssh/mode-off',
+        reason: modeOfPeer(entry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问',
+      }
+    }
+    return { entry }
+  }
+
   /** 问对端要一份状态：走同一把共享密钥，插件端口而不是 sshd 端口。 */
   async function sshPeerStatus(id) {
-    const peerEntry = typeof id === 'string' ? peerById(id) : undefined
-    if (peerEntry === undefined) return { reachable: false, reason: '对端记录不存在' }
-    if (peerModeOff(peerEntry)) {
-      return { reachable: false, reason: modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问' }
-    }
+    const gate = peerForAccess(id)
+    if (gate.entry === undefined) return { reachable: false, reason: gate.reason }
+    const peerEntry = gate.entry
     const url = upstreamUrl(peerEntry, '/remote-peers/ssh/status')
     try {
       const response = await fetch(url, { headers: peerHeaders(peerEntry), signal: AbortSignal.timeout(6000) })
@@ -1906,6 +2155,8 @@ export function apply(ctx, config = {}) {
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
         access: normalizeSshAccess(body?.access),
+        // 对端的平台决定「完全权限」下的初始位置：Windows 列盘符，其余从根目录开始。
+        platform: typeof body?.platform === 'string' ? body.platform : '',
       }
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
@@ -1913,22 +2164,85 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 一键检测 SSH：先问对端开没开，开了再建连读一次 SSH 横幅。
-   * 两段各自失败给不同原因，面板才能分开显示「未开启」和「不通」。
+   * 一键检测「远程访问」：四步依次跑，任一步不过就停在那一步，前面的结果原样带回。
+   * 1 对端开关 → 2 命令通道（真发一条 hello）→ 3 文件通道（开 sftp）→ 4 目录读取。
+   * 说是「检测」，其实就是最小的一串真实操作：能跑通，用户点「进入」就不会卡在任何一步。
    */
   async function sshProbePeer(id) {
+    const steps = []
+    /** 记一步并回「是否通过」；后续全用它的返回值决定要不要继续。 */
+    const step = (stepId, label, state, detail) => {
+      steps.push({ id: stepId, label, state, detail: detail === undefined ? '' : String(detail) })
+      return state === 'ok'
+    }
+    const failureOf = (error) => (error instanceof Error ? error.message : String(error))
+    /** 停在哪一步：前三步的失败共用同一个形状。 */
+    const failAt = (reason, extra = {}) => ({ reachable: true, running: true, usable: false, reason: String(reason), steps, ...extra })
+
+    const gate = peerForAccess(id)
+    if (gate.entry === undefined) {
+      step('enabled', '对端已开启', 'fail', gate.reason)
+      return { reachable: false, running: false, usable: false, reason: gate.reason, steps }
+    }
+
+    // 1. 对端开关
     const status = await sshPeerStatus(id)
-    if (status.reachable !== true) return { reachable: false, reason: status.reason }
-    if (status.running !== true) return { reachable: true, running: false }
-    const peerEntry = peerById(id)
+    if (status.reachable !== true) {
+      const reason = String(status.reason ?? '对端不可达')
+      step('enabled', '对端已开启', 'fail', reason)
+      return { reachable: false, running: false, usable: false, reason, steps }
+    }
+    if (status.running !== true) {
+      const reason = '对端没有打开这个开关'
+      step('enabled', '对端已开启', 'fail', reason)
+      return { reachable: true, running: false, usable: false, reason, steps }
+    }
+    const reached = { port: status.port, access: status.access }
+    step('enabled', '对端已开启', 'ok', `端口 ${status.port}`)
+
+    // 2~4 都跑在同一条临时会话上，跑完无论成败都关掉，不留常驻连接。
+    let sessionId = ''
     try {
-      const target = peerEntry.via === 'gateway'
-        ? await ensurePortForward(peerEntry, status.port)
-        : { host: peerEntry.host, port: status.port }
-      const banner = await probeSshBanner(target.host, target.port)
-      return { reachable: true, running: true, usable: true, port: status.port, access: status.access, banner }
-    } catch (error) {
-      return { reachable: true, running: true, usable: false, reason: String(error instanceof Error ? error.message : error) }
+      // 2. 命令通道：建连本身就是一步，再真发一条 hello 确认对端能执行。
+      try {
+        sessionId = (await sshConnect({ id })).sessionId
+      } catch (error) {
+        step('hello', '命令通道', 'fail', failureOf(error))
+        return failAt(failureOf(error), reached)
+      }
+      try {
+        const alive = await sshExec({ sessionId })
+        const echoed = String(alive?.stdout ?? '')
+        if (!echoed.includes('dsh-alive')) throw new Error(`hello 没有回包：${echoed.slice(0, 60) || '空响应'}`)
+        step('hello', '命令通道', 'ok', `${alive.elapsedMs ?? 0}ms`)
+      } catch (error) {
+        step('hello', '命令通道', 'fail', failureOf(error))
+        return failAt(failureOf(error), reached)
+      }
+
+      // 3. 文件通道：能在同一条连接上开出 sftp，说明对端的文件通道确实挂着。
+      const session = sshSessionOf(sessionId)
+      let sftp
+      try {
+        sftp = await sftpOf(session)
+      } catch (error) {
+        step('sftp', '文件通道', 'fail', failureOf(error))
+        return failAt(failureOf(error), reached)
+      }
+      step('sftp', '文件通道', 'ok', '')
+
+      // 4. 目录读取：通道开得出来不代表能读，这里真读一次根路径。
+      try {
+        const root = await sftpCall(sftp, 'realpath', ['/'], 10_000)
+        step('sftp-hello', '目录读取', 'ok', String(root?.filename ?? '/'))
+      } catch (error) {
+        step('sftp-hello', '目录读取', 'fail', failureOf(error))
+        return failAt(failureOf(error), reached)
+      }
+
+      return { reachable: true, running: true, usable: true, steps, ...reached }
+    } finally {
+      if (sessionId !== '') sshClose(sessionId)
     }
   }
 
@@ -1978,11 +2292,9 @@ export function apply(ctx, config = {}) {
 
   /** 建立一条 SSH 会话，成功后由 Host 常驻持有（面板随后用它发保活命令）。 */
   async function sshConnect(payload) {
-    const peerEntry = typeof payload?.id === 'string' ? peerById(payload.id) : undefined
-    if (peerEntry === undefined) throw sshError('ssh/unknown-peer', '对端记录不存在')
-    if (peerModeOff(peerEntry)) {
-      throw sshError('ssh/mode-off', modeOfPeer(peerEntry) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问')
-    }
+    const gate = peerForAccess(payload?.id)
+    if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
+    const peerEntry = gate.entry
     const reported = await sshPeerStatus(peerEntry.id)
     if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
     if (reported.running !== true) throw sshError('ssh/peer-off', '对端没有开启节点 SSH：请在那边打开开关，这边就能直接连上')
@@ -2022,8 +2334,21 @@ export function apply(ctx, config = {}) {
       throw sshError('ssh/connect-failed', error instanceof Error ? error.message : String(error))
     }
     const sessionId = `ssh-${randomBytes(6).toString('hex')}`
-    sshSessions.set(sessionId, { client, peerId: peerEntry.id, startedAt: Date.now(), fingerprint })
-    client.on('close', () => sshSessions.delete(sessionId))
+    // 对端的文件权限档随会话记下来：SFTP 怎么浏览、哪些动作能出现，全由它决定（范围本身仍由对端拦截）。
+    const session = {
+      client,
+      peerId: peerEntry.id,
+      remoteAccess: normalizeSshAccess(reported.access),
+      remotePlatform: typeof reported.platform === 'string' ? reported.platform : '',
+      startedAt: Date.now(),
+      fingerprint,
+    }
+    sshSessions.set(sessionId, session)
+    // sftp 通道挂在同一条 SSH 连接上：SSH 连上就等于同时有了 SFTP，没有单独的开关。
+    client.on('close', () => {
+      sshSessions.delete(sessionId)
+      dropSftpChannel(sessionId)
+    })
     logger.info('remote-peers: SSH 会话已建立 %s → %s:%d', peerEntry.id, target.host, target.port)
     return {
       sessionId,
@@ -2031,15 +2356,21 @@ export function apply(ctx, config = {}) {
       host: target.host,
       port: target.port,
       fingerprint,
+      access: session.remoteAccess,
       startedAt: Date.now(),
     }
   }
 
+  /** 会话取用：不在就明确回「已断开」，不留下 undefined 往下传。 */
+  function sshSessionOf(sessionId) {
+    const session = sshSessions.get(typeof sessionId === 'string' ? sessionId : '')
+    if (session === undefined) throw sshError('ssh/no-session', '这个 SSH 会话已经断开，请重新连接')
+    return session
+  }
+
   /** 保活命令：默认 `echo dsh-alive`，走 exec 通道，带回输出与耗时。 */
   async function sshExec(payload) {
-    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
-    const session = sshSessions.get(sessionId)
-    if (session === undefined) throw sshError('ssh/no-session', '这个 SSH 会话已经断开，请重新连接')
+    const session = sshSessionOf(payload?.sessionId)
     const command = typeof payload?.command === 'string' && payload.command.trim() !== '' ? payload.command.trim() : 'echo dsh-alive'
     const started = Date.now()
     return await new Promise((resolve, reject) => {
@@ -2074,6 +2405,541 @@ export function apply(ctx, config = {}) {
         })
       })
     })
+  }
+
+  // ── SFTP 客户端：挂在节点 SSH 的同一条连接上 ───────────────────────────────
+  // 对端服务端本来就把 sftp 子系统接在同一条 SSH 连接里（`session.on('sftp')`），
+  // 所以这边不建第二条连接、也不要单独的开关：SSH 连上，SFTP 就已经在。
+  // 浏览范围完全由**对端**的 `ssh/access` 决定（readonly/workspace 锁在工作区根、full 放开整台机器）；
+  // 本机这一侧只做路径形态校验，避免把本机路径当成对端路径发过去。
+
+  const SFTP_DIR_TTL = 10_000
+  const SFTP_DIR_MAX = 16
+  const sftpDirCache = new Map()
+  const sftpFlights = new Map()
+
+  /** 会话内的复合键（会话 + 路径）：目录缓存与上传句柄都按会话分组，断开时整组丢掉。 */
+  const sessionKeyOf = (sessionId, path) => `${sessionId}\n${path}`
+
+  /** 属性里的文件类型是目录？`& 0o170000` 只留类型位。 */
+  const isDirMode = (mode) => (Number(mode ?? 0) & 0o170000) === 0o040000
+
+  function dropSftpChannel(sessionId) {
+    const session = sshSessions.get(sessionId)
+    if (session !== undefined) session.sftpMessage = undefined
+    for (const key of [...sftpDirCache.keys()]) {
+      if (key.startsWith(`${sessionId}\n`)) sftpDirCache.delete(key)
+    }
+    dropSftpPuts(sessionId)
+  }
+
+  /** 失败码翻成人话：2 不存在、3 权限不足，其余算通用失败，前端不用看数字。带上路径，方便判断是哪一段不对。 */
+  function sftpFailureOf(error, path) {
+    const at = typeof path === 'string' && path !== '' ? `：${path}` : ''
+    const code = Number(error?.code ?? 0)
+    if (code === 2) return sshError('ssh/sftp-missing', `对端上没有这个路径${at}`)
+    if (code === 3) return sshError('ssh/sftp-denied', `对端权限不允许访问这个路径${at}`)
+    return sshError('ssh/sftp-failed', error instanceof Error ? error.message : String(error))
+  }
+
+  /** 某个写操作自己的失败说法；不是通用通道失败就原样抛回去。 */
+  function sftpReword(error, code, message) {
+    if (error?.code === 'ssh/sftp-failed') throw sshError(code, message)
+    throw error
+  }
+
+  /** 一条 SSH 会话上的 sftp 通道：第一次用到才开，通道断了就丢掉缓存，下次重开。 */
+  function sftpOf(session) {
+    if (session.sftpMessage !== undefined) return session.sftpMessage
+    const message = new Promise((resolve, reject) => {
+      session.client.sftp((error, sftp) => {
+        if (error !== undefined && error !== null) {
+          reject(sshError('ssh/sftp-failed', `对端没有开 SFTP 通道：${error.message}`))
+          return
+        }
+        sftp.on('close', () => {
+          if (session.sftpMessage === message) session.sftpMessage = undefined
+        })
+        resolve(sftp)
+      })
+    })
+    session.sftpMessage = message
+    message.catch(() => { if (session.sftpMessage === message) session.sftpMessage = undefined })
+    return message
+  }
+
+  /** 统一的 sftp 回调包装：带超时，并把错误码换成带 code 的 sshError。 */
+  function sftpCall(sftp, method, args, timeoutMs = 15_000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(sshError('ssh/sftp-timeout', `${method} ${Math.round(timeoutMs / 1000)} 秒没有返回`)), timeoutMs)
+      sftp[method](...args, (error, ...rest) => {
+        clearTimeout(timer)
+        if (error !== undefined && error !== null) {
+          reject(sftpFailureOf(error, args[0]))
+          return
+        }
+        resolve(rest.length <= 1 ? rest[0] : rest)
+      })
+    })
+  }
+
+  /** 对端文件在「本机副本」里的稳定来源键：与 HTTP 下载共用一套落盘目录。 */
+  const sftpSourceOf = (path) => `sftp://${path}`
+
+  /**
+   * 整目录一次读完（对端 `READDIR` 是 32 条一批，ssh2 会一直收到 EOF），
+   * 按 offset/limit 切片返回：前端翻页不必每次重新拉整目录。
+   */
+  async function sftpReadDir(session, sessionId, path) {
+    const key = sessionKeyOf(sessionId, path)
+    const cached = sftpDirCache.get(key)
+    if (cached !== undefined && Date.now() - cached.at < SFTP_DIR_TTL) return cached.entries
+    const sftp = await sftpOf(session)
+    const list = await sftpCall(sftp, 'readdir', [path])
+    const entries = (Array.isArray(list) ? list : [])
+      .map((item) => sftpEntryOf(path, item))
+      .filter((item) => item.name !== '')
+      .sort((left, right) => (left.directory === right.directory
+        ? left.name.localeCompare(right.name, 'zh-Hans-CN')
+        : left.directory ? -1 : 1))
+    sftpDirCache.set(key, { at: Date.now(), entries })
+    // 超出上限就丢最早写进来的那条（Map 保留插入顺序，TTL 已经挡住过期项）。
+    if (sftpDirCache.size > SFTP_DIR_MAX) {
+      const oldest = sftpDirCache.keys().next().value
+      if (oldest !== undefined) sftpDirCache.delete(oldest)
+    }
+    return entries
+  }
+
+  async function sshSftpList(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    const sessionId = String(payload.sessionId)
+    const path = sftpPathOf(payload?.path ?? '/')
+    const offset = Number.isFinite(Number(payload?.offset)) ? Math.max(0, Number(payload.offset)) : 0
+    const limit = Number.isFinite(Number(payload?.limit)) ? Math.min(Math.max(1, Number(payload.limit)), 2000) : 500
+    const entries = await sftpReadDir(session, sessionId, path)
+    return {
+      sessionId,
+      path,
+      parent: sftpParentOf(path),
+      access: session.remoteAccess ?? 'workspace',
+      total: entries.length,
+      offset,
+      entries: entries.slice(offset, offset + limit),
+      truncated: offset + limit < entries.length,
+    }
+  }
+
+  async function sshSftpStat(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    const sftp = await sftpOf(session)
+    const path = sftpPathOf(payload?.path)
+    const stats = await sftpCall(sftp, 'lstat', [path])
+    return {
+      path,
+      access: session.remoteAccess ?? 'workspace',
+      directory: isDirMode(stats?.mode),
+      size: Number(stats?.size ?? 0),
+      mtime: Number(stats?.mtime ?? 0) * 1000,
+      mode: Number(stats?.mode ?? 0),
+    }
+  }
+
+  /** 写盘前的临时文件清理：上次崩溃留下的 `.crdownload` 先挪走，免得占着同名目录。 */
+  function clearStaging(dir) {
+    for (const name of safeReaddir(dir)) {
+      if (!name.endsWith('.crdownload')) continue
+      try { rmSync(join(dir, name), { force: true }) } catch { /* 删不掉就算了，别盖住真正的失败 */ }
+    }
+  }
+
+  /** SFTP 读流 → 本机目标文件；边写边记进度，取消时整条读流断掉。 */
+  async function writeSftpToDisk(sftp, path, target, entry, signal) {
+    const out = createWriteStream(target)
+    try {
+      const source = sftp.createReadStream(path, { highWaterMark: 64 * 1024 })
+      // `pipeline` 自己会等 finish、并在任一端出错时把它们一起 destroy；
+      // 不要在它之后再挂 `once(out,'finish')` —— 那时事件早就发过了，会永远等不到。
+      await pipeline(source, async function* (chunks) {
+        for await (const chunk of chunks) {
+          if (signal.aborted) throw abortedError()
+          entry.loaded += chunk.byteLength
+          yield chunk
+        }
+      }, out)
+    } catch (error) {
+      out.destroy()
+      throw error
+    }
+  }
+
+  /**
+   * 起一条 SFTP 副本任务：已有副本直接复用，正在取就并到同一条。
+   * 「打开」与「下载」共用它，所以同一文件只会取一次。
+   */
+  function startSftpCopy(session, path, action = '下载') {
+    const source = sftpSourceOf(path)
+    const key = `${session.peerId}|${source}`
+    const local = localCopyPathOf(session.peerId, source)
+    if (hasLocalCopy(local)) return { key, local, reused: true, entry: undefined, promise: Promise.resolve(local) }
+    const running = sftpFlights.get(key)
+    if (running !== undefined) return { key, local, reused: false, entry: liveTransfers.get(key), promise: running }
+    const controller = new AbortController()
+    const entry = {
+      key,
+      peerId: session.peerId,
+      path: source,
+      name: basenameOf(path),
+      loaded: 0,
+      total: 0,
+      startedAt: Date.now(),
+      phase: 'downloading',
+      localPath: local,
+      abort: () => controller.abort(),
+    }
+    liveTransfers.set(key, entry)
+    const promise = (async () => {
+      const sftp = await sftpOf(session)
+      const stats = await sftpCall(sftp, 'lstat', [path])
+      if (isDirMode(stats?.mode)) throw sshError('ssh/sftp-is-directory', '这个路径是目录，不能下载')
+      entry.total = Number(stats?.size ?? 0)
+      const dir = dirnameOf(local)
+      mkdirSync(dir, { recursive: true })
+      clearStaging(dir)
+      const staging = join(dir, `dsh-${randomBytes(4).toString('hex')}.crdownload`)
+      try {
+        await writeSftpToDisk(sftp, path, staging, entry, controller.signal)
+        if (existsSync(local)) rmSync(local, { force: true })
+        renameSync(staging, local)
+      } catch (error) {
+        try { rmSync(staging, { force: true }) } catch { /* 删不掉就留着，别盖住原始失败 */ }
+        throw error
+      }
+      return local
+    })().then((result) => {
+      hostDiag(`${action} done ${result} ${String(entry.loaded)}`)
+      dropTransfer(key)
+      sftpFlights.delete(key)
+      return result
+    }).catch((error) => {
+      sftpFlights.delete(key)
+      dropTransfer(key)
+      if (isAbortError(error)) {
+        hostDiag(`${action} cancelled ${path}`)
+      } else {
+        hostDiag(`${action} failed ${path}: ${String(error?.message ?? error)}`)
+        entry.phase = 'failed'
+        entry.failure = String(error?.message ?? error)
+        entry.loaded = 0
+        liveTransfers.set(key, entry)
+        setTimeout(() => { if (entry.phase === 'failed') dropTransfer(key) }, 6000)
+      }
+      throw error
+    })
+    promise.catch(() => {})
+    sftpFlights.set(key, promise)
+    hostDiag(`${action} start ${path} -> ${local}`)
+    return { key, local, reused: false, entry, promise }
+  }
+
+  /** 下载到本机副本目录并当场回状态；已有副本一次字节都不取。 */
+  async function sshSftpDownload(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    const path = sftpPathOf(payload?.path)
+    // 先确认是不是文件：目录进了队列，前端会先看到「开始下载」再报失败。
+    const sftp = await sftpOf(session)
+    const stats = await sftpCall(sftp, 'lstat', [path])
+    if (isDirMode(stats?.mode)) {
+      throw sshError('ssh/sftp-is-directory', '这个路径是目录，不能下载')
+    }
+    const started = startSftpCopy(session, path, '下载')
+    return {
+      key: started.key,
+      sessionId: String(payload.sessionId),
+      path,
+      localPath: started.local,
+      phase: started.reused ? 'done' : 'downloading',
+      reused: started.reused,
+      total: started.entry?.total ?? Number(stats?.size ?? 0),
+      loaded: started.entry?.loaded ?? 0,
+    }
+  }
+
+  /** 清掉某个目录的读缓存：写操作做完，下一次列目录必须命中真实盘。 */
+  function invalidateSftpDir(sessionId, path) {
+    sftpDirCache.delete(sessionKeyOf(sessionId, path))
+  }
+
+  /**
+   * 权限由对端说了算、而且随时可能被改：每次开面板/列根位置都刷一次，别拿建连时的旧档当准。
+   * 刷不到就沿用建连时记下的值。
+   */
+  async function refreshRemoteAccess(session) {
+    try {
+      const reported = await sshPeerStatus(session.peerId)
+      if (reported.reachable === true) {
+        if (typeof reported.access === 'string') session.remoteAccess = normalizeSshAccess(reported.access)
+        if (typeof reported.platform === 'string' && reported.platform !== '') session.remotePlatform = reported.platform
+      }
+    } catch {
+      // 刷不到就沿用建连时记下的档。
+    }
+    return session.remoteAccess ?? 'workspace'
+  }
+
+  /** 面板要的会话视图：权限每开一次都向对端重取，别拿建连时的旧档当准。 */
+  async function sftpViewOf(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    return {
+      session,
+      sessionId: String(payload.sessionId),
+      access: await refreshRemoteAccess(session),
+      platform: session.remotePlatform ?? '',
+    }
+  }
+
+  /** 一条会话的 SFTP 概况：面板据此决定「能不能浏览、能不能下载、能不能改」。 */
+  async function sshSftpSnapshot(payload) {
+    const view = await sftpViewOf(payload)
+    return {
+      sessionId: view.sessionId,
+      peerId: view.session.peerId,
+      access: view.access,
+      platform: view.platform,
+      writable: view.access !== 'readonly',
+      root: '/',
+      channel: view.session.sftpMessage !== undefined,
+    }
+  }
+
+  /** 对端路径统一成 `/` 分隔、去掉末尾分隔符（对端返回的常是 Windows 反斜杠）。 */
+  const normalizeRemotePath = (value) => String(value ?? '').replace(/\\/gu, '/').replace(/[\\/]+$/u, '')
+
+  /** 远端路径是否落在另一条远端路径里（含自身）；远端 Windows 路径大小写不敏感。 */
+  function insideRemotePath(target, root) {
+    const deep = target.toLowerCase()
+    const base = root.toLowerCase()
+    return deep === base || deep.startsWith(`${base}/`)
+  }
+
+  /**
+   * 问对端要它的目录清单，以及（给了会话 id 时）这条会话自己的两档目录。
+   * 对端在自己的进程里跑 `resolveDshHome()` / `sessions` / `workspaceRegistry`，
+   * 所以自定义 `DSH_HOME` 与会话归属都在源头算准，发起端只负责校验目录是否存在。
+   * 问不到就报错：路径清单只能来自对端进程，发起端不猜。
+   * @param peerEntry - 节点记录（插件端口与共享密钥都在里面）
+   * @param dshSessionId - DSH 的会话 id；节点页传空串
+   * @returns 对端的 `dirs` 与 `sessionDirs`
+   */
+  async function sshPeerRoots(peerEntry, dshSessionId) {
+    const query = typeof dshSessionId === 'string' && dshSessionId !== ''
+      ? `?sessionId=${encodeURIComponent(dshSessionId)}`
+      : ''
+    let body = null
+    try {
+      const response = await fetch(upstreamUrl(peerEntry, `/remote-peers/roots${query}`), {
+        headers: peerHeaders(peerEntry),
+        signal: AbortSignal.timeout(6000),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      body = await response.json()
+    } catch (error) {
+      throw sshError('ssh/sftp-roots', `问不到对端的目录清单：${error instanceof Error ? error.message : error}`)
+    }
+    if (body?.type !== 'remote-peers/roots' || !Array.isArray(body.dirs)) {
+      throw sshError('ssh/sftp-roots', '对端回的目录清单格式不对')
+    }
+    const clean = (list) => (Array.isArray(list) ? [...new Set(list.map((path) => normalizeRemotePath(path)).filter((path) => path !== ''))] : [])
+    return { dirs: clean(body.dirs), sessionDirs: clean(body.sessionDirs) }
+  }
+
+  /** 对端上这个路径真的在（`lstat` 成功）。 */
+  async function remoteExists(session, path) {
+    try {
+      await sftpCall(await sftpOf(session), 'lstat', [path], 10_000)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 访问根：会话页三档，节点页一档，取到第一个真实存在的目录；一档都取不到就报错。
+   * 会话页：1. 对端算出的会话 header cwd → 2. 它注册所在的工作区 → 3. 包含它们的已注册工作区
+   * （前两条目录都没了才用）→ 4. 该节点的默认工作区。
+   * 节点页：只认默认工作区。
+   * @param session - SSH 会话
+   * @param startPath - 会话自己的目录；节点页为空
+   * @param dshSessionId - DSH 的会话 id：有它才对端才知道该算哪条会话
+   * @returns 对端上真实存在的访问根
+   */
+  async function resolveRemoteHome(session, startPath, dshSessionId = '') {
+    const peer = peerById(session.peerId)
+    if (peer === undefined) throw sshError('ssh/sftp-no-root', '这个节点已经不在清单里了，读不到它的目录')
+    const remote = await sshPeerRoots(peer, dshSessionId)
+    const wanted = normalizeRemotePath(startPath)
+    const scoped = wanted !== '' || dshSessionId !== ''
+    const rank = [remote.sessionDirs[0], remote.sessionDirs[1], wanted].filter((path) => path !== '')
+    // 会话页：先是对端算出的 header cwd，再是它注册所在的工作区，最后是客户端记的 cwd。
+    for (const candidate of rank) {
+      if (await remoteExists(session, candidate)) return candidate
+    }
+    if (scoped) {
+      // 这两条都不在了：退到包含它们的已注册工作区（取最深的一条）。
+      for (const candidate of rank) {
+        const owner = remote.dirs
+          .filter((dir) => insideRemotePath(candidate, dir))
+          .sort((left, right) => right.length - left.length)[0]
+        if (owner !== undefined && await remoteExists(session, owner)) return owner
+      }
+    }
+    // 最后一档：该节点的默认工作区（节点页没有会话，直接落这里）。
+    if (remote.dirs[0] !== undefined && await remoteExists(session, remote.dirs[0])) return remote.dirs[0]
+    throw sshError('ssh/sftp-no-root', scoped
+      ? `对端既没有这个会话的目录，也没有它所属或默认的工作区：${wanted}`
+      : '对端没有可用的默认工作区：注册表里没有记下任何存在的工作区目录')
+  }
+
+  /**
+   * 文件管理器的初始位置：会话页给 `startPath`（会话自己的目录），节点页不给（落默认工作区）。
+   * 虚拟根 `/` 仍指向解析出来的这个目录；`initial` 给绝对路径，客户端直接按它加载第一屏。
+   * @param payload - RPC 参数（`sessionId`、可选的 `startPath` 与 `dshSessionId`）
+   * @returns 文件面板需要的根信息（访问根、可写性、初始路径）
+   */
+  async function sshSftpRoots(payload) {
+    const view = await sftpViewOf(payload)
+    const { sessionId, access, platform } = view
+    const home = await resolveRemoteHome(view.session, payload?.startPath, payload?.dshSessionId)
+    return {
+      sessionId,
+      access,
+      platform,
+      writable: access !== 'readonly',
+      home,
+    }
+  }
+
+  /** 写操作的两道关：会话得在、对端得不是「仅可查看」。真正落在哪儿仍由对端的范围检查拦住。 */
+  async function sftpWriterOf(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    if ((session.remoteAccess ?? 'workspace') === 'readonly') {
+      throw sshError('ssh/sftp-readonly', '对端把文件权限设成了「仅可查看」，这里不能改动文件')
+    }
+    return { session, sftp: await sftpOf(session) }
+  }
+
+  async function sshSftpMkdir(payload) {
+    const { sftp } = await sftpWriterOf(payload)
+    const path = sftpPathOf(payload?.path)
+    const parent = sftpParentOf(path)
+    try {
+      await sftpCall(sftp, 'mkdir', [path])
+    } catch (error) {
+      sftpReword(error, 'ssh/sftp-mkdir-failed', '建不了这个文件夹：同名项可能已经存在，或对端不允许')
+    }
+    invalidateSftpDir(String(payload.sessionId), parent)
+    return { path, parent }
+  }
+
+  async function sshSftpRename(payload) {
+    const { session, sftp } = await sftpWriterOf(payload)
+    const sessionId = String(payload.sessionId)
+    const from = sftpPathOf(payload?.from)
+    const to = sftpPathOf(payload?.to)
+    if (from === to) return { from, to }
+    // 先看目标在不在：SFTP 的 RENAME 在 Windows 上覆盖不了已有文件，先给一句能懂的失败。
+    let occupied = true
+    try {
+      await sftpCall(sftp, 'lstat', [to], 8000)
+    } catch (error) {
+      if (error?.code === 'ssh/sftp-missing') occupied = false
+      else throw error
+    }
+    if (occupied) throw sshError('ssh/sftp-exists', '目标位置已经有同名的项，换个名字再试')
+    try {
+      await sftpCall(sftp, 'rename', [from, to])
+    } catch (error) {
+      sftpReword(error, 'ssh/sftp-rename-failed', '改不了名字：对端不允许，或名字里有它不接受的字符')
+    }
+    invalidateSftpDir(sessionId, sftpParentOf(from))
+    invalidateSftpDir(sessionId, sftpParentOf(to))
+    return { from, to }
+  }
+
+  async function sshSftpRemove(payload) {
+    const { session, sftp } = await sftpWriterOf(payload)
+    const sessionId = String(payload.sessionId)
+    const path = sftpPathOf(payload?.path)
+    const stats = await sftpCall(sftp, 'lstat', [path])
+    const directory = isDirMode(stats?.mode)
+    try {
+      // 目录只走非递归的 rmdir：删整棵树不该是一个按钮的副作用。
+      await sftpCall(sftp, directory ? 'rmdir' : 'unlink', [path])
+    } catch (error) {
+      sftpReword(error, 'ssh/sftp-remove-failed', directory ? '删不掉这个文件夹：里面可能还有东西' : '删不掉这个文件：对端不允许')
+    }
+    invalidateSftpDir(sessionId, sftpParentOf(path))
+    return { path, directory }
+  }
+
+  /** 单块写入上限：前端按 512 KiB 切片，这里再挡一道，避免一次塞进超大 body。 */
+  const SFTP_PUT_MAX = 6 * 1024 * 1024
+  /** 正在写的上传句柄：`${sessionId}\n${path}` → `{ sftp, handle }`；一次上传跨多次 RPC，句柄留在 Host。 */
+  const sftpPutHandles = new Map()
+
+  function dropSftpPuts(sessionId) {
+    for (const [key, value] of [...sftpPutHandles]) {
+      if (!key.startsWith(`${sessionId}\n`)) continue
+      sftpPutHandles.delete(key)
+      try { value.sftp.close(value.handle, () => {}) } catch { /* 通道可能已经断了 */ }
+    }
+  }
+
+  /**
+   * 分块写一个文件：`offset` 0 表示从头（顺便截断），`last` 表示最后一块。
+   * 内容走 base64：前端在渲染进程里拿到的只有字节，没有对端文件路径可借用。
+   */
+  async function sshSftpPut(payload) {
+    const { session, sftp } = await sftpWriterOf(payload)
+    const sessionId = String(payload.sessionId)
+    const path = sftpPathOf(payload?.path)
+    const key = sessionKeyOf(sessionId, path)
+    const offset = Number.isFinite(Number(payload?.offset)) ? Math.max(0, Math.floor(Number(payload.offset))) : 0
+    const chunk = Buffer.from(typeof payload?.data === 'string' ? payload.data : '', 'base64')
+    if (chunk.length > SFTP_PUT_MAX) throw sshError('ssh/sftp-too-large', '这一块内容太大，上传被拒绝')
+    let current = offset === 0 ? undefined : sftpPutHandles.get(key)
+    if (current === undefined) {
+      // 从头写：上一轮留下的句柄先关掉，不然旧内容会留在新文件里。
+      const previous = sftpPutHandles.get(key)
+      if (previous !== undefined) {
+        sftpPutHandles.delete(key)
+        try { await sftpCall(previous.sftp, 'close', [previous.handle]) } catch { /* 旧的写句柄已经没用了 */ }
+      }
+      const handle = await sftpCall(sftp, 'open', [path, 'w'])
+      current = { sftp, handle }
+      sftpPutHandles.set(key, current)
+    }
+    if (chunk.length > 0) {
+      await sftpCall(current.sftp, 'write', [current.handle, chunk, 0, chunk.length, offset], 30_000)
+    }
+    const size = offset + chunk.length
+    if (payload?.last === true) {
+      sftpPutHandles.delete(key)
+      try { await sftpCall(current.sftp, 'close', [current.handle]) } catch { /* 写完关不掉不影响已落盘的字节 */ }
+      invalidateSftpDir(sessionId, sftpParentOf(path))
+      return { path, size, done: true }
+    }
+    return { path, size, done: false }
+  }
+
+  /** 把已经下载到本机的那份副本交给系统：`open` 用关联程序打开，`reveal` 只定位。 */
+  async function sshSftpLocal(payload) {
+    const session = sshSessionOf(payload?.sessionId)
+    const path = sftpPathOf(payload?.path)
+    const local = localCopyPathOf(session.peerId, sftpSourceOf(path))
+    if (!hasLocalCopy(local)) throw sshError('ssh/sftp-no-local', '还没有下载这份文件')
+    launchLocal(local, payload?.action === 'reveal' ? 'reveal' : 'open')
+    return { path: local, action: payload?.action === 'reveal' ? 'reveal' : 'open' }
   }
 
   /** 断开一条会话；已经断开也回 `closed:false`，前端不必为此报错。 */
@@ -2802,6 +3668,51 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
     },
   }
 
+  /**
+   * SFTP 单文件流：给渲染器直接用（预览 iframe / 原生下载都试得上）。
+   * 与 `/download` 的区别只有数据来源：这边走同一条 SSH 连接上的 sftp 通道，
+   * 范围因此跟着 SSH 的权限档走，不受 `workspaceFiles` 的会话工作区限制。
+   */
+  const sftpRoute = {
+    path: '/api/remote-peers/sftp',
+    methods: ['GET', 'HEAD'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const session = sshSessions.get(sessionId)
+      if (session === undefined) return new Response('ssh session required', { status: 404 })
+      let path
+      try {
+        path = sftpPathOf(url.searchParams.get('path') ?? '')
+      } catch (error) {
+        return new Response(String(error?.message ?? error), { status: 400 })
+      }
+      let stats
+      try {
+        const sftp = await sftpOf(session)
+        stats = await sftpCall(sftp, 'stat', [path])
+      } catch (error) {
+        const status = error?.code === 'ssh/sftp-missing' ? 404 : 403
+        return new Response(String(error?.message ?? error), { status })
+      }
+      if (isDirMode(stats?.mode)) {
+        return new Response('这个路径是目录，不能当文件读', { status: 400 })
+      }
+      const size = Number(stats?.size ?? 0)
+      const name = basenameOf(path)
+      const headers = new Headers({
+        'content-type': 'application/octet-stream',
+        'cache-control': 'private, no-store',
+        'content-length': String(size),
+        'content-disposition': `attachment; filename="${name.replace(/"/gu, '')}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      })
+      if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
+      const sftp = await sftpOf(session)
+      return new Response(Readable.toWeb(sftp.createReadStream(path)), { status: 200, headers })
+    },
+  }
+
   /** 对端一页字节：`workspaceFiles/readBytes` 的 range 窗口，multipart 回包里取第一个二进制片段。 */
   async function remoteBytesOf(peerEntry, sessionId, source, offset, length, signal) {
     const upstream = upstreamUrl(peerEntry, '/api/workspaceFiles/readBytes')
@@ -3021,7 +3932,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   }
 
   // 与通道注册同理：重载瞬间旧实例可能还没释放这条精确路由。
-  const fetchRoutes = [streamRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
+  const fetchRoutes = [streamRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, sftpRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
   const registerFetchRoute = (attempt = 0) => {
     try {
       for (const route of fetchRoutes) connection.fetch.register(route)
@@ -3067,6 +3978,22 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         port: typeof server.address() === 'object' && server.address() !== null ? server.address().port : null,
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
+      }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/roots' && method === 'GET') {
+      const dirs = workspaceDirsLocal()
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({
+        type: 'remote-peers/roots',
+        /* 这些都是**对端进程**自己的答案：`$DSH_HOME` 自定义、会话挂在哪个工作区，都在源头算清。 */
+        dshHome: dshHomeDir(),
+        dirs,
+        defaultDir: dirs[0] ?? '',
+        sessionDirs: sessionRootsLocal(sessionId),
+        platform: process.platform,
       }))
       return
     }
