@@ -74,6 +74,11 @@ export const SCROLL_SKIN = [
   /* 文字 shimmer 扫过（原生 `TextShimmer` 的两条反向关键帧，这里只做遮罩副本） */
   '@keyframes dsh-rp-shimmer { 0% { transform: translateX(-100%); }'
   + ' 66.6667%, 100% { transform: translateX(100%); } }',
+  /* 骨架呼吸：原生 `.skeletonRow` 那套（`search-skeleton`，2s 三次停靠） */
+  '@keyframes dsh-rp-skeleton { 0% { opacity: 1; } 40% { opacity: 0.6; } 80%, 100% { opacity: 1; } }',
+  /* 骨架底：原生 `--dsw-alias-bg-skeleton`，没有这个别名时退回一层淡灰 */
+  '[data-rp-skeleton] { background: var(--dsw-alias-bg-skeleton, rgba(0, 0, 0, 0.06));'
+  + ' animation: dsh-rp-skeleton 2s cubic-bezier(0.36, 0, 0.64, 1) infinite; }',
 
 ].join('\n')
 
@@ -938,6 +943,11 @@ scrollbarGutter: 'stable',
   sideScroll: { flex: 'none', overflow: 'visible', paddingBottom: 16 },
   /* 空态：原生 `.empty { padding: 16px 12px; font-size: 13px }` */
   sideEmpty: { padding: '16px 12px', fontSize: 13, lineHeight: '20px', color: T.ter },
+  /* 会话清单没到手时的骨架行：32px 高、左端对齐会话标题（9 + 16 图标槽 + 6 间距），
+     圆点与长条的底和呼吸都在 CSS 里（`[data-rp-skeleton]`，照原生 `search-skeleton`） */
+  sideSkeletonRow: { display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', height: 32, padding: '0 8px', paddingLeft: 31 },
+  sideSkeletonDot: { flex: 'none', width: 16, height: 16, borderRadius: '50%' },
+  sideSkeletonBar: { flex: 'none', width: '65%', height: 16, borderRadius: 'var(--dsw-radius-xs, 4px)' },
   /* 一组工作区（含它的会话）：原生 `.groupSection > * + * { margin-top: 2px }` */
   sideGroup: { display: 'flex', flexDirection: 'column', gap: 2 },
   /* 树行：原生 `.projectRow` / `.sessionRow` —— 32 高、md 圆角、左右 8（左侧另按层加 9+12n），

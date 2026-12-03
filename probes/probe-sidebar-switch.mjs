@@ -402,5 +402,13 @@ check('没钉的端不在左栏一级（pin 只管那一行）', ordered.join(' 
 check('切到没钉的端后左栏也接管',
   findReg('sidebar.workspaces', (descriptor) => descriptor.priority === -10) !== undefined)
 
+/** 刚切到 nvidia、镜像还停在 peer-1：画骨架，不画上一个端的旧树，也不画「暂无会话」。 */
+const pendingTree = await settle('sidebar-pending', () => findReg('sidebar.workspaces', (descriptor) => descriptor.priority === -10)
+  .renderFn({ wide: true, expandSidebar: () => {} }))
+const pendingTexts = textOf(pendingTree).join('')
+check('新端清单还没到时不画「暂无会话」', pendingTexts.includes('暂无会话') === false)
+check('新端清单还没到时画骨架', nodesWhere(pendingTree, (node) => node.props?.['data-rp-skeleton'] !== undefined).length >= 5)
+check('区域头已换成新端名', pendingTexts.includes('nvidia'))
+
 finish()
 

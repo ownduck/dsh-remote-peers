@@ -406,6 +406,8 @@ const markdownLabels = {
       archived: [],
       openSession: null,
       busy: '',
+      /** 这一轮的会话清单是否已经落地：没落地之前侧栏画骨架，不画「暂无会话」。 */
+      listed: false,
     })
     /** 侧栏渲染用的快照（浅拷贝一份，React 侧按引用判断变化）。 */
     const sidebarMirrorSnapshot = () => ({ ...SidebarMirror.state })
@@ -3098,8 +3100,8 @@ const markdownLabels = {
 
       /** 把面板已经拿到的对端投影镜像给侧栏（侧栏会话树只读这一份，不再单独请求对端）。 */
       useEffect(() => {
-        SidebarMirror.publish({ peerId: activePeer, sessions, workspaces, pinned: pinnedIds, archived: archivedIds, openSession, busy })
-      }, [activePeer, sessions, workspaces, pinnedIds, archivedIds, openSession, busy])
+        SidebarMirror.publish({ peerId: activePeer, sessions, workspaces, pinned: pinnedIds, archived: archivedIds, openSession, busy, listed })
+      }, [activePeer, sessions, workspaces, pinnedIds, archivedIds, openSession, busy, listed])
 
       /** 双击/点目录行：进入下一层，面包屑上追加一段。 */
       function fmEnter(entry) {
@@ -9779,11 +9781,16 @@ const markdownLabels = {
       useEffect(() => SidebarViewMenu.subscribe(() => setMenuOpen(SidebarViewMenu.state.open)), [])
       useEffect(() => PeerCatalog.subscribe(() => setCatalog({ ...PeerCatalog.state })), [])
 
-      const peerId = view.peerId !== '' ? view.peerId : peerIdOfPanelId(activePanelIdOf(layout))
+      /**
+       * 这一块该显示哪个端：先认左栏归属（`SIDEBAR_PEER_ID`），退回面板 id，最后才是镜像的端。
+       * 用「该显示的端」判断 ready，切端那一刻就不会先画上一个端的旧树。
+       */
+      const targetPeer = SIDEBAR_PEER_ID !== '' ? SIDEBAR_PEER_ID : peerIdOfPanelId(activePanelIdOf(layout))
+      const peerId = targetPeer !== '' ? targetPeer : view.peerId
       /** 区域头左侧的端名：备注优先，其次名字，最后 host:port（与左栏条目、底部切换器同一口径）。 */
       const peerName = peerDisplayName((Array.isArray(catalog.peers) ? catalog.peers : [])
         .find((item) => String(item.id) === peerId))
-      /** 刚切到另一个端时，镜像还停在上一个端：先不渲染旧树，显示「读取中…」等新端的镜像。 */
+      /** 镜像还是别的端（或还没来）：先画骨架，别拿上一个端的树和「暂无会话」糊上去。 */
       const ready = view.peerId !== '' && view.peerId === peerId
 
       /** 置顶/归档：对端回完整集合并广播，主面板与这里都靠广播更新，所以只需把请求发出去。 */
@@ -10006,17 +10013,27 @@ const markdownLabels = {
       } else {
         for (const node of childrenOf.get('') ?? []) sections.push({ key: node.key, rows: workspaceRows(node, 0) })
       }
-      const emptyText = !ready || view.busy === 'sessions'
-        ? '读取中…'
-        : (keyword !== ''
-          ? '无匹配结果'
-          : (archivedFilter === 'only' ? '暂无已归档会话' : '暂无会话'))
-      const body = sections.length === 0
-        ? [h('div', { key: 'empty', style: styles.sideEmpty }, emptyText)]
-        : sections.map((section, index) => h('div', {
-          key: section.key,
-          style: index === 0 ? styles.sideGroup : { ...styles.sideGroup, marginTop: 4 },
-        }, section.rows))
+      /**
+       * 会话清单还没到手（刚切端、或这一轮 `session/list` 没回来）时画骨架，不画「暂无会话」——
+       * 原生搜索结果用同一套（16px 圆点 + 65% 长条，呼吸 2s），尺寸换成会话行的 32px。
+       */
+      const sideSkeleton = [0, 1, 2, 3, 4].map((index) => h('div', {
+        key: `skeleton-${index}`,
+        style: styles.sideSkeletonRow,
+      }, h('span', { key: 'dot', style: styles.sideSkeletonDot, 'data-rp-skeleton': '' }),
+      h('span', { key: 'bar', style: styles.sideSkeletonBar, 'data-rp-skeleton': '' })))
+      const listing = ready === false || view.listed !== true || view.busy === 'sessions'
+      const emptyText = keyword !== ''
+        ? '无匹配结果'
+        : (archivedFilter === 'only' ? '暂无已归档会话' : '暂无会话')
+      const body = listing
+        ? sideSkeleton
+        : (sections.length === 0
+          ? [h('div', { key: 'empty', style: styles.sideEmpty }, emptyText)]
+          : sections.map((section, index) => h('div', {
+            key: section.key,
+            style: index === 0 ? styles.sideGroup : { ...styles.sideGroup, marginTop: 4 },
+          }, section.rows)))
 
       /** 视图选项按钮：与搜索同一排、在它右边（原生 `headerActions` 里就是这一枚）。 */
       const viewButton = h('button', {
