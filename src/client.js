@@ -9245,8 +9245,15 @@ const markdownLabels = {
                   onMouseEnter: () => setHovered('custom'),
                   onMouseLeave: () => setHovered((current) => (current === 'custom' ? '' : current)),
                 },
-                h('span', { style: styles.questionNumber, 'aria-hidden': 'true' },
-                  question.multiSelect ? null : editOutlineGlyph(12)),
+                /* 原生多选的自定义行用的是勾选框，而不是编号座：空了就是空框，
+                   打了字才填充并盖上勾（样式镜像输入，选中互斥仍走选项行）。 */
+                question.multiSelect
+                  ? h('span', { style: styles.questionCheckbox, 'aria-hidden': 'true' },
+                    h('span', { style: draft.custom !== '' ? { ...styles.questionCheckboxBox, ...styles.questionCheckboxOn } : styles.questionCheckboxBox }),
+                    draft.custom !== ''
+                      ? h('span', { style: { gridArea: '1 / 1', display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-primary-foreground, #fff)' } }, checkOutlineGlyph(12))
+                      : null)
+                  : h('span', { style: styles.questionNumber, 'aria-hidden': 'true' }, editOutlineGlyph(12)),
                 answerField(false)),
           ),
         ),
