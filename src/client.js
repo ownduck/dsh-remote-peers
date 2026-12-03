@@ -4538,17 +4538,16 @@ const markdownLabels = {
         return workspaces.find((item) => sessionIdsOf(item).includes(sessionId)) ?? null
       }
 
-      /** 进端会话的中间态：页头照常，正文换成几行骨架，别先闪一趟「访问」页。 */
+      /** 进端会话的中间态：整幅 loading，不画端详情页头（那会让点节点时先闪一趟详情页） */
       function renderEntryWait(peer) {
+        const name = String(peer?.name ?? peer?.id ?? '远程端')
         return h('div', { style: styles.conversationPage, 'data-remote-peers-scroll': '' },
-          h('div', { style: styles.headerBlock },
-            h('div', { style: styles.peerHeaderPad }, renderPeerPageHeader(peer)),
-          ),
-          h('div', { style: { ...styles.sessionFilesPane, flexDirection: 'column', gap: 8, padding: '20px 28px' } },
-            ...[0, 1, 2].map((row) => h('div', { key: row, style: styles.sideSkeletonRow, 'data-rp-skeleton': '' },
-              h('div', { style: styles.sideSkeletonDot }),
-              h('div', { style: { ...styles.sideSkeletonBar, width: ['62%', '44%', '55%'][row] } }),
-            )),
+          h('div', { style: styles.entryLoading },
+            h('div', { style: styles.entryLoadingInner },
+              h('div', { style: { display: 'inline-flex', color: T.ter } }, spinnerGlyph(18)),
+              h('div', { style: styles.entryLoadingTitle }, `正在打开「${name}」`),
+              h('div', { style: styles.entryLoadingHint }, '正在获取这个节点的会话…'),
+            ),
           ),
         )
       }

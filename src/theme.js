@@ -223,6 +223,11 @@ export const styles = {
   crumbSep: { flex: 'none', padding: '0 2px', fontSize: 14, lineHeight: '20px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
   // ── 会话页（照原生版式：通栏正文 + 右侧用户气泡 + 药丸输入框） ──
   conversationPage: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  /* 刚点进一个端、还没定下是哪条会话：整页一块占位，不落端详情页头（原生没有这种中间页，自己画） */
+  entryLoading: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 56 },
+  entryLoadingInner: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, color: T.ter },
+  entryLoadingTitle: { fontSize: 14, lineHeight: '20px', fontWeight: 500, color: T.sec },
+  entryLoadingHint: { fontSize: 13, lineHeight: '20px', color: T.ter },
   /** 会话页里的失败提示：原生用 toast 报告「打开失败」，这里贴底居中一条，不挡正文。 */
   /* 提示条：层级要压过会话列里的浮层（沉底圆钮 z9、轮次竖轨 z7），否则会被圆钮盖住一段； */
   /* 仍低于浮层菜单/工具提示（100~240），不跟它们抢。 */
