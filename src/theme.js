@@ -650,30 +650,38 @@ scrollbarGutter: 'stable',
     color: T.pri, overflow: 'hidden',
   },
   questionHeader: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexShrink: 0, padding: '20px 16px 0 24px' },
-  questionHeaderBlock: { flex: '1 1 auto', minWidth: 0 },
+  questionHeaderBlock: { flex: '1 1 0%', minWidth: 0 },
   questionHeaderActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, marginLeft: 'auto' },
   questionIconButton: {
-    display: 'grid', placeItems: 'center', width: 24, height: 24, padding: 0, border: 0,
-    borderRadius: 999, background: 'transparent', color: T.ter, cursor: 'pointer', lineHeight: 1,
+    display: 'grid', placeItems: 'center', width: 24, height: 24, padding: 0, border: 'none',
+    borderRadius: 999, cornerShape: 'round', background: 'transparent', color: T.ter, cursor: 'pointer', lineHeight: 1,
   },
+  questionIconButtonHover: { background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))', color: T.pri },
   questionIconButtonOff: { color: 'var(--dsw-alias-label-dimmed, #c3c6ca)', cursor: 'default' },
   questionEyebrow: { marginBottom: 5, color: T.ter, fontSize: 11, lineHeight: '16px' },
   questionTitle: {
-    margin: '5px 24px 0', fontSize: 16, lineHeight: '22px', fontWeight: 500,
+    position: 'relative', flexShrink: 0, margin: '5px 24px 0', fontSize: 16, lineHeight: '22px', fontWeight: 500,
     whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
   },
-  questionDetail: { margin: '0 24px 8px', color: T.ter, fontSize: 13, lineHeight: '20px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  questionDetail: { flexShrink: 0, margin: '0 24px 8px', color: T.ter, fontSize: 13, lineHeight: '20px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   questionBody: { display: 'flex', flex: '1 1 auto', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' },
   questionOptions: { display: 'flex', flexDirection: 'column', gap: 1, margin: '8px 0 0', padding: '4px 12px' },
+  /* 以下提问卡整组照 `ui-user-questions/QuestionComposer.module.css` 逐值复刻（原生用 class，
+     我们只有 inline style：带状态的边框一律三边拆开写，并且让 `borderColor` 常驻，
+     免得 React 在状态回退时把 border-color 移除、回落成 currentColor）。 */
   questionOptionRow: {
-    position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
-    width: '100%', minHeight: 40, flexShrink: 0, padding: '8px 12px 8px 8px',
-    /* 三边拆开写并抹掉按钮外观：`<button>` 的 UA 外观（outset 边框、按钮底色）会漏到未选中行上。 */
-    appearance: 'none', WebkitAppearance: 'none',
+    position: 'relative', display: 'flex', boxSizing: 'border-box',
+    width: '100%', minHeight: 40, flexShrink: 0,
     borderWidth: '0.5px', borderStyle: 'solid', borderColor: 'transparent', borderRadius: T.radiusMd,
-    background: 'transparent', boxShadow: 'none', outline: 'none',
-    color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
+    background: 'transparent',
     transition: 'background-color 120ms ease, border-color 120ms ease',
+  },
+  /* 行内的可点层：原生 `.option` 是 button，自己不带任何边框和底色。 */
+  questionOption: {
+    display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
+    width: '100%', minWidth: 0, minHeight: 40, padding: '8px 12px 8px 8px',
+    appearance: 'none', WebkitAppearance: 'none', border: 'none', outline: 'none',
+    background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
   },
   questionOptionRowOn: {
     background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
@@ -698,7 +706,7 @@ scrollbarGutter: 'stable',
     borderColor: 'var(--dsw-alias-border-l4, #d0d0d0)',
   },
   questionCheckboxOn: { borderColor: 'var(--dsw-alias-label-primary, #1f2329)', background: 'var(--dsw-alias-label-primary, #1f2329)' },
-  questionOptionCopy: { display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 6px', minWidth: 0 },
+  questionOptionCopy: { display: 'flex', flex: '1 1 0%', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 6px', minWidth: 0 },
   questionOptionLine: { display: 'flex', maxWidth: '100%', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 6px' },
   questionOptionLabel: { fontSize: 14, lineHeight: '24px', fontWeight: 500 },
   questionBadge: {
@@ -712,15 +720,16 @@ scrollbarGutter: 'stable',
     whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
   },
   questionAnswer: {
-    flex: '1 1 auto', minWidth: 0, minHeight: 24, padding: 0, border: 0, outline: 'none',
+    flex: '1 1 0%', minWidth: 0, minHeight: 24, padding: 0, border: 'none', outline: 'none',
     background: 'transparent', color: T.pri, font: 'inherit', fontSize: 14, lineHeight: '24px',
-    resize: 'none', overflow: 'hidden',
+    resize: 'none', overflowY: 'auto',
   },
-  questionAnswerBlock: {
-    display: 'block', boxSizing: 'border-box', width: '100%', minHeight: 64, flexShrink: 0,
-    margin: '8px 12px 0', padding: '8px 12px', border: '0.5px solid var(--dsw-alias-border-l4, #d0d0d0)',
+  /* 无选项的问题：整块自成一格（原生 `.customBlock`）。 */
+  questionCustomBlock: {
+    display: 'flex', boxSizing: 'border-box', width: 'calc(100% - 24px)', minHeight: 64, flexShrink: 0,
+    margin: '8px 12px 0', padding: '8px 12px',
+    borderWidth: '0.5px', borderStyle: 'solid', borderColor: 'var(--dsw-alias-border-l4, #d0d0d0)',
     borderRadius: 'var(--dsw-radius-lg, 10px)', background: 'var(--dsw-alias-bg-module-platform, #fafafa)',
-    color: T.pri, font: 'inherit', fontSize: 14, lineHeight: '24px', outline: 'none', resize: 'none',
   },
   questionFooter: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0,

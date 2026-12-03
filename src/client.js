@@ -9062,6 +9062,8 @@ const markdownLabels = {
       const [typing, setTyping] = useState(false)
       /** hover 只铺底色（原生 `.optionRowInteractive:hover` 不带边框），所以自己记一下指到了哪一行。 */
       const [hovered, setHovered] = useState('')
+      /** 图标钮同理：原生 `.iconButton:hover:not(:disabled)` 换底与字色。 */
+      const [iconHover, setIconHover] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       if (questions === null) return null
@@ -9138,18 +9140,25 @@ const markdownLabels = {
         void send({ answers: questions.map((item) => ({ id: item.id, selected: [] })) })
       }
 
-      const iconButton = (styleOverride, label, disabled, onClick, glyph) => h('button', {
-        type: 'button',
-        style: disabled ? { ...styles.questionIconButton, ...styles.questionIconButtonOff } : styles.questionIconButton,
-        'aria-label': label,
-        title: label,
-        disabled,
-        onClick,
-      }, glyph)
+      const iconButton = (styleOverride, label, disabled, onClick, glyph) => {
+        const button = (hovering) => h('button', {
+          type: 'button',
+          style: disabled
+            ? { ...styles.questionIconButton, ...styles.questionIconButtonOff }
+            : hovering ? { ...styles.questionIconButton, ...styles.questionIconButtonHover } : styles.questionIconButton,
+          'aria-label': label,
+          title: label,
+          disabled,
+          onClick,
+          onMouseEnter: () => setIconHover(label),
+          onMouseLeave: () => setIconHover((current) => (current === label ? '' : current)),
+        }, glyph)
+        return button(iconHover === label && disabled !== true)
+      }
 
       const answerField = (block) => h(block ? 'textarea' : 'input', {
         className: 'rp-question-input',
-        style: block ? styles.questionAnswerBlock : styles.questionAnswer,
+        style: styles.questionAnswer,
         rows: block ? 2 : undefined,
         value: draft.custom,
         disabled: busy,
@@ -9186,36 +9195,40 @@ const markdownLabels = {
             question.options.map((option, optionIndex) => {
               const display = recommendedOf(option.label)
               const on = draft.selected.includes(option.label)
-              return h('button', {
+              /** 原生是 `.optionRow`（带边框/底色）套 `.option`（无边框按钮）：两层分开，边框只在外层。 */
+              return h('div', {
                 key: `${option.label}-${String(optionIndex)}`,
-                type: 'button',
                 style: on
                   ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
                   : hovered === option.label
                     ? { ...styles.questionOptionRow, ...styles.questionOptionRowHover }
                     : styles.questionOptionRow,
-                role: question.multiSelect ? 'checkbox' : 'radio',
-                'aria-checked': on,
-                'aria-label': display.label,
-                disabled: busy,
-                onClick: () => choose(option.label),
                 onMouseEnter: () => setHovered(option.label),
                 onMouseLeave: () => setHovered((current) => (current === option.label ? '' : current)),
               },
-                question.multiSelect
-                  ? h('span', { style: styles.questionCheckbox, 'aria-hidden': 'true' },
-                    h('span', { style: on ? { ...styles.questionCheckboxBox, ...styles.questionCheckboxOn } : styles.questionCheckboxBox }),
-                    on ? h('span', { style: { gridArea: '1 / 1', display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-primary-foreground, #fff)' } }, checkOutlineGlyph(12)) : null)
-                  : h('span', { style: styles.questionNumber }, String(optionIndex + 1)),
-                h('span', { style: styles.questionOptionCopy },
-                  h('span', { style: styles.questionOptionLine },
-                    h('span', { style: styles.questionOptionLabel }, display.label),
-                    display.recommended ? h('span', { style: styles.questionBadge }, '推荐') : null),
-                  option.description === '' ? null : h('span', { style: styles.questionDescription }, option.description))
-              )
+                h('button', {
+                  type: 'button',
+                  style: styles.questionOption,
+                  role: question.multiSelect ? 'checkbox' : 'radio',
+                  'aria-checked': on,
+                  'aria-label': display.label,
+                  disabled: busy,
+                  onClick: () => choose(option.label),
+                },
+                  question.multiSelect
+                    ? h('span', { style: styles.questionCheckbox, 'aria-hidden': 'true' },
+                      h('span', { style: on ? { ...styles.questionCheckboxBox, ...styles.questionCheckboxOn } : styles.questionCheckboxBox }),
+                      on ? h('span', { style: { gridArea: '1 / 1', display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-primary-foreground, #fff)' } }, checkOutlineGlyph(12)) : null)
+                    : h('span', { style: styles.questionNumber }, String(optionIndex + 1)),
+                  h('span', { style: styles.questionOptionCopy },
+                    h('span', { style: styles.questionOptionLine },
+                      h('span', { style: styles.questionOptionLabel }, display.label),
+                      display.recommended ? h('span', { style: styles.questionBadge }, '推荐') : null),
+                    option.description === '' ? null : h('span', { style: styles.questionDescription }, option.description)),
+                ))
             }),
             question.options.length === 0
-              ? answerField(true)
+              ? h('div', { style: styles.questionCustomBlock }, answerField(true))
               : h('div', {
                   style: draft.custom !== '' || typing || hovered === 'custom'
                     ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
@@ -9225,7 +9238,7 @@ const markdownLabels = {
                 },
                 h('span', { style: styles.questionNumber, 'aria-hidden': 'true' },
                   question.multiSelect ? null : editOutlineGlyph(12)),
-                answerField(false))
+                answerField(false)),
           ),
         ),
         h('footer', { style: styles.questionFooter },
