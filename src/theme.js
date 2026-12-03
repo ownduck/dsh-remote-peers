@@ -930,8 +930,9 @@ scrollbarGutter: 'stable',
   sideEmpty: { padding: '8px 8px 10px', fontSize: 12, lineHeight: '18px', color: T.ter },
   /* 树行：与主内容区同一套（32 高、md 圆角），侧栏内边距收窄一档 */
   sideRow: { display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 32, margin: 0, padding: '0 6px', border: 0, borderRadius: 'var(--dsw-radius-md, 8px)', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
-  /* footer 的端切换入口：贴最右，宽栏一行「图标 + 端名 + 箭头」，窄栏只有图标 */
-  switchRow: { flex: '0 0 auto', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: 184, height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.sec, font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' },
+  /* footer 的端切换入口：贴最右，宽栏一行「图标 + 端名 + 箭头」，窄栏只有图标；
+     这一行可能被别的插件注册的更高控件撑高，所以自己在行内垂直居中 */
+  switchRow: { flex: '0 0 auto', alignSelf: 'center', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: 184, height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.sec, font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' },
   switchRowRail: { width: 32, height: 32, padding: 0, justifyContent: 'center' },
   switchName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   switchCaret: { flex: 'none', display: 'inline-flex', color: T.ter },
