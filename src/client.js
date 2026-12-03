@@ -9112,10 +9112,12 @@ const markdownLabels = {
         void error
         return { questions: [], answers: [] }
       }
-      if (value === null || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.questions)) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         return { questions: [], answers: [] }
       }
-      const questions = value.questions
+      /* 两条路径的负载不一样：晚回复的 `user/message` 里 questions 与 answers 都在，
+         `ask_user_question` 的结果里**只有 answers**（题面在 tool/call 的参数里）。 */
+      const questions = (Array.isArray(value.questions) ? value.questions : [])
         .filter((item) => item !== null && typeof item === 'object'
           && typeof item.id === 'string' && typeof item.question === 'string')
         .map((item) => ({
