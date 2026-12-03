@@ -783,6 +783,11 @@ const markdownLabels = {
       const [listed, setListed] = useState(false)
       /** 侧栏点节点行时拨一下，让「进哪个会话」的解析重新跑一遍（面板可能早就挂着）。 */
       const [entryTick, setEntryTick] = useState(0)
+      /**
+       * 正在为哪个面板解析「该进哪条会话」（值为面板 key，空串表示没有）。
+       * 这块占位要一直画到会话真正打开：只要中途撤掉，就会先露出端详情（访问页）那一屏。
+       */
+      const [enteringKey, setEnteringKey] = useState('')
       const [openSession, setOpenSession] = useState(null)
       const [messages, setMessages] = useState([])
       const [liveText, setLiveText] = useState('')
@@ -2993,12 +2998,15 @@ const markdownLabels = {
         if (!PEER_ENTRY_PENDING.has(key)) return
         if (!listed || busy !== '') return
         PEER_ENTRY_PENDING.delete(key)
+        /** 从这一刻到会话真正打开，右侧都只画整幅 loading：中途撤掉会先露出一屏端详情。 */
+        setEnteringKey(key)
+        const settle = () => setEnteringKey((current) => (current === key ? '' : current))
         const archivedSet = new Set(archivedIds.map(String))
         const usable = sessions.filter((session) => session?.origin !== 'subagent'
           && !archivedSet.has(String(session?.sessionId)))
         const last = LAST_SESSION_BY_PEER.get(focusPeerId)
         if (last !== undefined && sessions.some((session) => String(session?.sessionId) === last)) {
-          void openRemoteSession(focusPeerId, last)
+          void openRemoteSession(focusPeerId, last).finally(settle)
           return
         }
         /** 列表顺序第一条：树是按工作区成员顺序排的，所以先看第一个工作区的第一条可见会话。 */
@@ -3014,7 +3022,7 @@ const markdownLabels = {
         }
         if (first === '') first = String(usable[0]?.sessionId ?? '')
         if (first !== '') {
-          void openRemoteSession(focusPeerId, first)
+          void openRemoteSession(focusPeerId, first).finally(settle)
           return
         }
         /** 一条会话都没有：等价于在这个端默认工作区里新建一条。 */
@@ -3022,9 +3030,10 @@ const markdownLabels = {
         const workspaceId = target?.workspaceId
         if (workspaceId === undefined) {
           setError('这个端还没有工作区，无法新建会话')
+          settle()
           return
         }
-        void createSessionIn(workspaceId)
+        void createSessionIn(workspaceId).finally(settle)
       }, [entryTick, activePeer, busy, listed, sessions, workspaces, archivedIds, focusPeerId,
         openRemoteSession, createSessionIn])
 
@@ -3421,11 +3430,18 @@ const markdownLabels = {
           : (peers.find((item) => item.id === focusNav) ?? null)
       const isFocused = focusedPeer !== null
       /**
-       * 刚被点进来、还等着解析成会话：这中间不落「访问」页（那是端详情的默认页），
-       * 先给一块会话占位，等 `PEER_ENTRY_PENDING` 被消费掉就走会话正文。
+       * 刚被点进来、还等着解析成会话：这中间一律只画整幅 loading，
+       * 不能落端详情（「访问」页会先露出「还没有连上这个节点的文件」）。
+       * 判据取两处：还在队列里的进端意图，以及已经发起解析、会话尚未打开的 `enteringKey`。
        */
-      const entryPending = isFocused && focusPeerId !== '' && PEER_ENTRY_PENDING.has(`${PANEL_ID}:${focusPeerId}`)
-      if (entryPending) return renderEntryWait(focusedPeer)
+      const pendingKey = focusPeerId !== '' && PEER_ENTRY_PENDING.has(`${PANEL_ID}:${focusPeerId}`)
+        ? `${PANEL_ID}:${focusPeerId}`
+        : ''
+      const waitingKey = enteringKey !== '' ? enteringKey : pendingKey
+      if (waitingKey !== '' && openSession === null) {
+        const waitingPeer = peers.find((item) => `${PANEL_ID}:${item.id}` === waitingKey) ?? focusedPeer ?? null
+        return renderEntryWait(waitingPeer)
+      }
       /** 列表只呈现当前启用方式下的节点；方式未启用时为空。 */
       const shownPeers = peersForMode(peers, mode)
       const emptyText = mode === ''
@@ -4288,6 +4304,8 @@ const markdownLabels = {
           'data-rp-peer-tab': id,
           onClick: () => {
             if (peerTab === id) return
+            /** 手点了标签就是要看端详情，撤掉进端 loading，别让它一直盖着。 */
+            setEnteringKey('')
             setPeerTab(id)
             if (id === 'files' && (fm === null || fm.peerId !== peer.id)) void openFileManager(peer)
           },
@@ -9812,26 +9830,18 @@ const markdownLabels = {
       if (target === null || target === undefined || typeof target.closest !== 'function') return false
       const button = target.closest('button')
       if (button === null) return false
-      /** 点「本机端」行：左栏交还原生工作区浏览器，之后原生自己的 click 会切回会话面板。 */
-      if (typeof button.querySelector === 'function' && button.querySelector('[data-rp-local]') !== null) {
-        SIDEBAR_PEER_ID = ''
-        APPLY_SIDEBAR_PEER()
+      /** 行按钮里带的是哪个标记：「本机端」为空串，他端是行图标上的端 id；别的按钮直接放过。 */
+      const local = typeof button.querySelector === 'function' && button.querySelector('[data-rp-local]') !== null
+      /** 点「本机端」行：只把左栏交还原生工作区浏览器，主面板切换仍交给原生自己的 click。 */
+      if (local) {
+        SWITCH_TO_PEER('')
         return false
       }
       const glyph = typeof button.querySelector === 'function' ? button.querySelector('[data-rp-peer-row]') : null
-      const peerId = glyph === null ? '' : String(glyph.getAttribute?.('data-rp-peer-row') ?? '')
+      const peerId = String(glyph?.getAttribute?.('data-rp-peer-row') ?? '')
       if (peerId === '') return false
-      /** 点端节点行 = 左栏归这个端；主面板随后换到会话面板，也不影响这个判定。 */
-      SIDEBAR_PEER_ID = peerId
-      APPLY_SIDEBAR_PEER()
-      const key = `${PANEL_ID}:${peerId}`
-      /**
-       * 无条件把主面板切到这个端：不看当前停在哪个界面、也不先判断它是不是已经在显示。
-       * 切面板失败时什么都不做也不退到节点列表——进会话的意图已记下，等它挂载时消费。
-       */
-      selectPanelWhenReady(key)
-      /** 不再停在这端的详情页：由该端主面板解析成具体会话（最后打开过 → 第一条 → 新建）。 */
-      requestPeerEntry(key)
+      /** 与他端行、底部切换器完全同一条路：换主面板、换左栏、记下「进去就落到一条会话」。 */
+      SWITCH_TO_PEER(peerId)
       return true
     }
 
