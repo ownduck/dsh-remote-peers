@@ -241,7 +241,7 @@ export const styles = {
   /* 标题栏「⋯」：28×28 ghost 按钮，展开时浮层卡片锚在它下方右侧 */
   headerMoreButton: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, border: 'none', borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent', color: T.sec, cursor: 'pointer', fontSize: 15, opacity: 0.7, padding: 0 },
   /* 会话页返回钮：30×30 圆角图标钮，描边透明 → hover 才浮出底色与边线（比原来的文本 ← 明显） */
-  convBack: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, marginLeft: -6, padding: 0, border: '0.5px solid transparent', borderRadius: 8, background: 'transparent', color: T.sec, cursor: 'pointer', transition: 'background-color 120ms ease, border-color 120ms ease, color 120ms ease' },
+  convHeader: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 32 },
   headerMoreWrap: { position: 'relative', flex: 'none', display: 'inline-flex' },
   /* 上下文菜单卡片：Menu.module.css `.list`（padding 4、radius-lg、elevation-prominent、l1 描边） */
   headerMenu: { position: 'absolute', top: 'calc(100% + 4px)', right: 0, zIndex: 120, boxSizing: 'border-box', padding: 4, display: 'flex', flexDirection: 'column', minWidth: 196, maxWidth: 360, borderRadius: T.radiusLg10, background: 'var(--dsw-menu-surface-fill, rgba(255,255,255,0.72))', backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: 'var(--dsw-elevation-prominent, 0.5px 0 0 0 var(--dsw-alias-border-l1, #ececec), 0 12px 32px rgba(0,0,0,0.16))' },

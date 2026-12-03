@@ -432,6 +432,19 @@ const markdownLabels = {
     }
 
     /**
+     * 会话页头右侧的端标识：有备注就写成「备注(机器名)」，没有备注只写机器名，
+     * 两者都空才退回 `host:port`。备注是可改的别名，机器名才是这台机器本身，两个都露出来才认得出。
+     * @param peer - 当前端
+     * @returns 显示串
+     */
+    function peerHeaderLabel(peer) {
+      if (peer === null || peer === undefined) return ''
+      const name = peer.name === undefined || peer.name === '' ? `${peer.host ?? ''}:${peer.port ?? ''}` : String(peer.name)
+      const note = peer.note === undefined || peer.note === '' ? '' : String(peer.note)
+      return note === '' ? name : `${note}(${name})`
+    }
+
+    /**
      * 端切换浮层的共享状态：footer 的按钮开、`shell.overlay` 里的浮层画。
      * 两者分属不同插槽，只能靠这条模块级通道；`anchor` 是按钮的视口矩形。
      */
@@ -655,8 +668,6 @@ const markdownLabels = {
       const [busy, setBusy] = useState('')
       const [tokenVisible, setTokenVisible] = useState(false)
       const [editing, setEditing] = useState(null)
-      /** 待删除的他端：非 null 时弹确认框（删除不可逆，不直接执行）。 */
-      const [peerDelete, setPeerDelete] = useState(null)
       /** 重置共享密钥前先确认（重置会让已登记本机的他端全部失效）。 */
       const [tokenResetAsk, setTokenResetAsk] = useState(false)
       /** 待确认取消的下载：非 null 时弹确认框（大文件点错就没了，先问一句）。 */
@@ -731,7 +742,7 @@ const markdownLabels = {
       const fmRef = useRef(null)
       fmRef.current = fm
       /** 节点页当前标签：`sessions` 看会话、`files` 看那边的文件、`watch` 只读看那边的屏幕。 */
-      const [peerTab, setPeerTab] = useState('sessions')
+      const [peerTab, setPeerTab] = useState('files')
       /** 会话页自己的标签：`chat` 对话、`files` 看这个会话所在目录、`watch` 只读看屏幕。 */
       const [sessionTab, setSessionTab] = useState('chat')
       const [sessions, setSessions] = useState([])
@@ -2518,19 +2529,6 @@ const markdownLabels = {
         }
       }, [call, onPeersChanged, mode])
 
-      const removePeer = useCallback(async (id) => {
-        try {
-          const next = await call('peers/remove', { id })
-          setPeers(next.peers ?? [])
-          // 删掉的节点如果固定过，固定记录也一并清掉：否则它会永远占着 pinned.json。
-          if (pin?.ids?.has(id)) await pin.set(id, false)
-          else if (typeof onPeersChanged === 'function') onPeersChanged(next.peers ?? [], mode)
-          if (activePeer === id) { setActivePeer(''); setSessions([]); setOpenSession(null) }
-        } catch (failure) {
-          setError(errorText(failure))
-        }
-      }, [call, activePeer, onPeersChanged, pin, mode])
-
       /** 复制密钥：成功后按钮短暂变成「已复制 ✓」，关闭 / 重置后清掉回执。 */
       const copyToken = useCallback(async () => {
         const value = tokenRef.current
@@ -3592,17 +3590,7 @@ const markdownLabels = {
                         onClick: () => void pin.set(peer.id, !pinnedPeerIds.has(peer.id))
                           .catch((failure) => setError(`固定到左栏失败：${errorText(failure)}`)),
                       }, pinGlyph(14, pinnedPeerIds.has(peer.id))),
-                      h('button', {
-                        style: styles.tableAction,
-                        onClick: () => {
-                          setFocusNav(peer.id)
-                          setActivePeer(peer.id)
-                          setPeerTab('sessions')
-                          setSessions([])
-                          void loadSessions(peer.id)
-                        },
-                      }, '会话'),
-                      // 「访问」不再弹窗：落到这个端的「访问」标签页，节点页打开后自己建连接。
+                      // 「访问」落到这个端的「访问」标签页，节点页打开后自己建连接。
                       h('button', {
                         style: styles.tableAction,
                         onClick: () => {
@@ -3626,12 +3614,11 @@ const markdownLabels = {
                         },
                       }, '观看'),
                       peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
-                      h('button', { style: styles.tableAction, onClick: () => setPeerDelete(peer) }, '删除'),
                     ),
                   ),
                 ))),
               ),
-          peerDelete === null ? null : renderPeerDeleteDialog(),        tokenResetAsk ? renderTokenResetDialog() : null,
+        tokenResetAsk ? renderTokenResetDialog() : null,
         sshDialog === null ? null : renderSshDialog(),
         downloadCancelAsk === null ? null : renderDownloadCancelDialog(),
 
@@ -3730,25 +3717,6 @@ const markdownLabels = {
       }
 
       /** 删除他端的确认框：不可逆，先讲清只删本机记录、对端不受影响。 */
-      function renderPeerDeleteDialog() {
-        const peer = peerDelete
-        const close = () => setPeerDelete(null)
-        const name = peer?.name ? String(peer.name) : `${peer?.host ?? ''}:${peer?.port ?? ''}`
-        return dialogShell(close, 'min(380px, 100%)',
-          dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), `删除这个${PEER_NOUN}？`, close),
-          h('div', { style: styles.permDialogBody },
-            h('p', { style: { margin: 0 } },
-              `${name}（${peer?.host ?? ''}:${peer?.port ?? ''}）会从左栏和列表里移除，本机保存的地址与密钥一并删除；${PEER_NOUN}本身不受影响，之后可以重新添加。`),
-          ),
-          h('div', { style: styles.permDialogFooter },
-            h('button', { style: styles.permCancel, onClick: close }, '取消'),
-            h('button', {
-              style: { ...styles.darkButton, background: 'var(--dsw-alias-state-error-primary, #c0392b)' },
-              onClick: () => { const id = peer?.id; close(); void removePeer(id) },
-            }, '删除'),
-          ))
-      }
-
       /** 活动分类 → 过程行图标（原生 `PROCESS_ICONS` 的对应关系）。 */
       function processIconKeyOf(cat) {
         if (cat === 'read' || cat === 'readImage' || cat === 'webFetch') return 'browse'
@@ -4692,7 +4660,7 @@ const markdownLabels = {
       /** 回到远程端列表：断开该端的流与选中态，恢复管理页。 */
       function backToPeerList() {
         setFocusNav('list')
-        setPeerTab('sessions')
+        setPeerTab('files')
         // 离开这个端就把「访问」那条连接断掉，别在对端留一条没人用的会话。
         if (fm !== null) {
           if (fm.sessionId !== '') void call('ssh/close', { sessionId: fm.sessionId }).catch(() => {})
@@ -4720,7 +4688,8 @@ const markdownLabels = {
       }
 
       /**
-       * 节点页的标签条：会话 / 访问。切到「访问」时才去建连接，上面那张标签不会因为浏览文件而占一条连接。
+       * 节点页的标签条：访问 / 观看。会话不在这里做成一页 —— 会话在左栏树里点，
+       * 点开就直接进那条会话（`requestOpenSession`）。切到「访问」时才去建连接。
        * @param peer - 当前节点
        * @returns 标签条节点
        */
@@ -4737,7 +4706,6 @@ const markdownLabels = {
           },
         }, label)
         return h('div', { style: styles.peerTabs },
-          tabButton('sessions', '会话'),
           tabButton('files', '访问'),
           tabButton('watch', '观看'),
         )
@@ -5139,23 +5107,6 @@ const markdownLabels = {
             h('div', { style: previewFull ? { ...styles.conversationPane, display: 'none' } : styles.conversationPane },
               h('div', { style: styles.headerBlock },
                 h('div', { style: styles.convHeader },
-                  h('button', {
-                    type: 'button',
-                    style: styles.convBack,
-                    title: '返回会话列表',
-                    'aria-label': '返回会话列表',
-                    onMouseEnter: (event) => {
-                      event.currentTarget.style.background = T.hover
-                      event.currentTarget.style.borderColor = 'var(--dsw-alias-border-l2, #e3e4e6)'
-                      event.currentTarget.style.color = T.pri
-                    },
-                    onMouseLeave: (event) => {
-                      event.currentTarget.style.background = 'transparent'
-                      event.currentTarget.style.borderColor = 'transparent'
-                      event.currentTarget.style.color = T.sec
-                    },
-                    onClick: () => { closeStream(); setOpenSession(null); setMessages([]) },
-                  }, backArrowGlyph(16)),
                   /* 工作区名只做展示：这里不提供下拉，重命名入口在工作区自己的 ⋯ 菜单上。 */
                   workspaceCrumb === null ? null : h('span', {
                     key: 'crumb-workspace',
@@ -5173,7 +5124,7 @@ const markdownLabels = {
                     mode,
                   ),
                   h('div', { style: { flex: 1 } }),
-                  h('span', { style: styles.muted }, peer?.name ?? ''),
+                  h('span', { style: styles.muted }, peerHeaderLabel(peer)),
                   h('div', { style: styles.headerMoreWrap },
                     h('button', {
                       type: 'button',

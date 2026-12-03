@@ -242,7 +242,10 @@ check('注册了「远程端」的 main 面板', mainReg !== undefined)
 const peerMainReg = findReg('main', (descriptor) => descriptor.key === `remote-peers:peer-1`)
 check('注册了 CHINAMI 的主面板', peerMainReg !== undefined)
 const mainTree = await settle('peer-main', () => peerMainReg.renderFn())
-check('主面板已列出对端会话', textOf(mainTree).some((item) => item.includes('Chief')))
+/** 端页现在只有「访问」「观看」两页：默认落在访问，会话不在这里列（会话走左栏树）。 */
+const mainTexts = textOf(mainTree).join('')
+check('端页标签只剩访问与观看', mainTexts.includes('观看') && mainTexts.includes('访问'))
+check('端页不再有会话页', mainTexts.includes('工作区 → 会话') === false)
 
 // ── 点一级节点行：不再停在详情页，直接进这个端的会话 ──────────────────────────
 selectedPanels.length = 0
