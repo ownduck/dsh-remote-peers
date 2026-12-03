@@ -1423,7 +1423,7 @@ const markdownLabels = {
           if (entry === undefined) return
           setInteractions((previous) => previous.some((item) => item.eventId === entry.eventId)
             ? previous
-            : [...previous, entry])
+            : [...previous, entry].slice(-40))
         }).catch(() => { /* 审批/提问流断开：不重试，重开会话或刷新面板会重建 */ })
       }, [closeEvents])
 
@@ -2063,8 +2063,8 @@ const markdownLabels = {
         snapshotSessionRef.current = ''
         /* 排队栏是会话级的：换会话先清空，等这一次的 follow 快照从头折叠回来。 */
         setInboxItems([])
-        /* 审批/提问也是会话级的：换会话时把上一段挂着的事件清掉，别让它跟着新会话显示。 */
-        setInteractions([])
+        /* 审批/提问是会话级的，但端级流的缓冲要留着：事件可能在打开会话之前就到了，
+           清掉会把这条会话自己的提问一起丢掉。渲染时按 `sessionId` 过滤就够。 */
         setQueueEdit(null)
         setQueueExpanded(false)
         setMessages([])
@@ -8993,7 +8993,12 @@ const markdownLabels = {
     /** 把一条 forwarded waterfall 归一成可展示、可回传的条目。 */
     function describeWaterfall(frame) {
       const request = frame?.request ?? {}
-      const sessionId = typeof request.sessionId === 'string' ? request.sessionId : ''
+      /* 归属看 `agentId`：gateway 的 waterfall 帧只带 event / eventId / agentId / request，
+         而 DSH 的 agent 身份就是一个会话（原生也是用 `sessions.scopeOf(owner)` 反查）。
+         `request.sessionId` 只有审批请求带，提问请求没有，别指望它。 */
+      const sessionId = typeof frame?.agentId === 'string' && frame.agentId !== ''
+        ? frame.agentId
+        : typeof request.sessionId === 'string' ? request.sessionId : ''
       if (frame.event === 'approval/request') {
         return {
           kind: 'approval',
