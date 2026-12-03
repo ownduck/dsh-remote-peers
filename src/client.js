@@ -9235,9 +9235,13 @@ const markdownLabels = {
             question.options.length === 0
               ? h('div', { style: styles.questionCustomBlock }, answerField(true))
               : h('div', {
-                  style: draft.custom !== '' || typing || hovered === 'custom'
-                    ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
-                    : styles.questionOptionRow,
+                  /* 原生 `customRowYielded`：单选已经选中某项时，焦点落进来也不给它选中态，
+                     保持「只有一处选择」；已经打了字仍然算选中（`.customRowActive`）。 */
+                  style: draft.custom !== '' || (typing && (question.multiSelect || draft.selected.length === 0))
+                    ? { ...styles.questionCustomRow, ...styles.questionOptionRowOn }
+                    : hovered === 'custom'
+                      ? { ...styles.questionCustomRow, ...styles.questionOptionRowHover }
+                      : styles.questionCustomRow,
                   onMouseEnter: () => setHovered('custom'),
                   onMouseLeave: () => setHovered((current) => (current === 'custom' ? '' : current)),
                 },

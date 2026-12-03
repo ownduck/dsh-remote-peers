@@ -48,6 +48,8 @@ export const SCROLL_SKIN = [
   /* 草稿占位：原生 InputBar `.placeholder` 的 `label-caption`（figma 34:10434 = #ADB2B8 亮 / #81858C 暗），
      浏览器默认占位色比它深一档，字形看着也更实。 */
   '.rp-composer-input::placeholder { color: var(--dsw-alias-label-caption, #ADB2B8); opacity: 1; }',
+  /* 提问卡答案框：原生 `.fieldInput::placeholder` 同样是 label-caption。 */
+  '.rp-question-input::placeholder { color: var(--dsw-alias-label-caption, #ADB2B8); opacity: 1; }',
   /* 文档加载指示器：原生 `StateDot` ongoing 的 1.5s 旋转 + 描边呼吸（同一条周期） */
   '@keyframes dsh-rp-spin { to { transform: rotate(360deg); } }',
   /* 待发附件上传中：原生 `.progressBar` 的 1.2s 往返扫条（缩略图与文件卡共用） */
@@ -676,7 +678,15 @@ scrollbarGutter: 'stable',
     background: 'transparent',
     transition: 'background-color 120ms ease, border-color 120ms ease',
   },
-  /* 行内的可点层：原生 `.option` 是 button，自己不带任何边框和底色。 */
+  /* 自定义答案行（原生 `.customRow`）：它自己就是 flex 行，内边距在行上而不在内层输入上；
+     选项行的内边距在内层 `.option` 按钮上，两者不能共用同一个盒子。 */
+  questionCustomRow: {
+    display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
+    width: '100%', minHeight: 40, flexShrink: 0, padding: '8px 12px 8px 8px',
+    borderWidth: '0.5px', borderStyle: 'solid', borderColor: 'transparent', borderRadius: T.radiusMd,
+    background: 'transparent',
+    transition: 'background-color 120ms ease, border-color 120ms ease',
+  },
   questionOption: {
     display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
     width: '100%', minWidth: 0, minHeight: 40, padding: '8px 12px 8px 8px',
