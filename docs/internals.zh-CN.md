@@ -585,7 +585,12 @@ forwarded-event，不是 Remote 流式端点：
 
 实测（`sdk-test-20261124-a`）：`approval/asked`(seq107) → 回传 `allowed-once` →
 `approval/decided`(seq108) → `tool/result`。`user-questions/request` 也会作为 waterfall 到达，
-面板当前只给「跳过（交给下一个处理器）」，结构化问答应答尚未做。
+落成结构化的提问卡（选项、推荐徽标、自定义答案、跳过/提交）。
+
+**这条流是端级的，卡片是会话级的**：`request.sessionId` 带着事件属于哪条会话，所以只有
+`sessionId === openSession` 的事件才贴到当前这条会话下面（`sessionInteractions`）；换会话时整份清空。
+否则别的会话挂着的提问会跟着每条会话一起出现——事件本身可能还是几天前的、早已不该在这条会话里问。
+应答成功或 `cancel` 帧到达后从列表里移除。
 
 ## 已知边界
 

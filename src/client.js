@@ -791,6 +791,13 @@ const markdownLabels = {
       const [clockTick, setClockTick] = useState(0)
       /** 对端请求的审批/提问（forwarded waterfall）。 */
       const [interactions, setInteractions] = useState([])
+      /**
+       * 只回显属于当前这条会话的审批/提问：对端的事件流是**端级**的，
+       * 别的会话挂着的事件（或刚切换前积压的）不能贴到这条会话下面。
+       */
+      const sessionInteractions = openSession === null
+        ? []
+        : interactions.filter((item) => String(item.sessionId ?? '') === String(openSession))
       /** 对端工作区基线：分组用它的 title/path/sessionIds。 */
       const [workspaces, setWorkspaces] = useState([])
       const [archivedIds, setArchivedIds] = useState([])
@@ -2056,6 +2063,8 @@ const markdownLabels = {
         snapshotSessionRef.current = ''
         /* 排队栏是会话级的：换会话先清空，等这一次的 follow 快照从头折叠回来。 */
         setInboxItems([])
+        /* 审批/提问也是会话级的：换会话时把上一段挂着的事件清掉，别让它跟着新会话显示。 */
+        setInteractions([])
         setQueueEdit(null)
         setQueueExpanded(false)
         setMessages([])
@@ -8023,8 +8032,8 @@ const markdownLabels = {
           h('div', { style: { position: 'relative', width: '100%', maxWidth: cardWidth, height: 0, margin: '0 auto', zIndex: 9, pointerEvents: 'none' } },
             showToBottom ? h('div', { style: { position: 'absolute', right: 16, bottom: 16 } }, renderToBottom()) : null,
           ),
-          interactions.length === 0 ? null : h('div', { style: { ...styles.convApprovals, maxWidth: cardWidth } },
-            interactions.map((entry) => renderInteraction(entry, answerInteraction, answerInteraction)),
+          sessionInteractions.length === 0 ? null : h('div', { style: { ...styles.convApprovals, maxWidth: cardWidth } },
+            sessionInteractions.map((entry) => renderInteraction(entry, answerInteraction, answerInteraction)),
           ),
           /* 排队栏压在输入卡上方（原生 conversation.input.dock，order 20）：只在这里出现，
              正文里不再有 pending 气泡。 */
@@ -9051,6 +9060,8 @@ const markdownLabels = {
       }))
       const [minimized, setMinimized] = useState(false)
       const [typing, setTyping] = useState(false)
+      /** hover 只铺底色（原生 `.optionRowInteractive:hover` 不带边框），所以自己记一下指到了哪一行。 */
+      const [hovered, setHovered] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       if (questions === null) return null
@@ -9178,12 +9189,18 @@ const markdownLabels = {
               return h('button', {
                 key: `${option.label}-${String(optionIndex)}`,
                 type: 'button',
-                style: on ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn } : styles.questionOptionRow,
+                style: on
+                  ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
+                  : hovered === option.label
+                    ? { ...styles.questionOptionRow, ...styles.questionOptionRowHover }
+                    : styles.questionOptionRow,
                 role: question.multiSelect ? 'checkbox' : 'radio',
                 'aria-checked': on,
                 'aria-label': display.label,
                 disabled: busy,
                 onClick: () => choose(option.label),
+                onMouseEnter: () => setHovered(option.label),
+                onMouseLeave: () => setHovered((current) => (current === option.label ? '' : current)),
               },
                 question.multiSelect
                   ? h('span', { style: styles.questionCheckbox, 'aria-hidden': 'true' },
@@ -9200,9 +9217,11 @@ const markdownLabels = {
             question.options.length === 0
               ? answerField(true)
               : h('div', {
-                  style: draft.custom !== '' || typing
+                  style: draft.custom !== '' || typing || hovered === 'custom'
                     ? { ...styles.questionOptionRow, ...styles.questionOptionRowOn }
                     : styles.questionOptionRow,
+                  onMouseEnter: () => setHovered('custom'),
+                  onMouseLeave: () => setHovered((current) => (current === 'custom' ? '' : current)),
                 },
                 h('span', { style: styles.questionNumber, 'aria-hidden': 'true' },
                   question.multiSelect ? null : editOutlineGlyph(12)),

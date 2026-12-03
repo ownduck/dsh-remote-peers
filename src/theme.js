@@ -599,7 +599,7 @@ scrollbarGutter: 'stable',
   navName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   navNote: { margin: 0, padding: '3px 10px', color: T.ter, fontSize: 12 },
   /* ── 本轮改动卡片：原生 `ChangedFiles.module.css` 逐值 ── */
-  changedCard: { display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 4, overflow: 'hidden', border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 'var(--dsw-radius-lg, 16px)', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: T.pri },
+  changedCard: { display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 4, overflow: 'hidden', border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', borderColor: 'var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 'var(--dsw-radius-lg, 16px)', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: T.pri },
   changedHeader: { display: 'flex', alignItems: 'center', gap: 10, boxSizing: 'border-box', width: '100%', minWidth: 0, height: 60, margin: 0, padding: '8px 10px', border: 0, background: 'var(--dsw-alias-card-fill, #fafafa)', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
   changedTile: { display: 'grid', flex: 'none', placeItems: 'center', boxSizing: 'border-box', width: 40, height: 40, border: '0.5px solid var(--dsw-alias-border-l1, #ededed)', borderRadius: 10, background: 'var(--dsw-alias-card-tile-fill, #f2f3f5)' },
   changedTitles: { display: 'flex', flex: 1, flexDirection: 'column', minWidth: 0 },
@@ -668,12 +668,19 @@ scrollbarGutter: 'stable',
   questionOptionRow: {
     position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, boxSizing: 'border-box',
     width: '100%', minHeight: 40, flexShrink: 0, padding: '8px 12px 8px 8px',
-    border: '0.5px solid transparent', borderRadius: T.radiusMd, background: 'transparent',
-    color: 'inherit', font: 'inherit', textAlign: 'left', transition: 'background-color 120ms ease, border-color 120ms ease',
+    /* 三边拆开写并抹掉按钮外观：`<button>` 的 UA 外观（outset 边框、按钮底色）会漏到未选中行上。 */
+    appearance: 'none', WebkitAppearance: 'none',
+    borderWidth: '0.5px', borderStyle: 'solid', borderColor: 'transparent', borderRadius: T.radiusMd,
+    background: 'transparent', boxShadow: 'none', outline: 'none',
+    color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
+    transition: 'background-color 120ms ease, border-color 120ms ease',
   },
   questionOptionRowOn: {
     background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
     borderColor: 'var(--dsw-alias-border-l2, #e3e4e6)',
+  },
+  questionOptionRowHover: {
+    background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
   },
   questionNumber: {
     display: 'grid', placeItems: 'center', flex: '0 0 20px', width: 20, height: 20, marginTop: 2, boxSizing: 'border-box',
@@ -686,6 +693,9 @@ scrollbarGutter: 'stable',
   questionCheckboxBox: {
     gridArea: '1 / 1', boxSizing: 'border-box', width: 14, height: 14,
     border: '0.5px solid var(--dsw-alias-border-l4, #d0d0d0)', borderRadius: 'var(--dsw-radius-xs, 4px)',
+    /* 选中态只改 `borderColor`：这里必须把同名的长写键也列出来，否则退回未选中时
+       React 会 remove 掉它，边框色回落成 `currentColor`（深色）而不是原来的浅灰。 */
+    borderColor: 'var(--dsw-alias-border-l4, #d0d0d0)',
   },
   questionCheckboxOn: { borderColor: 'var(--dsw-alias-label-primary, #1f2329)', background: 'var(--dsw-alias-label-primary, #1f2329)' },
   questionOptionCopy: { display: 'flex', flex: '1 1 auto', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 6px', minWidth: 0 },
@@ -833,7 +843,7 @@ scrollbarGutter: 'stable',
   attachRail: { minWidth: 0, display: 'flex', alignItems: 'stretch', gap: 10, padding: '2px 10px 0', marginBottom: -6, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none' },
   /* 图片草稿：原生 `.imageItem` 64×64（缩略图 64 圆角 xl、右上 18px ✕、底部 2px 进度） */
   attachImageItem: { position: 'relative', flex: 'none', width: 64, height: 64 },
-  attachThumb: { boxSizing: 'border-box', width: 64, height: 64, padding: 0, overflow: 'hidden', border: '0.5px solid var(--dsw-alias-border-l2-darkmode-thin, #ececec)', borderRadius: 'var(--dsw-radius-xl, 16px)', background: 'var(--dsw-alias-interactive-bg-hover, #f5f5f7)', cursor: 'zoom-in' },
+  attachThumb: { boxSizing: 'border-box', width: 64, height: 64, padding: 0, overflow: 'hidden', border: '0.5px solid var(--dsw-alias-border-l2-darkmode-thin, #ececec)', borderColor: 'var(--dsw-alias-border-l2-darkmode-thin, #ececec)', borderRadius: 'var(--dsw-radius-xl, 16px)', background: 'var(--dsw-alias-interactive-bg-hover, #f5f5f7)', cursor: 'zoom-in' },
   attachThumbImg: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' },
   /* 失败图整体压暗（原生 `.thumbnailFailed img` opacity .4） */
   attachThumbImgDim: { opacity: 0.4 },
