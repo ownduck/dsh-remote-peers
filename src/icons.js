@@ -417,6 +417,17 @@ export function terminalGlyph(size = 14) {
     h('path', { d: 'M8.6 10.2H11.4' }))
 }
 
+/** 本机端图标：一台显示器（侧栏「本机端」条目与底部切换器共用）。 */
+export function monitorGlyph(size = 16) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+  },
+  h('rect', { x: 1.5, y: 2.5, width: 13, height: 9, rx: 1.6 }),
+  h('path', { d: 'M6 14h4' }),
+  h('path', { d: 'M8 11.5v2.5' }))
+}
+
 /** 「+」控件图标：照搬 ui-primitives plus-outline（16px、stroke 1）。 */
 export function plusGlyph() {
   return h('svg', {

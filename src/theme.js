@@ -917,4 +917,30 @@ scrollbarGutter: 'stable',
   contextRowLabel: { display: 'inline-flex', alignItems: 'center', color: 'var(--dsw-alias-label-secondary, #5f6368)' },
   contextRowValue: { fontVariantNumeric: 'tabular-nums', color: T.pri },
   contextSwatch: { display: 'inline-block', marginRight: 6, width: 8, height: 8, borderRadius: 2, flex: 'none' },
+  // ── 侧栏：接管 `sidebar.workspaces` 后的端会话树（照原生 WorkspaceBrowser 版式） ──
+  sidePane: { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', flex: 'none', maxHeight: '100cqh', minHeight: 0, width: '100%' },
+  /* 区域头：原生 `.sectionHeader` —— 36 高、贴右排列、标题靠左、尾部两枚 28 图标钮 */
+  sideHeader: { flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, height: 36, padding: '0 1px 0 8px', boxSizing: 'border-box', borderRadius: 8, overflow: 'hidden', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
+  sideHeaderLabel: { flex: 'none', maxWidth: '45%', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
+  sideIconButton: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: 6, background: 'transparent', color: 'var(--dsw-alias-label-secondary, #5f6368)', cursor: 'pointer' },
+  /* 搜索行：原生 `.search` —— 28 高、sm 圆角、整行宽 */
+  sideSearch: { flex: 'none', display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 28, margin: '0 0 4px', padding: '0 8px', border: 0, borderRadius: 6, background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05))' },
+  sideSearchInput: { flex: '1 1 auto', minWidth: 0, border: 0, outline: 'none', background: 'transparent', color: T.pri, font: 'inherit', fontSize: 13, lineHeight: '18px' },
+  sideScroll: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 4 },
+  sideEmpty: { padding: '8px 8px 10px', fontSize: 12, lineHeight: '18px', color: T.ter },
+  /* 树行：与主内容区同一套（32 高、md 圆角），侧栏内边距收窄一档 */
+  sideRow: { display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 32, margin: 0, padding: '0 6px', border: 0, borderRadius: 'var(--dsw-radius-md, 8px)', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+  /* footer 的端切换入口：贴最右，宽栏一行「图标 + 端名 + 箭头」，窄栏只有图标 */
+  switchRow: { flex: '0 0 auto', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: 184, height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.sec, font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' },
+  switchRowRail: { width: 32, height: 32, padding: 0, justifyContent: 'center' },
+  switchName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  switchCaret: { flex: 'none', display: 'inline-flex', color: T.ter },
+  /* 端切换浮层：向上展开、贴 footer 按钮右缘 */
+  switchPop: { position: 'fixed', zIndex: 1200, boxSizing: 'border-box', width: 232, padding: 4, borderRadius: 'var(--dsw-radius-lg, 10px)', background: 'var(--dsw-menu-surface-fill, rgba(252,253,254,0.7))', backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: T.elevationProminent },
+  switchPopHead: { padding: '5px 8px 3px', fontSize: 11, lineHeight: '16px', color: T.ter },
+  switchItem: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.pri, font: 'inherit', fontSize: 13, lineHeight: '20px', textAlign: 'left', cursor: 'pointer' },
+  switchItemName: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  switchItemCheck: { flex: 'none', display: 'inline-flex', color: T.pri },
+  switchItemDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary, #3ba55d)' },
+  switchDivider: { height: 0.5, margin: '4px 0', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
 }

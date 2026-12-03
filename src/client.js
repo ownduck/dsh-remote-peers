@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
 import { ScreenPanel } from './screen.js'
@@ -342,9 +342,111 @@ const markdownLabels = {
     /**
      * 左栏入口的 order 基数：`sidebar.panellist` 按 order 升序、同值按注册顺序，
      * 原生入口只用到 0/10 这种小值，所以给本插件一个远离它们的大基数 ——
-     * 「远程端」占 base，各他端占 base+1+index，保证这一块紧挨着且整体在该槽位最末。
+     * 「远程端」占 base，「本机端」占 base+1，各他端从 base+2 起，
+     * 保证这一块紧挨着（远程端、本机端、他端）且整体在该槽位最末。
      */
     const PANEL_ORDER_BASE = 1_000_000
+    /** 本机端入口的 id：与主体原生的 `main` 键同名，点它 = 回到本机会话面板（不新注册 main）。 */
+    const LOCAL_PANEL_ID = 'conversation'
+    /**
+     * 侧栏里点会话行：记下「这个端要打开哪条会话」，由该端的主面板消费。
+     * 面板可能还没挂载（刚 `selectPanel` 过去），所以意图留着，挂载时再取。
+     */
+    const OPEN_SESSION_PENDING = new Map()
+    /** 已挂载面板的监听器：意图在别人挂载前落下时，也能立刻送给目标面板。 */
+    const OPEN_SESSION_WATCHERS = new Set()
+
+    /**
+     * 请求某个端打开一条会话。
+     * @param key - main 面板的注册键（`remote-peers:<peerId>`）
+     * @param sessionId - 对端会话 id
+     */
+    function requestOpenSession(key, sessionId) {
+      OPEN_SESSION_PENDING.set(key, sessionId)
+      for (const watcher of [...OPEN_SESSION_WATCHERS]) {
+        try { watcher(key) } catch { /* 视图正在卸载 */ }
+      }
+    }
+
+    /**
+     * 一条极简订阅通道：持有状态、通知订阅者、按补丁写入。
+     * 本插件的三份共享快照（侧栏镜像 / 端清单 / 端切换浮层）都用它，写法一致，也不各写一份 notify。
+     * @param initial - 初始状态
+     * @returns 带 `state` / `subscribe` / `publish` 的通道
+     */
+    function makeChannel(initial) {
+      const state = { ...initial }
+      const watchers = new Set()
+      return {
+        state,
+        subscribe(fn) {
+          watchers.add(fn)
+          return () => watchers.delete(fn)
+        },
+        publish(patch) {
+          Object.assign(state, patch)
+          for (const fn of [...watchers]) {
+            try { fn() } catch { /* 订阅者已卸载 */ }
+          }
+        },
+      }
+    }
+
+    /**
+     * 侧栏会话树的唯一数据源：主面板把自己已经拿到的对端投影（会话清单、工作区基线、
+     * 置顶/归档集合、当前打开的会话）镜像到这里，侧栏只读它。
+     * 由此侧栏不必再向对端要一遍同样的数据，也不会和主面板的流各拉一份。
+     */
+    const SidebarMirror = makeChannel({
+      peerId: '',
+      sessions: [],
+      workspaces: [],
+      pinned: [],
+      archived: [],
+      openSession: null,
+      busy: '',
+    })
+    /** 侧栏渲染用的快照（浅拷贝一份，React 侧按引用判断变化）。 */
+    const sidebarMirrorSnapshot = () => ({ ...SidebarMirror.state })
+
+    /**
+     * 端清单的共享快照：apply 里已经拿到了「当前连接方式下的节点」，footer 与浮层各要一份，
+     * 就把它发布到这里，两处只读（避免切换器自己再拉一次 `peers/list`）。
+     */
+    const PeerCatalog = makeChannel({ peers: [], mode: '' })
+    /** 端清单的发布口：只收当前隧道过滤后的清单。 */
+    const publishCatalog = (peers, mode) => PeerCatalog.publish({
+      peers: Array.isArray(peers) ? peers : [],
+      mode: typeof mode === 'string' ? mode : '',
+    })
+
+    /** 端的显示名：备注优先，其次用户填的名字，最后 host:port（左栏、切换器同一口径）。 */
+    function peerDisplayName(peer) {
+      if (peer === null || peer === undefined) return ''
+      if (peer.note !== undefined && peer.note !== '') return String(peer.note)
+      if (peer.name !== undefined && peer.name !== '') return String(peer.name)
+      return `${peer.host ?? ''}:${peer.port ?? ''}`
+    }
+
+    /**
+     * 端切换浮层的共享状态：footer 的按钮开、`shell.overlay` 里的浮层画。
+     * 两者分属不同插槽，只能靠这条模块级通道；`anchor` 是按钮的视口矩形。
+     */
+    const PeerSwitcher = makeChannel({ open: false, anchor: null })
+    /** 打开/关闭浮层：先写状态再通知（`seq` 让热更新后的旧组件能跳过过期渲染）。 */
+    PeerSwitcher.seq = 0
+    PeerSwitcher.set = (patch) => {
+      PeerSwitcher.publish(patch)
+      PeerSwitcher.seq += 1
+    }
+    PeerSwitcher.snapshot = () => ({ ...PeerSwitcher.state, seq: PeerSwitcher.seq })
+
+    /**
+     * 当前这条「接管侧栏工作区」的释放器。
+     * 热更新会重跑 apply，旧 scope 的注册由框架收回，但这条引用只在这里，重跑前先自己释放一次更稳。
+     */
+    let WORKSPACE_DISPOSE = null
+
 
     /** 面板宽度约定：与 main 列一致，自身负责滚动。 */
 
@@ -2803,21 +2905,45 @@ const markdownLabels = {
           closeSftpPreview()
         }
         SESSION_LIST_RESET.set(key, reset)
+        /**
+         * 侧栏点了这个端的某条会话：就是这条面板该打开它（无论面板是刚被切过来还是已经挂着）。
+         * 与「回会话列表」互斥——打开会话优先，先撤掉那条待消费的列表意图。
+         */
+        const openPending = () => {
+          const sessionId = OPEN_SESSION_PENDING.get(key)
+          if (sessionId === undefined) return false
+          OPEN_SESSION_PENDING.delete(key)
+          SESSION_LIST_PENDING.delete(key)
+          void openRemoteSession(focusPeerId, sessionId)
+          return true
+        }
         /** 挂载前就点过这一行时，这次挂载要把残留的会话/访问状态收掉，落到列表。 */
         const consume = () => {
+          if (openPending()) return true
           if (!SESSION_LIST_PENDING.has(key)) return false
           SESSION_LIST_PENDING.delete(key)
           reset()
           return true
         }
-        const watcher = (changed) => { if (changed === key) consume() }
+        const watcher = (changed) => {
+          if (changed !== key) return
+          if (openPending()) return
+          if (SESSION_LIST_PENDING.has(key)) consume()
+        }
         SESSION_LIST_WATCHERS.add(watcher)
+        OPEN_SESSION_WATCHERS.add(watcher)
         consume()
         return () => {
           SESSION_LIST_WATCHERS.delete(watcher)
+          OPEN_SESSION_WATCHERS.delete(watcher)
           if (SESSION_LIST_RESET.get(key) === reset) SESSION_LIST_RESET.delete(key)
         }
-      }, [focusPeerId, call, closeStream])
+      }, [focusPeerId, call, closeStream, openRemoteSession])
+
+      /** 把面板已经拿到的对端投影镜像给侧栏（侧栏会话树只读这一份，不再单独请求对端）。 */
+      useEffect(() => {
+        SidebarMirror.publish({ peerId: activePeer, sessions, workspaces, pinned: pinnedIds, archived: archivedIds, openSession, busy })
+      }, [activePeer, sessions, workspaces, pinnedIds, archivedIds, openSession, busy])
 
       /** 双击/点目录行：进入下一层，面包屑上追加一段。 */
       function fmEnter(entry) {
@@ -9385,6 +9511,423 @@ const markdownLabels = {
         .join('')
     }
 
+    /** 本机端图标：一台显示器，与「远程端」的两端互通图标区分开。 */
+    function LocalPeerIcon(props) {
+      return h('span', {
+        style: { display: 'inline-flex', opacity: props?.active === false ? 0.7 : 1 },
+        'aria-hidden': 'true',
+      }, monitorGlyph(props?.size ?? 20))
+    }
+
+    /** 当前选中的主面板 id（端页就是 `remote-peers:<peerId>`）。 */
+    function activePanelIdOf(layout) {
+      const id = layout?.panelInfo?.getSnapshot?.()?.activePanelId
+      return typeof id === 'string' ? id : ''
+    }
+
+    /** 从面板 id 解出 peerId；不是端页就是空串。 */
+    function peerIdOfPanelId(panelId) {
+      if (typeof panelId !== 'string' || !panelId.startsWith(`${PANEL_ID}:`)) return ''
+      return panelId.slice(PANEL_ID.length + 1)
+    }
+
+    /** 树的显示标题：blank 是「新会话」，没有标题投影是「未命名」（原生 displayTitle 的口径）。 */
+    function sidebarSessionTitle(session) {
+      if (session?.blank === true) return '新会话'
+      const title = session?.projections?.values?.title
+      return typeof title === 'string' && title !== '' ? title : '未命名'
+    }
+
+    /** 会话行的相对时间（侧栏版）：与主内容区同一套读法，只是短一档。 */
+    function sidebarWhen(value) {
+      const stamp = typeof value === 'number' ? value : Date.parse(String(value ?? ''))
+      if (!Number.isFinite(stamp)) return ''
+      const delta = Date.now() - stamp
+      if (delta < 60_000) return '刚刚'
+      if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
+      if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
+      if (delta < 7 * 86_400_000) return `${Math.floor(delta / 86_400_000)} 天前`
+      const date = new Date(stamp)
+      return `${date.getMonth() + 1} 月 ${date.getDate()} 日`
+    }
+
+    /** 侧栏树里「置顶在前」的名次（未置顶的排最后）。 */
+    function sidebarPinRank(pinnedIds, session) {
+      const index = pinnedIds.map(String).indexOf(String(session?.sessionId))
+      return index < 0 ? Number.MAX_SAFE_INTEGER : index
+    }
+
+    /** 会话最近时间（数字或 ISO 都认）。 */
+    function sidebarStampOf(row) {
+      const value = row?.updatedAt
+      const stamp = typeof value === 'number' ? value : Date.parse(String(value ?? ''))
+      return Number.isFinite(stamp) ? stamp : 0
+    }
+
+    /** 每个工作区默认露出的会话条数（原生 `SESSION_WATERMARK_BASE`）。 */
+    const SIDEBAR_WATERMARK = 5
+
+    /**
+     * 侧栏工作区位置的端会话树：接管 `sidebar.workspaces` 后填在这一块。
+     * 数据全部来自 `SidebarMirror`（主面板已经拿到的对端投影），自己不向对端再要一份；
+     * 版式照原生 `WorkspaceBrowser`（36px 区域头、28px 搜索、32px 行、16px 缩进、水位折叠）。
+     * @param props - 渲染方给的两项：`wide`（是否宽栏）与 `expandSidebar`；此外由 apply 注入 `layout` / `api`
+     * @returns 侧栏工作区那一块
+     */
+    function PeerSidebar(props) {
+      const wide = props?.wide !== false
+      const layout = props?.layout ?? null
+      const api = props?.api
+      const [view, setView] = useState(() => sidebarMirrorSnapshot())
+      const [closed, setClosed] = useState({})
+      const [marks, setMarks] = useState({})
+      const [query, setQuery] = useState('')
+      const [searching, setSearching] = useState(false)
+
+      useEffect(() => SidebarMirror.subscribe(() => setView(sidebarMirrorSnapshot())), [])
+
+      const peerId = view.peerId !== '' ? view.peerId : peerIdOfPanelId(activePanelIdOf(layout))
+      /** 刚切到另一个端时，镜像还停在上一个端：先不渲染旧树，显示「读取中…」等新端的镜像。 */
+      const ready = view.peerId !== '' && view.peerId === peerId
+
+      /** 置顶/归档：对端回完整集合并广播，主面板与这里都靠广播更新，所以只需把请求发出去。 */
+      const setFlag = (method, sessionId) => {
+        if (api === undefined || peerId === '') return
+        void api.call('proxy', { id: peerId, method, payload: { args: { request: { sessionId } } } }).catch(() => {})
+      }
+
+      /** 点会话行 = 切到这个端（已在这个端就是空操作）并打开这条会话；由该端主面板消费。 */
+      const openSession = (sessionId) => {
+        const key = `${PANEL_ID}:${peerId}`
+        if (layout !== null) {
+          try { layout.selectPanel(key) } catch { /* 这个端的主面板还没注册 */ }
+        }
+        requestOpenSession(key, sessionId)
+      }
+
+      const pinnedIds = Array.isArray(view.pinned) ? view.pinned : []
+      const archivedSet = new Set((Array.isArray(view.archived) ? view.archived : []).map(String))
+      const pinnedSet = new Set(pinnedIds.map(String))
+      const keyword = query.trim().toLowerCase()
+      const visible = ready
+        ? (Array.isArray(view.sessions) ? view.sessions : []).filter((session) => {
+          if (session?.origin === 'subagent') return false
+          if (archivedSet.has(String(session?.sessionId))) return false
+          if (session?.blank === true && String(session.sessionId) !== String(view.openSession)) return false
+          if (keyword === '') return true
+          return sidebarSessionTitle(session).toLowerCase().includes(keyword)
+        })
+        : []
+      visible.sort((left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right)
+        || sidebarStampOf(right) - sidebarStampOf(left))
+
+      /** 工作区分组：成员取 `workspace.sessionIds`，置顶排最前（原生 `groupByWorkspace`）。 */
+      const byId = new Map(visible.map((session) => [String(session.sessionId), session]))
+      const claimed = new Set()
+      const groups = (Array.isArray(view.workspaces) ? view.workspaces : []).map((workspace) => {
+        const rows = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
+          .map((id) => byId.get(String(id)))
+          .filter((session) => session !== undefined)
+        for (const row of rows) claimed.add(String(row.sessionId))
+        rows.sort((left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right))
+        const stored = String(workspace.title ?? workspace.path ?? '')
+        return {
+          key: `ws:${workspace.workspaceId}`,
+          title: stored === 'default-workspace' ? '默认工作区' : (stored === '' ? '未命名工作区' : stored),
+          rows,
+        }
+      })
+      const orphans = visible.filter((session) => !claimed.has(String(session.sessionId)))
+      if (orphans.length > 0) groups.push({ key: 'orphans', title: '未分组', rows: orphans })
+
+      /** 行外壳：与主内容区同一套行样式，只把左边距按层收窄。 */
+      const rowButton = (key, depth, body, onClick, extra) => h('button', {
+        key,
+        type: 'button',
+        style: { ...styles.sideRow, paddingLeft: 6 + depth * 14 },
+        onClick,
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          onClick()
+        },
+        ...extra,
+      }, body)
+
+      /** 工作区行：folder 图标与实心三角在 hover 时互换（与主内容区同一条 CSS 规则）。 */
+      const folderRow = (group, depth) => {
+        const open = closed[group.key] !== true
+        return rowButton(group.key, depth,
+          [
+            h('span', { key: 'lead', style: styles.treeLeadSlot },
+              h('span', { key: 'folder', 'data-rp-folder-icon': '' }, navFolderGlyph(open)),
+              h('span', { key: 'chevron', 'data-rp-chevron': '' }, triangleFillGlyph(open))),
+            h('span', { key: 'label', style: { ...styles.sessionTreeLabel, fontSize: 13, lineHeight: '18px' } }, group.title),
+          ],
+          () => setClosed((previous) => ({ ...previous, [group.key]: previous[group.key] !== true })),
+          { 'data-rp-row': 'folder' })
+      }
+
+      /** 会话行：常态是「时间 +（置顶时）图钉」，hover 换成「归档 + 置顶」两枚图标钮。 */
+      const sessionRow = (session, depth) => {
+        const id = String(session.sessionId)
+        const pinned = pinnedSet.has(id)
+        const archived = archivedSet.has(id)
+        const iconButton = (name, label, glyph, run) => h('button', {
+          key: name,
+          type: 'button',
+          'aria-label': label,
+          style: styles.sessionTreeAction,
+          onMouseEnter: (event) => { event.currentTarget.style.color = T.pri },
+          onMouseLeave: (event) => { event.currentTarget.style.color = '' },
+          onClick: (event) => { event.stopPropagation(); run() },
+        }, glyph)
+        return rowButton(`s:${id}`, depth,
+          [
+            h('span', {
+              key: 'label',
+              style: archived
+                ? { ...styles.sessionTreeLabel, ...styles.sessionTreeLabelArchived, fontSize: 13, lineHeight: '18px' }
+                : { ...styles.sessionTreeLabel, fontSize: 13, lineHeight: '18px' },
+            }, sidebarSessionTitle(session)),
+            h('span', { key: 'actions', style: styles.sessionTreeActions, 'data-rp-actions': '' },
+              iconButton('archive', archived ? '取消归档' : '归档会话', archiveGlyph(14),
+                () => setFlag(archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession', session.sessionId)),
+              archived ? null : iconButton('pin', pinned ? '取消置顶' : '置顶会话', pinGlyph(14, pinned),
+                () => setFlag(pinned ? 'workspace/unpinSession' : 'workspace/pinSession', session.sessionId)),
+            ),
+            h('span', { key: 'resting', style: styles.sessionTreeResting, 'data-rp-resting': '' },
+              h('span', { key: 'time', style: styles.sessionTreeTime }, sidebarWhen(session.updatedAt)),
+              pinned && !archived
+                ? h('span', { key: 'pin', style: styles.sessionTreePin, role: 'img', 'aria-label': '已置顶' }, pinGlyph(14, true))
+                : null),
+          ],
+          () => openSession(session.sessionId),
+          String(view.openSession) === id
+            ? { 'data-rp-row': 'session', 'data-rp-open': 'true' }
+            : { 'data-rp-row': 'session' })
+      }
+
+      /** 一组工作区：展开时挂上它的会话行，超过水位折成一行「展开其余 N 个会话」。 */
+      const groupRows = (group, depth) => {
+        const rows = [folderRow(group, depth)]
+        if (closed[group.key] === true) return rows
+        const limit = marks[group.key] ?? SIDEBAR_WATERMARK
+        const shown = group.rows.length > limit ? group.rows.slice(0, limit) : group.rows
+        for (const session of shown) rows.push(sessionRow(session, depth + 1))
+        if (group.rows.length <= SIDEBAR_WATERMARK) return rows
+        const expanded = shown.length === group.rows.length
+        rows.push(h('button', {
+          key: `overflow:${group.key}`,
+          type: 'button',
+          style: { ...styles.sessionOverflow, paddingLeft: 6 + (depth + 1) * 14 },
+          'aria-expanded': expanded,
+          onMouseEnter: (event) => { event.currentTarget.style.color = T.sec },
+          onMouseLeave: (event) => { event.currentTarget.style.color = T.ter },
+          onClick: () => setMarks((previous) => {
+            if (!expanded) return { ...previous, [group.key]: group.rows.length }
+            const next = { ...previous }
+            delete next[group.key]
+            return next
+          }),
+        }, expanded ? '收起' : `展开其余 ${group.rows.length - shown.length} 个会话`))
+        return rows
+      }
+
+      /** 折栏（56px rail）：原生这一块只留图标，树不渲染。 */
+      if (!wide) {
+        return h('div', { style: { ...styles.sideHeader, paddingLeft: 0, justifyContent: 'center' } },
+          h('button', {
+            type: 'button',
+            'aria-label': '搜索会话',
+            style: styles.sideIconButton,
+            onClick: () => {
+              setSearching(true)
+              try { props?.expandSidebar?.() } catch { /* 主体自己决定能否展开 */ }
+            },
+          }, searchGlyph(14)))
+      }
+
+      const list = []
+      for (const group of groups) list.push(...groupRows(group, 0))
+      const emptyText = !ready || view.busy === 'sessions'
+        ? '读取中…'
+        : (keyword !== '' ? '没有匹配的会话。' : '没有读到会话。')
+      const body = list.length === 0
+        ? [h('div', { key: 'empty', style: styles.sideEmpty }, emptyText)]
+        : list
+
+      const header = searching
+        ? h('div', { key: 'search', style: { ...styles.sideHeader, paddingLeft: 8 } },
+          h('div', { key: 'field', style: styles.sideSearch },
+            h('span', { key: 'icon', style: { display: 'inline-flex', flex: 'none', color: T.ter } }, searchGlyph(13)),
+            h('input', {
+              key: 'input',
+              type: 'text',
+              autoFocus: true,
+              value: query,
+              placeholder: '搜索会话名称',
+              'aria-label': '搜索会话名称',
+              style: styles.sideSearchInput,
+              onChange: (event) => setQuery(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key !== 'Escape') return
+                setQuery('')
+                setSearching(false)
+              },
+            }),
+            h('button', {
+              key: 'clear',
+              type: 'button',
+              'aria-label': '取消搜索',
+              style: { ...styles.sideIconButton, width: 22, height: 22 },
+              onClick: () => { setQuery(''); setSearching(false) },
+            }, closeGlyph(12))))
+        : h('div', { key: 'nav', style: styles.sideHeader },
+          h('span', { key: 'label', style: styles.sideHeaderLabel }, '工作区'),
+          h('span', { key: 'spacer', style: { flex: '1 1 auto' } }),
+          h('button', {
+            key: 'search',
+            type: 'button',
+            'aria-label': '搜索会话',
+            style: styles.sideIconButton,
+            ...hoverBackdrop(T.hover),
+            onClick: () => setSearching(true),
+          }, searchGlyph(14)))
+
+      return h('div', { style: styles.sidePane, 'data-rp-tree': '', 'data-remote-peers-scroll': '' },
+        header,
+        h('div', { key: 'scroll', style: styles.sideScroll }, body))
+    }
+
+    /**
+     * 侧栏底部（`sidebar.footer.action`）的端切换入口：宽栏是一行「图标 + 当前端名 + 箭头」，
+     * 折栏只有图标；点开的是 `shell.overlay` 里的浮层（本机端 + 全部远程端，不看 pin）。
+     * @param props - `{ wide }` 与 apply 注入的 `layout`
+     * @returns 底部那一枚按钮
+     */
+    function PeerSwitcherRow(props) {
+      const wide = props?.wide !== false
+      const layout = props?.layout ?? null
+      const [catalog, setCatalog] = useState(() => ({ ...PeerCatalog.state }))
+      const [activeId, setActiveId] = useState(() => activePanelIdOf(layout))
+      const [open, setOpen] = useState(() => PeerSwitcher.state.open)
+
+      useEffect(() => PeerCatalog.subscribe(() => setCatalog({ ...PeerCatalog.state })), [])
+      useEffect(() => PeerSwitcher.subscribe(() => setOpen(PeerSwitcher.state.open)), [])
+      useEffect(() => {
+        const info = layout?.panelInfo
+        if (info === undefined || info === null) return undefined
+        const read = () => setActiveId(activePanelIdOf(layout))
+        const off = info.subscribe(read)
+        read()
+        return typeof off === 'function' ? off : undefined
+      }, [layout])
+
+      const peerId = peerIdOfPanelId(activeId)
+      const peer = catalog.peers.find((item) => String(item.id) === peerId)
+      const label = peer === undefined ? (peerId === '' ? '本机端' : peerId) : peerDisplayName(peer)
+      const glyph = peerId === '' ? monitorGlyph(14) : RemotePeersIcon({ size: 14 })
+      return h('button', {
+        type: 'button',
+        'data-rp-anchor': '',
+        'aria-label': `切换端（当前 ${label}）`,
+        'aria-haspopup': 'menu',
+        'aria-expanded': open ? 'true' : 'false',
+        style: wide ? styles.switchRow : { ...styles.switchRow, ...styles.switchRowRail },
+        ...hoverBackdrop(T.hover),
+        onClick: (event) => {
+          if (PeerSwitcher.state.open) {
+            PeerSwitcher.set({ open: false })
+            return
+          }
+          const rect = event.currentTarget.getBoundingClientRect()
+          PeerSwitcher.set({
+            open: true,
+            anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width },
+          })
+        },
+      },
+      h('span', { key: 'icon', style: { display: 'inline-flex', flex: 'none', color: T.ter } }, glyph),
+      wide ? h('span', { key: 'name', style: styles.switchName }, label) : null,
+      wide ? h('span', { key: 'caret', style: styles.switchCaret }, caretDownGlyph()) : null)
+    }
+
+    /**
+     * 端切换浮层（挂在 `shell.overlay`）：向上贴着 footer 按钮展开，
+     * 一行「本机端」，其下是当前启用方式下的全部端（不管有没有 pin）。
+     * @param props - apply 注入的 `layout`
+     * @returns 浮层；没打开时什么都不渲染
+     */
+    function PeerSwitcherOverlay(props) {
+      const layout = props?.layout ?? null
+      const [snap, setSnap] = useState(() => PeerSwitcher.snapshot())
+      const [catalog, setCatalog] = useState(() => ({ ...PeerCatalog.state }))
+      const [activeId, setActiveId] = useState(() => activePanelIdOf(layout))
+
+      useEffect(() => PeerSwitcher.subscribe(() => setSnap(PeerSwitcher.snapshot())), [])
+      useEffect(() => PeerCatalog.subscribe(() => setCatalog({ ...PeerCatalog.state })), [])
+      useEffect(() => {
+        const info = layout?.panelInfo
+        if (info === undefined || info === null) return undefined
+        const read = () => setActiveId(activePanelIdOf(layout))
+        const off = info.subscribe(read)
+        read()
+        return typeof off === 'function' ? off : undefined
+      }, [layout])
+
+      useDismissOutside(snap.open, () => PeerSwitcher.set({ open: false }))
+
+      if (!snap.open || snap.anchor === null) return null
+      const anchor = snap.anchor
+      const peers = Array.isArray(catalog.peers) ? catalog.peers : []
+
+      /** 一行的高度与浮层整体高度：先算高度，放不下就翻到按钮下面（按钮贴着底边，正常走上面）。 */
+      const rowHeight = 32
+      const height = 32 + 4 + (1 + peers.length) * rowHeight + 8
+      const width = 232
+      const left = Math.max(8, Math.min(anchor.left, globalThis.innerWidth - width - 8))
+      const above = anchor.top - 6 - height
+      const top = above >= 8 ? above : Math.min(globalThis.innerHeight - height - 8, anchor.bottom + 6)
+      const placement = above >= 8 ? { bottom: globalThis.innerHeight - anchor.top + 6 } : { top }
+
+      const go = (id) => {
+        PeerSwitcher.set({ open: false })
+        if (layout === null) return
+        try { layout.selectPanel(id) } catch { /* 目标面板还没注册 */ }
+      }
+
+      const item = (key, label, current, onClick, glyph) => h('button', {
+        key,
+        type: 'button',
+        role: 'menuitem',
+        style: styles.switchItem,
+        ...hoverBackdrop(T.hover),
+        onClick,
+      },
+      h('span', { key: 'icon', style: { display: 'inline-flex', flex: 'none', color: T.ter } }, glyph),
+      h('span', { key: 'name', style: styles.switchItemName }, label),
+      current ? h('span', { key: 'check', style: styles.switchItemCheck }, checkGlyph(14)) : null)
+
+      return h('div', {
+        style: { ...styles.switchPop, ...placement, left },
+        'data-dsh-popup': '',
+        role: 'menu',
+        'aria-label': '切换端',
+      },
+      h('div', { key: 'head', style: styles.switchPopHead }, '切换到'),
+      item('local', '本机端', activeId === LOCAL_PANEL_ID, () => go(LOCAL_PANEL_ID), monitorGlyph(14)),
+      peers.length === 0
+        ? null
+        : h('div', { key: 'sep', style: styles.switchDivider, 'aria-hidden': 'true' }),
+      ...peers.map((peer) => {
+        const key = `${PANEL_ID}:${peer.id}`
+        return item(key, peerDisplayName(peer), activeId === key, () => go(key),
+          h('span', { style: { display: 'inline-flex', transform: 'scale(0.58)', transformOrigin: 'left center' } },
+            RemotePeersIcon({ size: 24 })))
+      }))
+    }
+
     /** 侧栏图标：两端口互通示意。左栏行入口在它身上标一个节点 id，行被点中时据此反查。 */
     function RemotePeersIcon(props) {
       const size = props?.size ?? 20
@@ -9456,6 +9999,11 @@ const markdownLabels = {
     /** Client 插件入口：管理面板 + 每个他端一条左栏入口。 */
     function apply(ctx) {
       ensureScrollSkin()
+      /** 热更新会重跑 apply：先把上一条接管释放掉，免得同一块 slot 上叠两条注册。 */
+      if (WORKSPACE_DISPOSE !== null) {
+        try { WORKSPACE_DISPOSE() } catch { /* 旧 scope 已收回 */ }
+        WORKSPACE_DISPOSE = null
+      }
       /** 主体的导航服务：回到节点列表时把主面板选中改回「远程端」，否则高亮还留在刚才那个节点行上。 */
       layoutPort = ctx.get('layout') ?? null
       const api = {
@@ -9555,6 +10103,8 @@ const markdownLabels = {
       const syncPeers = (peers, mode) => {
         latestPeers = Array.isArray(peers) ? peers : []
         latestMode = mode === 'lan' || mode === 'gateway' ? mode : ''
+        /** 切换器要的是「当前隧道下的全部端」，与左栏是否 pin 过无关。 */
+        publishCatalog(peersForMode(latestPeers, latestMode), latestMode)
         if (!slotsReady) return
         const shown = peersForMode(latestPeers, latestMode).filter((peer) => pinStore.ids.has(peer.id))
         const ids = new Set(shown.map((peer) => peer.id))
@@ -9566,7 +10116,8 @@ const markdownLabels = {
         }
         shown.forEach((peer, index) => {
           const key = `${PANEL_ID}:${peer.id}`
-          const order = PANEL_ORDER_BASE + 1 + index
+          /** 「远程端」占 base、「本机端」占 base+1，各端从 base+2 起，三块紧挨着。 */
+          const order = PANEL_ORDER_BASE + 2 + index
           const existing = entries.get(peer.id)
           if (existing !== undefined) {
             const renamed = peerLabelOf(existing.holder.current) !== peerLabelOf(peer)
@@ -9592,21 +10143,101 @@ const markdownLabels = {
         })
       }
 
-      ctx.slots.inject('sidebar.panellist', () => {
+      /** 「本机端」固定入口：id 就是主体的原生 `main` 键，点它等于回到本机会话面板，不另注册 main。 */
+      const registerLocalRow = () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: LOCAL_PANEL_ID,
+        order: PANEL_ORDER_BASE + 1,
+        label: () => '本机端',
+      }, LocalPeerIcon)
+
+      ctx.slots.inject('sidebar.panellist', function* () {
         slotsReady = true
         syncPeers(latestPeers, latestMode)
-        return ctx.slots.register({
+        // 本插件所有入口共用同一段 order，紧挨着且整体排在原生入口（插件 0、自动化任务 10…）之后。
+        yield ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
-          // 本插件所有入口共用同一段 order，紧挨着且整体排在原生入口（插件 0、自动化任务 10…）之后。
           order: PANEL_ORDER_BASE,
           label: () => '远程端',
         }, RemotePeersIcon)
+        // 「本机端」紧挨着「远程端」下面、各端行上面。
+        yield registerLocalRow()
       })
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,
       }, () => h(RemotePeersPanel, { api, pin: pinStore, onPeersChanged: syncPeers })))
+
+      /**
+       * 侧栏底部（设置上方、`.footerActions` 靠右）的端切换入口。
+       * 只有一枚按钮：点开的是 `shell.overlay` 里的浮层，本机端与全部远程端一起列。
+       */
+      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+        name: 'sidebar.footer.action',
+        id: 'remote-peers-switch',
+        order: 100,
+      }, (props) => h(PeerSwitcherRow, { wide: props?.wide, layout: layoutPort })))
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'remote-peers-switch',
+      }, () => h(PeerSwitcherOverlay, { layout: layoutPort })))
+
+      /**
+       * 端页占位：停在某个端时，把左栏的「工作区」整块换成这个端的会话树；
+       * 回到本机或节点列表就注销自己，原生工作区浏览器自动接手。
+       * 判据只看 `main` 的当前面板 id 是不是 `remote-peers:<peerId>`。
+       */
+      const watchPanel = (run) => {
+        const info = layoutPort?.panelInfo
+        if (info === undefined || info === null || typeof info.subscribe !== 'function') return () => {}
+        const off = info.subscribe(() => run())
+        return typeof off === 'function' ? off : () => {}
+      }
+      let workspaceSlotReady = false
+      let workspacePeerId = ''
+      const closeWorkspaces = () => {
+        if (WORKSPACE_DISPOSE === null) return
+        try { WORKSPACE_DISPOSE() } catch { /* 已经在别处释放 */ }
+        WORKSPACE_DISPOSE = null
+      }
+      const syncWorkspaces = () => {
+        if (!workspaceSlotReady) return
+        const peerId = peerIdOfPanelId(activePanelIdOf(layoutPort))
+        if (peerId === workspacePeerId) return
+        workspacePeerId = peerId
+        if (peerId === '') {
+          closeWorkspaces()
+          return
+        }
+        /** 已经占着这一块时不再重注册：端的切换由组件内部按 `activePanelId` 跟着换。 */
+        if (WORKSPACE_DISPOSE !== null) return
+        try {
+          WORKSPACE_DISPOSE = ctx.slots.register({
+            name: 'sidebar.workspaces',
+            priority: -10,
+          }, (props) => h(PeerSidebar, {
+            wide: props?.wide,
+            expandSidebar: props?.expandSidebar,
+            layout: layoutPort,
+            api,
+          }))
+        } catch (failure) {
+          WORKSPACE_DISPOSE = null
+          console.warn('remote-peers: 接管侧栏工作区失败', failure)
+        }
+      }
+      ctx.slots.inject('sidebar.workspaces', () => {
+        workspaceSlotReady = true
+        const off = watchPanel(syncWorkspaces)
+        syncWorkspaces()
+        return () => {
+          workspaceSlotReady = false
+          off()
+          closeWorkspaces()
+          workspacePeerId = ''
+        }
+      })
 
       // 启动时先取一次「固定名单 + 连接方式 + 清单」，左栏入口不必等用户打开管理页；只放固定过的节点。
       Promise.all([

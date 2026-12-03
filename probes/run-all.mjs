@@ -28,6 +28,7 @@ const selfContained = [
   'probe-stop.mjs',
   'probe-render-page.mjs',
   'probe-session-menu.mjs',
+  'probe-sidebar-switch.mjs',
   'probe-ssh-sftp-client.mjs',
 ]
 

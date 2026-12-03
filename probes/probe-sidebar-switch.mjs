@@ -1,0 +1,289 @@
+// 冒烟：左栏「本机端」条目、footer 的端切换入口、以及「停在端页时接管 sidebar.workspaces」。
+// 用迷你 React 驱动插件 client：先让主面板渲染一轮把镜像填上，再切端、检查接管与还原。
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { check, equal, finish } from './_check.mjs'
+
+const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+
+const textOf = (node, out = []) => {
+  if (node === null || node === undefined || node === false || node === true) return out
+  if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
+  if (Array.isArray(node)) { for (const child of node) textOf(child, out); return out }
+  textOf(node.props?.children, out)
+  return out
+}
+
+const nodesWhere = (node, predicate, out = []) => {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const child of node) nodesWhere(child, predicate, out); return out }
+  if (predicate(node)) out.push(node)
+  nodesWhere(node.props?.children, predicate, out)
+  return out
+}
+
+const peers = [{ id: 'peer-1', name: 'CHINAMI-GMLCIL5', host: '192.168.130.24', port: 62907 }]
+const sessionsPayload = {
+  items: [
+    { sessionId: 's1', cwd: 'C:\\work\\a', updatedAt: 100, projections: { values: { title: 'Chief' } } },
+    { sessionId: 's2', cwd: 'C:\\work\\b', updatedAt: 200, projections: { values: { title: '豆包组图批次生成' } } },
+    { sessionId: 's3', cwd: 'C:\\work\\c', updatedAt: 300, projections: { values: { title: '安装 dsh 远程对等插件' } } },
+  ],
+}
+
+/**
+ * 迷你 React：每个「根组件」一套 hook 存储（真实 React 里每个实例本来就独立，
+ * 而这里要先后渲染主面板、footer、侧栏三个根，共用一套会把状态串到一起）。
+ */
+const stores = new Map()
+let activeStore = null
+const storeOf = (key) => {
+  if (!stores.has(key)) stores.set(key, { cells: [], cursor: 0, pending: [], dirty: false })
+  return stores.get(key)
+}
+const sameDeps = (left, right) => Array.isArray(left) && Array.isArray(right)
+  && left.length === right.length && left.every((item, index) => Object.is(item, right[index]))
+
+const reactStub = {
+  Component: class { constructor(props) { this.props = props } },
+  createElement: (type, props, ...children) => {
+    const merged = children.length === 0 ? props?.children : (children.length === 1 ? children[0] : children)
+    const finalProps = { ...(props ?? {}), children: merged }
+    if (typeof type === 'function') {
+      if (type.prototype?.isReactComponent === true || type.isReactComponent === true) {
+        const instance = new type(finalProps)
+        instance.props = finalProps
+        instance.state = instance.state ?? null
+        return instance.render()
+      }
+      return type(finalProps)
+    }
+    return { type, props: finalProps }
+  },
+  Fragment: 'fragment',
+  useState: (initial) => {
+    const store = activeStore
+    const index = store.cursor++
+    if (!(index in store.cells)) store.cells[index] = typeof initial === 'function' ? initial() : initial
+    const set = (value) => {
+      const next = typeof value === 'function' ? value(store.cells[index]) : value
+      if (Object.is(next, store.cells[index])) return
+      store.cells[index] = next
+      store.dirty = true
+    }
+    return [store.cells[index], set]
+  },
+  useEffect: (fn, deps) => {
+    const store = activeStore
+    const index = store.cursor++
+    const previous = store.cells[`deps-${index}`]
+    if (Array.isArray(deps) && sameDeps(previous, deps)) return
+    store.cells[`deps-${index}`] = deps
+    store.pending.push(fn)
+  },
+  useCallback: (fn, deps) => {
+    const store = activeStore
+    const index = store.cursor++
+    const previous = store.cells[`cb-${index}`]
+    if (Array.isArray(deps) && previous !== undefined && sameDeps(previous.deps, deps)) return previous.fn
+    store.cells[`cb-${index}`] = { fn, deps }
+    return fn
+  },
+  useRef: (value) => {
+    const store = activeStore
+    const index = store.cursor++
+    if (!(index in store.cells)) store.cells[index] = { current: value }
+    return store.cells[index]
+  },
+}
+
+let captured = null
+const domStub = {
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => ({ style: {}, textContent: '', setAttribute: () => {} }),
+  head: { appendChild: () => {} },
+  body: { appendChild: () => {} },
+  documentElement: { style: {} },
+}
+const sandbox = {
+  window: { __ModuleLoader__: { load: (entry) => { captured = entry } }, addEventListener: () => {}, removeEventListener: () => {}, innerWidth: 1200, innerHeight: 800 },
+  console,
+  setTimeout,
+  clearTimeout,
+  Promise,
+  AbortController,
+  URL,
+  URLSearchParams,
+  TextEncoder,
+  TextDecoder,
+  document: domStub,
+  requestAnimationFrame: (fn) => setTimeout(fn, 0),
+  cancelAnimationFrame: (id) => clearTimeout(id),
+  innerWidth: 1200,
+  innerHeight: 800,
+  fetch: async () => ({
+    ok: true,
+    status: 200,
+    body: { getReader: () => ({ read: async () => ({ done: true, value: undefined }) }) },
+    text: async () => '',
+    json: async () => ({}),
+  }),
+  getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  require: (name) => (name === 'react' ? reactStub : undefined),
+}
+vm.createContext(sandbox)
+vm.runInContext(code, sandbox, { filename: 'lib/client.js' })
+const exportsObject = captured.factory((name) => {
+  if (name === 'react') return reactStub
+  throw new Error(`unexpected require: ${name}`)
+})
+
+/** 注册记录：descriptor 原样存下，dispose 时标脏，用来断言「切回来以后真的注销了」。 */
+const registrations = []
+const slotNames = []
+const selectedPanels = []
+let activePanelId = 'conversation'
+const panelListeners = new Set()
+const notifyPanel = () => { for (const fn of [...panelListeners]) fn() }
+
+const layout = {
+  selectPanel: (id) => { selectedPanels.push(id) },
+  panelInfo: {
+    getSnapshot: () => ({ activePanelId }),
+    subscribe: (fn) => { panelListeners.add(fn); return () => panelListeners.delete(fn) },
+  },
+}
+
+const ctx = {
+  get: (name) => {
+    if (name === 'layout') return layout
+    if (name !== 'connection') return undefined
+    return {
+      rpc: {
+        call: async (_scope, endpoint, payload) => {
+          if (endpoint === 'peers/list') return { ok: true, value: { peers } }
+          if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
+          if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: [], token: 't'.repeat(43), allowedCidrs: [] } }
+          if (endpoint === 'proxy' && String(payload?.method ?? '') === 'session/list') {
+            return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
+          }
+          return { ok: true, value: {} }
+        },
+      },
+    }
+  },
+  slots: {
+    inject: (name, fn) => {
+      slotNames.push(name)
+      const result = fn()
+      // 主体的 `inject` 也接受生成器：这里与它一样逐条注册。
+      if (result !== undefined && typeof result[Symbol.iterator] === 'function' && typeof result !== 'function') {
+        for (const item of result) void item
+        return () => {}
+      }
+      return typeof result === 'function' ? result : () => {}
+    },
+    register: (descriptor, renderFn) => {
+      const record = { descriptor, renderFn, disposed: false }
+      registrations.push(record)
+      return () => {
+        record.disposed = true
+        registrations.splice(registrations.indexOf(record), 1)
+      }
+    },
+  },
+  effect: () => () => {},
+  on: () => () => {},
+  logger: console,
+}
+
+exportsObject.apply(ctx)
+// 左栏端行由 `peers/list + pin/list` 的 Promise 回调注册，先等它落地再看注册顺序。
+await new Promise((resolve) => setTimeout(resolve, 20))
+
+async function settle(key, renderFn, passes = 12) {
+  const store = storeOf(key)
+  let tree = null
+  for (let pass = 0; pass < passes; pass += 1) {
+    store.dirty = false
+    store.cursor = 0
+    store.pending = []
+    activeStore = store
+    tree = renderFn()
+    for (const effect of store.pending) effect()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (!store.dirty) break
+  }
+  return tree
+}
+
+const findReg = (name, extra = () => true) => registrations.find((item) => item.descriptor.name === name && extra(item.descriptor))
+const findButton = (tree, label) => nodesWhere(tree, (node) => node.type === 'button'
+  && textOf(node.props?.children).join('').trim() === label)[0]
+
+/** 先让「远程端」主面板渲染一轮：它会把 peerId / 会话清单镜像到侧栏。 */
+const mainReg = findReg('main', (descriptor) => descriptor.key === exportsObject.PANEL_ID)
+check('注册了「远程端」的 main 面板', mainReg !== undefined)
+/** 侧栏的镜像来自某个端的主面板，所以这里渲染节点面板（带 focusPeer）才会真的列会话。 */
+const peerMainReg = findReg('main', (descriptor) => descriptor.key === `remote-peers:peer-1`)
+check('注册了 CHINAMI 的主面板', peerMainReg !== undefined)
+const mainTree = await settle('peer-main', () => peerMainReg.renderFn())
+check('主面板已列出对端会话', textOf(mainTree).some((item) => item.includes('Chief')))
+
+// ── 左栏条目：远程端 → 本机端 → 各端 ────────────────────────────────────────────
+const localRow = findReg('sidebar.panellist', (descriptor) => descriptor.id === 'conversation')
+check('本机端条目已注册', localRow !== undefined)
+equal('本机端条目标题', typeof localRow?.descriptor.label === 'function' ? localRow.descriptor.label() : localRow?.descriptor.label, '本机端')
+const ordered = registrations
+  .filter((item) => item.descriptor.name === 'sidebar.panellist')
+  .sort((left, right) => left.descriptor.order - right.descriptor.order)
+  .map((item) => item.descriptor.id)
+equal('一级顺序：远程端 → 本机端 → 端行', ordered.join(' > '), 'remote-peers > conversation > remote-peers:peer-1')
+check('本机端用的是主体原生 main 键（点它即回本机会话）', localRow?.descriptor.id === 'conversation')
+
+// ── footer 与浮层 ──────────────────────────────────────────────────────────────
+check('底部有端切换入口', findReg('sidebar.footer.action') !== undefined)
+check('浮层挂在 shell.overlay', findReg('shell.overlay') !== undefined)
+const footerTree = await settle('footer', () => findReg('sidebar.footer.action').renderFn({ wide: true }))
+check('底部按钮显示「本机端」', textOf(footerTree).join('').includes('本机端'))
+
+// ── 接管 / 还原 ────────────────────────────────────────────────────────────────
+check('本机态不接管工作区', findReg('sidebar.workspaces') === undefined)
+activePanelId = 'remote-peers:peer-1'
+notifyPanel()
+const takeover = findReg('sidebar.workspaces')
+check('停在端页时接管工作区', takeover !== undefined)
+equal('接管用的是遮蔽优先级', takeover?.descriptor.priority, -10)
+
+const sideTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+const sideTexts = textOf(sideTree)
+check('侧栏标题是「工作区」', sideTexts.includes('工作区'))
+check('没有工作区基线时会话落到「未分组」', sideTexts.includes('未分组'))
+check('会话行来自主面板镜像（Chief）', sideTexts.some((item) => item.includes('Chief')))
+check('会话行来自主面板镜像（豆包组图批次生成）', sideTexts.some((item) => item.includes('豆包组图批次生成')))
+
+selectedPanels.length = 0
+const sessionRow = nodesWhere(sideTree, (node) => node.type === 'button'
+  && textOf(node.props?.children).join('').startsWith('Chief'))[0]
+check('找到会话行按钮', sessionRow !== undefined)
+sessionRow?.props?.onClick?.()
+equal('点会话行切到该端', selectedPanels[0], 'remote-peers:peer-1')
+
+activePanelId = 'conversation'
+notifyPanel()
+check('切回本机后接管已注销', takeover?.disposed === true)
+check('切回本机后原生工作区接手（当前没有我们的注册）', findReg('sidebar.workspaces') === undefined)
+check('接管期间也会随端切换保留（重新进入端页可再接管）', (() => {
+  activePanelId = 'remote-peers:peer-1'
+  notifyPanel()
+  const again = findReg('sidebar.workspaces') !== undefined
+  activePanelId = 'conversation'
+  notifyPanel()
+  return again
+})())
+
+finish()
+
