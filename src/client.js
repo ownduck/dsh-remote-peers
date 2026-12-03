@@ -9936,8 +9936,10 @@ const markdownLabels = {
                 : null),
           ],
           () => openSession(session.sessionId),
+          /* `current` 只表示「当前打开的会话」——原生 `.sessionRow.selected` 常亮底色，
+             但动作列仍只在 hover 时出现，所以不能复用 `data-rp-open`（那一条会连带亮动作） */
           String(view.openSession) === id
-            ? { 'data-rp-row': 'session', 'data-rp-open': 'true' }
+            ? { 'data-rp-row': 'session', 'data-rp-current': 'true' }
             : { 'data-rp-row': 'session' },
           SIDE_SESSION_LEAD)
       }

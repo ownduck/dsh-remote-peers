@@ -299,6 +299,10 @@ check('组内行距 2px（原生 `.groupSection > * + *`）',
 check('树不自己滚动/限高（原生 listArea 交给整段侧栏滚）',
   nodesWhere(sideTree, (node) => node.props?.style?.overflow === 'visible').length > 0
   && nodesWhere(sideTree, (node) => node.props?.style?.overflowY === 'auto').length === 0)
+equal('行底显式透明（不然每行都像 hover）', sideSessionRow?.props?.style?.background, 'transparent')
+check('当前会话用 data-rp-current，不连带亮出动作列',
+  nodesWhere(sideTree, (node) => node.props?.['data-rp-row'] === 'session'
+    && node.props?.['data-rp-open'] === 'true').length === 0)
 
 selectedPanels.length = 0
 const sessionRow = nodesWhere(sideTree, (node) => node.type === 'button'
