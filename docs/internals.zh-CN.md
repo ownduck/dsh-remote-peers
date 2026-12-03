@@ -254,6 +254,9 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   `selectPanel('conversation')`，回到本机会话面板，不额外注册 main、也不抢任何界面；
 - 每个他端各再注册一条 `sidebar.panellist` 入口（id `remote-peers:<peerId>`，order base+2+i），
   名称取该他端显示名，点开直接进入该端会话列表（`main` 侧按同一 key 注册）；
+- **入口与能否进入是两件事**：当前隧道下的每个端**都**有一条 `main`（`remote-peers:<peerId>`），
+  左栏那条一级入口只给固定（pin）过的端。所以底部切换器里列出的任何端都点得进去，
+  没 pin 只是不在左栏常驻一行；取消 pin 时只撤那一行、主面板留着，隧道关掉或端没了才两条一起撤。
 - **排序**：`sidebar.panellist` 按 `order` 升序、同值按注册顺序，原生入口只用到 0/10 这种小值。
   本插件全部入口用同一个大基数 `PANEL_ORDER_BASE = 1_000_000`（「远程端」占 base、「本机端」占
   base+1、各他端占 base+2+index），因此这一块**紧挨着**、整体落在该槽位最末，不会再被其他插件

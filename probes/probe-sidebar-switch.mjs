@@ -396,8 +396,9 @@ const overlayTree = await settle('switch-overlay', () => switchOverlayReg.render
 check('浮层列出没钉的端（nvidia）', textOf(overlayTree).join('').includes('nvidia'))
 findButton(overlayTree, 'nvidia')?.props?.onClick?.()
 equal('点没钉的端也能切过去', selectedPanels.at(-1), 'remote-peers:peer-2')
-check('点没钉的端会临时补一条主面板',
+check('没钉的端一开始就有主面板（底部切换器里谁都能进）',
   findReg('main', (descriptor) => descriptor.key === 'remote-peers:peer-2') !== undefined)
+check('没钉的端不在左栏一级（pin 只管那一行）', ordered.join(' > ').includes('peer-2') === false)
 check('切到没钉的端后左栏也接管',
   findReg('sidebar.workspaces', (descriptor) => descriptor.priority === -10) !== undefined)
 
