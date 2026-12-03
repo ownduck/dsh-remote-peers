@@ -22,7 +22,11 @@ const nodesWhere = (node, predicate, out = []) => {
   return out
 }
 
-const peers = [{ id: 'peer-1', name: 'CHINAMI-GMLCIL5', host: '192.168.130.24', port: 62907 }]
+/** 端清单：`peer-1` 钉在左栏，`peer-2` 只出现在底部切换器里。 */
+const peers = [
+  { id: 'peer-1', name: 'CHINAMI-GMLCIL5', host: '192.168.130.24', port: 62907 },
+  { id: 'peer-2', name: 'nvidia', host: '192.168.130.30', port: 40000 },
+]
 const sessionsPayload = {
   items: [
     { sessionId: 's1', cwd: 'C:\\work\\a', updatedAt: 100, projections: { values: { title: 'Chief' } } },
@@ -379,6 +383,23 @@ check('接管期间也会随端切换保留（重新进入端页可再接管）'
   exportsObject.handlePeerRowClick({ target: { closest: () => fakeLocalButton } })
   return again
 })())
+
+// ── 底部切换器：切到没钉在左栏的端 ───────────────────────────────────────────────
+selectedPanels.length = 0
+const footerOpenTree = await settle('footer-open', () => findReg('sidebar.footer.action').renderFn({ wide: true }))
+footerOpenTree?.props?.onClick?.({
+  currentTarget: { getBoundingClientRect: () => ({ top: 700, bottom: 728, left: 200, right: 300, width: 100 }) },
+})
+const switchOverlayReg = findReg('shell.overlay', (descriptor) => descriptor.id === 'remote-peers-switch')
+check('底部切换器浮层已注册', switchOverlayReg !== undefined)
+const overlayTree = await settle('switch-overlay', () => switchOverlayReg.renderFn({ layout }))
+check('浮层列出没钉的端（nvidia）', textOf(overlayTree).join('').includes('nvidia'))
+findButton(overlayTree, 'nvidia')?.props?.onClick?.()
+equal('点没钉的端也能切过去', selectedPanels.at(-1), 'remote-peers:peer-2')
+check('点没钉的端会临时补一条主面板',
+  findReg('main', (descriptor) => descriptor.key === 'remote-peers:peer-2') !== undefined)
+check('切到没钉的端后左栏也接管',
+  findReg('sidebar.workspaces', (descriptor) => descriptor.priority === -10) !== undefined)
 
 finish()
 

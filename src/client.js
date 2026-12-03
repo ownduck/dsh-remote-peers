@@ -569,6 +569,8 @@ const markdownLabels = {
     let SIDEBAR_PEER_ID = ''
     /** 按 {@link SIDEBAR_PEER_ID} 立刻接管/交还。模块级给左栏点击（在 `apply` 之外）用。 */
     let APPLY_SIDEBAR_PEER = () => {}
+    /** 切到某个端（`''` = 本机端）：补主面板、换面板、带左栏一起走。模块级给底部切换器用。 */
+    let SWITCH_TO_PEER = () => {}
 
 
     /** 面板宽度约定：与 main 列一致，自身负责滚动。 */
@@ -10179,11 +10181,8 @@ const markdownLabels = {
 
       const go = (id) => {
         PeerSwitcher.set({ open: false })
-        /** 切端就要带着左栏走：本机端交还原生，端则接管它的会话树。 */
-        SIDEBAR_PEER_ID = peerIdOfPanelId(id)
-        APPLY_SIDEBAR_PEER()
-        if (layout === null) return
-        try { layout.selectPanel(id) } catch { /* 目标面板还没注册 */ }
+        /** 切端要连着左栏一起换：没钉在左栏的端会先补一条主面板，否则切不过去。 */
+        SWITCH_TO_PEER(peerIdOfPanelId(id))
       }
 
       const item = (key, label, current, onClick, glyph) => h('button', {
@@ -10395,6 +10394,14 @@ const markdownLabels = {
         label: () => peerLabelOf(holder.current),
       }, peerRowIconOf(() => holder.current?.id ?? ''))
 
+      /** 某个端的主面板（`main` 里 `remote-peers:<peerId>` 那一条），左栏入口与临时切端共用。 */
+      const registerPeerMain = (key, holder) => ctx.slots.register({
+        name: 'main',
+        key,
+      }, () => h(PanelBoundary, {
+        onFailure: (failure) => reportClientFailure(api, 'panel-render', failure),
+      }, h(RemotePeersPanel, { api, pin: pinStore, focusPeer: holder.current, onPeersChanged: syncPeers })))
+
       /**
        * 以「当前隧道 + 持久化固定名单」为准增删左栏入口；改名时换一行注册（原生只在槽位变化时重读 label）。
        * `peers` 收的是完整清单，隧道过滤在这里做，调用方不必各自过滤。
@@ -10409,6 +10416,8 @@ const markdownLabels = {
         const ids = new Set(shown.map((peer) => peer.id))
         for (const [id, entry] of [...entries]) {
           if (ids.has(id)) continue
+          /** 正停在这个临时端：收掉主面板会把当前视图抽走，等离开它再删。 */
+          if (entry.extra === true && SIDEBAR_PEER_ID === id) continue
           try { entry.panel() } catch { /* 释放失败不影响其他入口 */ }
           try { entry.main() } catch { /* 同上 */ }
           entries.delete(id)
@@ -10421,6 +10430,12 @@ const markdownLabels = {
           if (existing !== undefined) {
             const renamed = peerLabelOf(existing.holder.current) !== peerLabelOf(peer)
             existing.holder.current = peer
+            /** 之前只为底部切端临时补过 `main`、没有左栏行：现在钉住了就补上行。 */
+            if (existing.extra === true) {
+              existing.panel = registerPeerRow(key, order, existing.holder)
+              existing.extra = false
+              return
+            }
             if (!renamed) return
             try { existing.panel() } catch { /* 旧行已释放 */ }
             existing.panel = registerPeerRow(key, order, existing.holder)
@@ -10429,12 +10444,7 @@ const markdownLabels = {
           const holder = { current: peer }
           try {
             const panel = registerPeerRow(key, order, holder)
-            const main = ctx.slots.register({
-              name: 'main',
-              key,
-            }, () => h(PanelBoundary, {
-              onFailure: (failure) => reportClientFailure(api, 'panel-render', failure),
-            }, h(RemotePeersPanel, { api, pin: pinStore, focusPeer: holder.current, onPeersChanged: syncPeers })))
+            const main = registerPeerMain(key, holder)
             entries.set(peer.id, { panel, main, holder })
           } catch (failure) {
             console.warn('remote-peers: 注册左栏入口失败', failure)
@@ -10449,6 +10459,45 @@ const markdownLabels = {
         order: PANEL_ORDER_BASE + 1,
         label: () => '本机端',
       }, LocalPeerIcon)
+
+      /**
+       * 底部切换器列的是「当前隧道下的全部端」，左栏一级只钉了其中一部分；
+       * 切到没钉的端时先补一条 `main`，否则 `selectPanel` 找不到目标面板，点了像没反应。
+       * 不注册左栏一级入口（它没有被钉住），名单下次同步时随清理一起收掉。
+       */
+      const ensureExtraMain = (peerId) => {
+        if (entries.has(peerId)) return true
+        const peer = peersForMode(latestPeers, latestMode).find((item) => String(item.id) === peerId)
+        if (peer === undefined) return false
+        const holder = { current: peer }
+        try {
+          const main = registerPeerMain(`${PANEL_ID}:${peerId}`, holder)
+          entries.set(peerId, { panel: () => {}, main, holder, extra: true })
+          return true
+        } catch (failure) {
+          console.warn('remote-peers: 临时切端失败', failure)
+          return false
+        }
+      }
+
+      /**
+       * footer / 左栏之外的切端统一入口：`peerId` 为空串就是本机端。
+       * 顺序是先备好主面板再 `selectPanel`，最后让左栏跟着换。
+       */
+      const switchToPeer = (peerId) => {
+        /** 离开临时端就把它撤掉，别在 `main` 里留一条孤儿面板。 */
+        for (const [id, entry] of [...entries]) {
+          if (entry.extra !== true || id === peerId) continue
+          try { entry.main() } catch { /* 已经释放 */ }
+          entries.delete(id)
+        }
+        SIDEBAR_PEER_ID = peerId
+        if (peerId !== '') ensureExtraMain(peerId)
+        const key = peerId === '' ? LOCAL_PANEL_ID : `${PANEL_ID}:${peerId}`
+        try { layoutPort?.selectPanel(key) } catch { /* 目标面板还没挂上 */ }
+        applySidebarPeer()
+      }
+      SWITCH_TO_PEER = switchToPeer
 
       ctx.slots.inject('sidebar.panellist', function* () {
         slotsReady = true
