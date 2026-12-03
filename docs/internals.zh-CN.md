@@ -273,6 +273,11 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   `data-rp-peer-row="<peerId>"`，`apply` 里在 `document` 的**捕获阶段**听一次 `click`
   （`handlePeerRowClick`），点到行按钮（图标、名字、空白都算）时按行内那个图标反查 peerId，
   再 `selectPanel(key)` + `requestPeerEntry(key)`；捕获不拦冒泡，主体的 `selectPanel` 照旧执行。
+  这条 `document` 监听必须每次都换成本模块的处理器（旧处理器指针留在
+  `globalThis.__rpPeerRowClickHandler`，`apply` 时先 `removeEventListener` 再装新的），
+  并且处理器内部不能直接调模块变量里的切端函数，而要经 `globalThis.__rpSwitchToPeer`
+  现取当前实现：热重载后旧闭包若还占着监听，它写的是旧模块的 `SIDEBAR_PEER_ID` 与旧
+  `PEER_ENTRY_PENDING`，新组件读不到，点端就只会停在端详情页。
   该端主面板消费这条意图时按顺序解析成一条具体会话：本端最后打开过的那条
   （`LAST_SESSION_BY_PEER`，每次 `openRemoteSession` 时记下）→ 会话列表里排序第一的可见会话
   （先按工作区成员顺序找，再退到清单第一条）→ 一条会话都没有就在默认工作区新建。

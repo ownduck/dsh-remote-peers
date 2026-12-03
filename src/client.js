@@ -625,8 +625,17 @@ const markdownLabels = {
      * 但左栏仍该是这个端的树；只有点「本机端」或其他一级入口才交还原生。
      */
     let SIDEBAR_PEER_ID = ''
-    /** 切到某个端（`''` = 本机端）：补主面板、换面板、带左栏一起走。模块级给左栏行与底部切换器共用。 */
-    let SWITCH_TO_PEER = () => {}
+    /**
+     * 切端入口的稳定通道：函数挂在 `globalThis` 上，热重载后由新的 `apply` 覆盖。
+     * 左栏行点击那条 document 监听只装一次，热重载后可能还拿着上一版的闭包，
+     * 所以它不能读模块变量（那会指向旧模块的 `SIDEBAR_PEER_ID` 与旧 `PEER_ENTRY_PENDING`，
+     * 表现就是点端后面板只切到详情页），必须在点击发生的那一刻现取当前实现。
+     * @param peerId - 目标端（`''` 是本机端）
+     */
+    function switchToPeerPort(peerId) {
+      const run = globalThis.__rpSwitchToPeer
+      if (typeof run === 'function') run(peerId)
+    }
 
 
     /** 面板宽度约定：与 main 列一致，自身负责滚动。 */
@@ -9755,7 +9764,7 @@ const markdownLabels = {
       const go = (id) => {
         PeerSwitcher.set({ open: false })
         /** 切端要连着左栏一起换：没钉在左栏的端会先补一条主面板，否则切不过去。 */
-        SWITCH_TO_PEER(peerIdOfPanelId(id))
+        switchToPeerPort(peerIdOfPanelId(id))
       }
 
       const item = (key, label, current, onClick, glyph) => h('button', {
@@ -9842,14 +9851,14 @@ const markdownLabels = {
       const local = typeof button.querySelector === 'function' && button.querySelector('[data-rp-local]') !== null
       /** 点「本机端」行：只把左栏交还原生工作区浏览器，主面板切换仍交给原生自己的 click。 */
       if (local) {
-        SWITCH_TO_PEER('')
+        switchToPeerPort('')
         return false
       }
       const glyph = typeof button.querySelector === 'function' ? button.querySelector('[data-rp-peer-row]') : null
       const peerId = String(glyph?.getAttribute?.('data-rp-peer-row') ?? '')
       if (peerId === '') return false
       /** 与他端行、底部切换器完全同一条路：换主面板、换左栏、记下「进去就落到一条会话」。 */
-      SWITCH_TO_PEER(peerId)
+      switchToPeerPort(peerId)
       return true
     }
 
@@ -9905,9 +9914,15 @@ const markdownLabels = {
         }
       }
 
-      /** 左栏行的整行点击：捕获阶段装在 document 上（冒泡照旧走主体自己的 `selectPanel`），热更新装一次即可。 */
-      if (globalThis.__rpPeerRowClick !== true && globalThis.document?.addEventListener !== undefined) {
-        globalThis.__rpPeerRowClick = true
+      /**
+       * 左栏行的整行点击：捕获阶段装在 document 上（冒泡照旧走主体自己的 `selectPanel`）。
+       * 每次 `apply` 都换成本模块的处理器：热更新后如果留着上一版的闭包，
+       * 它读的是旧模块的 `PEER_ENTRY_PENDING`，点端就只会落到详情页。
+       */
+      if (globalThis.document?.addEventListener !== undefined) {
+        const previous = globalThis.__rpPeerRowClickHandler
+        if (typeof previous === 'function') globalThis.document.removeEventListener('click', previous, true)
+        globalThis.__rpPeerRowClickHandler = handlePeerRowClick
         globalThis.document.addEventListener('click', handlePeerRowClick, true)
       }
 
@@ -10042,7 +10057,7 @@ const markdownLabels = {
         if (peerId === '') PEER_ENTRY_PENDING.clear()
         else requestPeerEntry(key)
       }
-      SWITCH_TO_PEER = switchToPeer
+      globalThis.__rpSwitchToPeer = switchToPeer
 
       ctx.slots.inject('sidebar.panellist', function* () {
         slotsReady = true
