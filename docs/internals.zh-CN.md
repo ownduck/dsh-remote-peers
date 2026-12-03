@@ -305,6 +305,11 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 侧栏点一行会话 = `selectPanel('remote-peers:<peerId>')` + `requestOpenSession(key, sessionId)`；
   主面板在 effect 里消费这条意图（`OPEN_SESSION_PENDING` / `OPEN_SESSION_WATCHERS`），所以面板
   刚挂载也能补上；
+- **点端就是进会话，不是进端详情页**：左栏点整行与底部切换器选端都走 `requestPeerEntry(key)`
+  （`PEER_ENTRY_PENDING`，一次只留一个意图）。主面板按「这个端最后打开过的会话 → 树里第一条可见会话 →
+  在默认工作区新建」解析成一条具体会话。清单还没到手时它先画会话骨架（`renderEntryWait`：页头 + 三行灰条），
+  **不会先落一趟「访问」页**；解析完进会话正文，解析不出来（例如这个端还没有工作区）才退回端详情页并给错误提示。
+  「返回节点列表」会清掉这条意图；
 - 版式逐值照原生 `Rows.module.css` / `WorkspaceBrowser.module.css`：36px 区域头（**端名 + 「工作区」** +
   搜索 + 视图选项）、28px 搜索行、32px 行（左右 8px，左侧 `12 - 3 + 每层 12`）、会话行再让出 16px 图标槽 +
   6px 间距，因此**工作区名与会话名左端严格对齐**；标题 14px/20、时间 10px/16 且贴到行右 7px，

@@ -363,6 +363,8 @@ const markdownLabels = {
      * @param key - main 面板的注册键（`remote-peers:<peerId>`）
      */
     function requestPeerEntry(key) {
+      /** 一次只留一个进入意图：换端/退回列表时旧的不会自己清，留着会把后来的端再拽回去。 */
+      PEER_ENTRY_PENDING.clear()
       PEER_ENTRY_PENDING.set(key, true)
       for (const watcher of [...PEER_ENTRY_WATCHERS]) {
         try { watcher(key) } catch { /* 视图正在卸载 */ }
@@ -3488,6 +3490,12 @@ const markdownLabels = {
           ? (focusPeer ?? null)
           : (peers.find((item) => item.id === focusNav) ?? null)
       const isFocused = focusedPeer !== null
+      /**
+       * 刚被点进来、还等着解析成会话：这中间不落「访问」页（那是端详情的默认页），
+       * 先给一块会话占位，等 `PEER_ENTRY_PENDING` 被消费掉就走会话正文。
+       */
+      const entryPending = isFocused && focusPeerId !== '' && PEER_ENTRY_PENDING.has(`${PANEL_ID}:${focusPeerId}`)
+      if (entryPending) return renderEntryWait(focusedPeer)
       /** 列表只呈现当前启用方式下的节点；方式未启用时为空。 */
       const shownPeers = peersForMode(peers, mode)
       const emptyText = mode === ''
@@ -4661,6 +4669,8 @@ const markdownLabels = {
       function backToPeerList() {
         setFocusNav('list')
         setPeerTab('files')
+        /** 退回列表也撤掉「进会话」的意图，否则再进来还挂着占位。 */
+        PEER_ENTRY_PENDING.clear()
         // 离开这个端就把「访问」那条连接断掉，别在对端留一条没人用的会话。
         if (fm !== null) {
           if (fm.sessionId !== '') void call('ssh/close', { sessionId: fm.sessionId }).catch(() => {})
@@ -5084,6 +5094,21 @@ const markdownLabels = {
       function workspaceOfSession(sessionId) {
         if (sessionId === null || sessionId === '') return null
         return workspaces.find((item) => Array.isArray(item.sessionIds) && item.sessionIds.includes(sessionId)) ?? null
+      }
+
+      /** 进端会话的中间态：页头照常，正文换成几行骨架，别先闪一趟「访问」页。 */
+      function renderEntryWait(peer) {
+        return h('div', { style: styles.conversationPage, 'data-remote-peers-scroll': '' },
+          h('div', { style: styles.headerBlock },
+            h('div', { style: styles.peerHeaderPad }, renderPeerPageHeader(peer)),
+          ),
+          h('div', { style: { ...styles.sessionFilesPane, flexDirection: 'column', gap: 8, padding: '20px 28px' } },
+            ...[0, 1, 2].map((row) => h('div', { key: row, style: styles.sideSkeletonRow, 'data-rp-skeleton': '' },
+              h('div', { style: styles.sideSkeletonDot }),
+              h('div', { style: { ...styles.sideSkeletonBar, width: ['62%', '44%', '55%'][row] } }),
+            )),
+          ),
+        )
       }
 
       /** 原生版式的会话页：标题栏 + 对话 tab + 消息列 + 药丸输入框。 */
@@ -10442,8 +10467,21 @@ const markdownLabels = {
       const switchToPeer = (peerId) => {
         SIDEBAR_PEER_ID = peerId
         const key = peerId === '' ? LOCAL_PANEL_ID : `${PANEL_ID}:${peerId}`
-        try { layoutPort?.selectPanel(key) } catch { /* 目标面板还没挂上 */ }
+        if (layoutPort === null) {
+          reportClientFailure(api, 'switch-panel', new Error('layout 服务未就绪'))
+        } else {
+          try {
+            layoutPort.selectPanel(key)
+          } catch (failure) {
+            /** 切不过去时左栏会停在骨架：把目标 key 与在册的 main key 一起留下，便于定位。 */
+            const registered = ctx.slots.entries('main').map((entry) => String(entry.options.key ?? '(none)'))
+            reportClientFailure(api, 'switch-panel', new Error(`${String(failure?.message ?? failure)} | want=${key} | main=[${registered.join(',')}]`))
+          }
+        }
         applySidebarPeer()
+        /** 从底部切换器进端，和点左栏整行是一个意思：落到这个端的一条会话，不是端详情页。 */
+        if (peerId === '') PEER_ENTRY_PENDING.clear()
+        else requestPeerEntry(key)
       }
       SWITCH_TO_PEER = switchToPeer
 
