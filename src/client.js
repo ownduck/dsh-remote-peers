@@ -9715,12 +9715,17 @@ const markdownLabels = {
       const [query, setQuery] = useState('')
       const [searching, setSearching] = useState(false)
       const [menuOpen, setMenuOpen] = useState(() => SidebarViewMenu.state.open)
+      const [catalog, setCatalog] = useState(() => ({ ...PeerCatalog.state }))
 
       useEffect(() => SidebarMirror.subscribe(() => setView(sidebarMirrorSnapshot())), [])
       useEffect(() => SidebarView.subscribe(() => setOptions({ ...SidebarView.state })), [])
       useEffect(() => SidebarViewMenu.subscribe(() => setMenuOpen(SidebarViewMenu.state.open)), [])
+      useEffect(() => PeerCatalog.subscribe(() => setCatalog({ ...PeerCatalog.state })), [])
 
       const peerId = view.peerId !== '' ? view.peerId : peerIdOfPanelId(activePanelIdOf(layout))
+      /** 区域头左侧的端名：备注优先，其次名字，最后 host:port（与左栏条目、底部切换器同一口径）。 */
+      const peerName = peerDisplayName((Array.isArray(catalog.peers) ? catalog.peers : [])
+        .find((item) => String(item.id) === peerId))
       /** 刚切到另一个端时，镜像还停在上一个端：先不渲染旧树，显示「读取中…」等新端的镜像。 */
       const ready = view.peerId !== '' && view.peerId === peerId
 
@@ -9983,6 +9988,8 @@ const markdownLabels = {
               onClick: () => { setQuery(''); setSearching(false) },
             }, closeGlyph(12))))
         : h('div', { key: 'nav', style: styles.sideHeader },
+          /** 「工作区」左边先亮出这是哪个端，免得几个端的树长得一样时分不清。 */
+          peerName === '' ? null : h('span', { key: 'peer', style: styles.sideHeaderPeer, title: peerName }, peerName),
           h('span', { key: 'label', style: styles.sideHeaderLabel }, groupBy === 'flat' ? '会话' : '工作区'),
           h('span', { key: 'spacer', style: { flex: '1 1 auto' } }),
           h('button', {

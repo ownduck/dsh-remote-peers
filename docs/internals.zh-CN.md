@@ -297,9 +297,11 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 侧栏点一行会话 = `selectPanel('remote-peers:<peerId>')` + `requestOpenSession(key, sessionId)`；
   主面板在 effect 里消费这条意图（`OPEN_SESSION_PENDING` / `OPEN_SESSION_WATCHERS`），所以面板
   刚挂载也能补上；
-- 版式照原生 `WorkspaceBrowser`：36px 区域头（「工作区」+ 搜索）、28px 搜索行、32px 行、16px 缩进、
+- 版式照原生 `WorkspaceBrowser`：36px 区域头（**端名 + 「工作区」** + 搜索 + 视图选项）、28px 搜索行、32px 行、16px 缩进、
   超过 5 条折成「展开其余 N 个会话」、hover 时时间列换成置顶/归档两枚图标（`[data-rp-row]` 那套
-  CSS 与主内容区共用）。折栏（56px rail）下只渲染一枚搜索图标，与原生折叠态一致；
+  CSS 与主内容区共用）。端名取 `peerDisplayName`（备注优先，其次名字，最后 `host:port`，与左栏条目、
+  底部切换器同一口径），过长按省略号收在 40% 宽以内；几个端的树长得一样时才分得清是谁的。
+  折栏（56px rail）下只渲染一枚搜索图标，与原生折叠态一致；
 - 这一块只负责「看与点」：宿主原有的新建工作区、本地会话搜索在端页内不出现。
 - **视图选项照原生三组**（`VIEW_MENU_GROUPS` → `PeerViewMenuOverlay`）：分组方式（按工作区 / 按工作区树 /
   单列表）、排序方式（手动排序 / 最近更新）、筛选会话（隐藏已归档 / 全部对话 / 仅已归档）。头部的滑杆按钮

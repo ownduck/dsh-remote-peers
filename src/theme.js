@@ -922,6 +922,8 @@ scrollbarGutter: 'stable',
   /* 区域头：原生 `.sectionHeader` —— 36 高、贴右排列、标题靠左、尾部两枚 28 图标钮 */
   sideHeader: { flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, height: 36, padding: '0 1px 0 8px', boxSizing: 'border-box', borderRadius: 8, overflow: 'hidden', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
   sideHeaderLabel: { flex: 'none', maxWidth: '45%', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
+  /* 区域头左侧的端名：优先备注、其次名字，长了省略；比「工作区」深一档，两段才分得开 */
+  sideHeaderPeer: { flex: '0 1 auto', minWidth: 0, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary, #5f6368)' },
   sideIconButton: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: 6, background: 'transparent', color: 'var(--dsw-alias-label-secondary, #5f6368)', cursor: 'pointer' },
   /* 搜索行：原生 `.search` —— 28 高、sm 圆角、整行宽 */
   sideSearch: { flex: 'none', display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 28, margin: '0 0 4px', padding: '0 8px', border: 0, borderRadius: 6, background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05))' },
