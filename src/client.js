@@ -1859,7 +1859,7 @@ const markdownLabels = {
               return
             }
             if (item === undefined || seenRef.current.has(item.seq)) return
-            if (item.role === 'user' && typeof item.turn !== 'number') item.turn = currentTurnRef.current
+            if ((item.role === 'user' || item.role === 'reply') && typeof item.turn !== 'number') item.turn = currentTurnRef.current
             seenRef.current.add(item.seq)
             setMessages((previous) => [...previous, item])
             return
@@ -5697,6 +5697,33 @@ const markdownLabels = {
             ),
           )
         }
+        /* 已答题库回执：右侧用户气泡，正文按「眉标 + 问题」/「答案」成对排（原生 `QuestionReplyView`）。 */
+        if (message.role === 'reply') {
+          const clock = formatClock(message.time)
+          const pairs = message.pairs ?? { questions: [], answers: [] }
+          return h('div', { key: `${index}`, style: styles.userRow },
+            h('div', { style: { ...styles.userStack, maxWidth: contentWidth * 0.702 } },
+              h('div', { style: styles.replyBubble },
+                pairs.questions.length === 0
+                  ? renderRichText(message.text)
+                  : h('dl', { style: styles.replyDetails },
+                    pairs.questions.map((question, at) => h('div', {
+                      key: question.id,
+                      style: at === 0 ? undefined : styles.replyPairGap,
+                    },
+                      h('dt', { style: styles.replyQuestion },
+                        question.header !== '' && question.header !== question.question
+                          ? h('span', { style: styles.replyHeader }, question.header)
+                          : null,
+                        h('span', null, question.question)),
+                      h('dd', { style: styles.replyAnswer }, replyValuesOf(pairs, question.id).join(', ') || '已跳过')),
+                    ))),
+              h('div', { style: styles.msgActions },
+                clock === '' ? null : h('span', { style: styles.msgTime }, clock),
+                copyActionButton(message.copy ?? message.text, `r${index}`)),
+            ),
+          )
+        }
         return h('div', { key: `${index}`, style: styles.assistantBlock, 'data-rp-turn': typeof message.turn === 'number' ? message.turn : undefined },
           hostMarkdown === null
             ? renderRichText(message.text)
@@ -9050,6 +9077,62 @@ const markdownLabels = {
     }
 
     /**
+     * 原生 `question-reply.ts` 的 `replyPairsOf`：已答问批回执的正文是一段 JSON
+     * （`{ questions: [{ id, question, header? }], answers: [{ id, selected, custom? }] }`），
+     * 取不出结构就退回展示原文。
+     */
+    function replyPairsOf(text) {
+      let value
+      try {
+        value = JSON.parse(String(text ?? ''))
+      } catch (error) {
+        // 正文不是 JSON：回执按原文显示，不该因此整条消失。
+        void error
+        return { questions: [], answers: [] }
+      }
+      if (value === null || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.questions)) {
+        return { questions: [], answers: [] }
+      }
+      const questions = value.questions
+        .filter((item) => item !== null && typeof item === 'object'
+          && typeof item.id === 'string' && typeof item.question === 'string')
+        .map((item) => ({
+          id: item.id,
+          question: item.question,
+          header: typeof item.header === 'string' ? item.header : '',
+        }))
+      const answers = (Array.isArray(value.answers) ? value.answers : [])
+        .filter((item) => item !== null && typeof item === 'object'
+          && typeof item.id === 'string' && Array.isArray(item.selected))
+        .map((item) => ({
+          id: item.id,
+          selected: item.selected.filter((label) => typeof label === 'string'),
+          custom: typeof item.custom === 'string' ? item.custom : '',
+        }))
+      return { questions, answers }
+    }
+
+    /** 原生 `replyAnswerValues`：按展示顺序给选中项在前、自定义答案在后。 */
+    function replyValuesOf(pairs, id) {
+      const answer = pairs.answers.find((item) => item.id === id)
+      const custom = String(answer?.custom ?? '').trim()
+      return [...(answer?.selected ?? []), ...custom === '' ? [] : [custom]]
+    }
+
+    /** 原生 `replyClipboardText`：每问一段，`眉标 — 问题` 换行 `回答：…`。 */
+    function replyCopyOf(pairs, text) {
+      if (pairs.questions.length === 0) return String(text ?? '')
+      return pairs.questions.map((question) => {
+        const values = replyValuesOf(pairs, question.id)
+        const heading = question.header !== '' && question.header !== question.question
+          ? `${question.header} — ${question.question}`
+          : question.question
+        const answer = values.length === 0 ? '已跳过' : `回答：${values.join(', ')}`
+        return `${heading}\n${answer}`
+      }).join('\n\n')
+    }
+
+    /**
      * 提问卡：复刻原生 `QuestionComposer` 的展示与流程（eyebrow、标题、编号选项 + 推荐徽标、
      * 自定义答案、分页、跳过与提交）。回答按 `AskUserQuestionAnswer`
      * （`{ answers: [{ id, selected, custom? }] }`）回传，和原生客户端提交的形状一致。
@@ -9434,6 +9517,19 @@ const markdownLabels = {
         const content = event.data?.content
         const text = textOf(content)
         const files = attachmentsOf(content)
+        /* 已答题库的回执（原生 `question-reply`）：它不算一次新的提问，但要按「问题 → 答案」
+           成对显示，所以单独一种角色，别混进普通提问。 */
+        if (event.data?.source?.kind === 'user-question-reply') {
+          const pairs = replyPairsOf(text)
+          return {
+            role: 'reply',
+            text,
+            pairs,
+            copy: replyCopyOf(pairs, text),
+            seq: event.seq,
+            time: event.time,
+          }
+        }
         if (event.data?.source?.kind === 'user' && (text !== '' || files.length > 0)) {
           return { role: 'user', text, files, seq: event.seq, time: event.time }
         }
@@ -9501,7 +9597,7 @@ const markdownLabels = {
         }
         const item = messageOf(event)
         if (item !== undefined) {
-          if (item.role === 'user' && typeof item.turn !== 'number') item.turn = currentTurn
+          if ((item.role === 'user' || item.role === 'reply') && typeof item.turn !== 'number') item.turn = currentTurn
           messages.push(item)
         }
       }

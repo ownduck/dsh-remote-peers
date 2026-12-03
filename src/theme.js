@@ -380,6 +380,18 @@ export const styles = {
   userFileName: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', color: 'var(--dsw-alias-label-primary, #1f2328)', fontSize: 14, fontWeight: 500, lineHeight: '22px' },
   userFileMeta: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', color: 'var(--dsw-alias-label-tertiary, #8f9399)', fontSize: 12, lineHeight: '15px' },
   userBubble: { maxWidth: '100%', background: 'var(--dsw-specific-bubble, #eef1f6)', borderRadius: 'var(--dsw-radius-xl, 16px)', padding: '10px 16px', fontSize: 14, lineHeight: '22px', color: T.pri, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+  /* 已答问批的回执（原生 `QuestionReplyView.module.css`）：仍是用户气泡，但正文是
+     「问题 → 答案」的配对列表，得自己管行距和字色。 */
+  replyBubble: {
+    maxWidth: '100%', boxSizing: 'border-box', background: 'var(--dsw-specific-bubble, #eef1f6)',
+    borderRadius: 'var(--dsw-radius-xl, 16px)', padding: '10px 16px', fontSize: 14, lineHeight: '22px',
+    color: T.pri, textAlign: 'left', overflowWrap: 'anywhere',
+  },
+  replyDetails: { margin: 0 },
+  replyPairGap: { marginTop: 12 },
+  replyQuestion: { display: 'grid', gap: 3, color: T.sec },
+  replyHeader: { fontSize: 13 },
+  replyAnswer: { margin: '4px 0 0', fontWeight: 500 },
   assistantBlock: { fontSize: 14, lineHeight: '24px', color: 'var(--dsw-alias-label-primary, #1f2328)' },
   /* 消息元信息行：28px 行、8px 间距 —— MessageIconActions `.actions` */
   msgActions: { display: 'flex', alignItems: 'center', gap: 8, height: 28 },
