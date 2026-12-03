@@ -2284,32 +2284,6 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 建连后读一行 SSH 版本横幅：服务端在握手前必须先发 `SSH-2.0-...`。
-   * 拿到才算真的是 sshd；端口有其他服务或没有应答都算不可用。
-   */
-  function probeSshBanner(host, port) {
-    return new Promise((resolve, reject) => {
-      const socket = createConnection({ host, port })
-      let settled = false
-      const settle = (error, banner) => {
-        if (settled) return
-        settled = true
-        socket.destroy()
-        if (error === undefined) resolve(banner)
-        else reject(error)
-      }
-      socket.setTimeout(4000, () => settle(new Error('端口 4 秒内没有应答')))
-      socket.once('error', (error) => settle(error))
-      socket.once('data', (chunk) => {
-        const line = String(chunk ?? '').split('\n')[0].trim()
-        if (line.startsWith('SSH-')) settle(undefined, line)
-        else settle(new Error(`端口有应答但不是 SSH 服务：${line.slice(0, 40) || '空响应'}`))
-      })
-      socket.once('close', () => settle(new Error('对端在返回 SSH 横幅前关闭了连接')))
-    })
-  }
-
-  /**
    * 网关节点没有直达路由（内核以 `--no-tun` 运行）：按虚拟地址末段算一个固定本地口，
    * 动态加一条 `127.0.0.1:<本地口> → <对端 vip>:<sshd 口>` 转发，不重启内核。
    */
