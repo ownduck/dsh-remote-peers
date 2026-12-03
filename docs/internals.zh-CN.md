@@ -592,10 +592,13 @@ forwarded-event，不是 Remote 流式端点：
 否则别的会话挂着的提问会跟着每条会话一起出现——事件本身可能还是几天前的、早已不该在这条会话里问。
 应答成功或 `cancel` 帧到达后从列表里移除。
 
-回答落库后，对端会追加一条 `user/message`，`source.kind` 是 `user-question-reply`，正文是一段
-`{ questions, answers }` JSON。这条不是新提问，但也不能当普通文本显示：面板把它折成「眉标 + 问题」
-上、答案下的一对一对（`replyPairsOf` / `replyValuesOf`），复制按钮用的是 `眉标 — 问题 / 回答：…`
-的可读文本而不是原始 JSON。选中项在前、自定义答案在后，未答的那问显示「已跳过」。
+回答落库后，对端在会话里留下的是 `tool/call`（`ask_user_question`，参数是 snake_case 的
+`{ questions: [...] }`）与 `tool/result`（只有一个 text 块，正文是 `{ answers: [{ id, selected, custom? }] }`，
+**不含 questions**）。原生 `answeredQuestionDefinition` 把这两条拼起来，整组替换成 `question-reply` 气泡，
+原工具卡不再显示；`user/message` 上 `source.kind === 'user-question-reply'` 是晚回复那条路径。
+面板两条都认：`askCalls` 按 `callId` 记住题面，结果回来且 `answers` 与题数一一对上才折成回执（`replyPairsOf` /
+`replyValuesOf`），失败、仍在等待或条数对不上的结果都不算已答。
+复制按钮用 `眉标 — 问题 / 回答：…` 的可读文本而不是原始 JSON；选中项在前、自定义答案在后，未答的那问显示「已跳过」。
 
 ## 已知边界
 

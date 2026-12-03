@@ -1222,6 +1222,8 @@ const markdownLabels = {
       const workspaceStreamRef = useRef(null)
       /** 已收过的事件 seq，避免历史与实时流重复。 */
       const seenRef = useRef(new Set())
+      /** `ask_user_question` 的 callId → 那一组题（实时流里等结果回来对答案）。 */
+      const askCallsRef = useRef(new Map())
       /** 当前远端会话的 EventSource。 */
       const streamRef = useRef(null)
       /** 对端 forwarded-event 流的 EventSource 与其 clientId。 */
@@ -1813,6 +1815,25 @@ const markdownLabels = {
               setInboxItems((previous) => spliceInbox(previous, data))
               return
             }
+            // 已答问答：结果一到就补上回执气泡，不用等重新打开会话。
+            if (frame.event?.type === 'tool/call' && frame.event.data?.name === 'ask_user_question') {
+              const questions = askQuestionsOf(frame.event.data?.arguments)
+              if (questions !== null) askCallsRef.current.set(String(frame.event.data?.callId ?? ''), questions)
+              return
+            }
+            if (frame.event?.type === 'tool/result') {
+              const callId = String(frame.event.data?.message?.source?.callId ?? '')
+              const questions = askCallsRef.current.get(callId)
+              if (questions !== undefined) {
+                askCallsRef.current.delete(callId)
+                const reply = askReplyOf(frame.event, questions)
+                if (reply !== undefined) {
+                  if (typeof reply.turn !== 'number') reply.turn = currentTurnRef.current
+                  setMessages((previous) => [...previous, reply])
+                }
+                return
+              }
+            }
             if (frame.event?.type === 'turn/start') {
               turnStartsRef.current.set(frame.event.data?.turn, frame.event.time)
               currentTurnRef.current = frame.event.data?.turn
@@ -2069,6 +2090,7 @@ const markdownLabels = {
         setQueueExpanded(false)
         setMessages([])
         setRawEvents([])
+        askCallsRef.current.clear()
         /* 换会话：翻页状态退回「未知」，在首帧快照到达之前不对外说任何关于更早历史的话。 */
         olderRecordsRef.current = []
         commitOlder({ status: 'unknown', loading: false })
@@ -9119,6 +9141,36 @@ const markdownLabels = {
       return [...(answer?.selected ?? []), ...custom === '' ? [] : [custom]]
     }
 
+    /** 原生 `answeredQuestionDefinition.start` 的取问：`ask_user_question` 的参数里那一组题。 */
+    function askQuestionsOf(text) {
+      const pairs = replyPairsOf(text)
+      return pairs.questions.length === 0 ? null : pairs.questions
+    }
+
+    /**
+     * 原生 `answeredQuestionDefinition.update`：`ask_user_question` 的结果里
+     * `{ answers: [{ id, selected, custom? }] }` 齐全时，这一批问答折成回执；
+     * 失败、仍在等待或条数对不上的结果都不算已答。
+     */
+    function askReplyOf(event, questions) {
+      if (event.data?.message?.isError === true) return undefined
+      const content = event.data?.message?.content
+      if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') return undefined
+      const text = String(content[0].text ?? '')
+      const pairs = replyPairsOf(text)
+      if (pairs.answers.length !== questions.length || pairs.answers.length === 0) return undefined
+      const ids = new Set(questions.map((question) => question.id))
+      if (!pairs.answers.every((answer) => ids.delete(answer.id))) return undefined
+      return {
+        role: 'reply',
+        text,
+        pairs: { questions, answers: pairs.answers },
+        copy: replyCopyOf({ questions, answers: pairs.answers }, text),
+        seq: event.seq,
+        time: event.time,
+      }
+    }
+
     /** 原生 `replyClipboardText`：每问一段，`眉标 — 问题` 换行 `回答：…`。 */
     function replyCopyOf(pairs, text) {
       if (pairs.questions.length === 0) return String(text ?? '')
@@ -9572,6 +9624,8 @@ const markdownLabels = {
       const starts = new Map()
       const ends = new Map()
       let currentTurn = null
+      /** `ask_user_question` 的 callId → 那一组题，等 result 回来好对答案。 */
+      const askCalls = new Map()
       for (const record of records) {
         if (record?.type !== 'event') continue
         const event = record.event
@@ -9590,6 +9644,26 @@ const markdownLabels = {
         }
         // 排队中的提问不进 transcript：它们只活在输入卡上方的排队栏（见 `foldInbox`）。
         if (event?.type === 'agent/inbox/spliced') continue
+        /* 已答问答：`ask_user_question` 的结果齐全时折成回执气泡，原工具卡不占正文
+           （原生 `answeredQuestionDefinition.buildViewNode` 就是把整组替换成 `question-reply`）。 */
+        if (event?.type === 'tool/call' && event.data?.name === 'ask_user_question') {
+          const questions = askQuestionsOf(event.data?.arguments)
+          if (questions !== null) askCalls.set(String(event.data?.callId ?? ''), questions)
+          continue
+        }
+        if (event?.type === 'tool/result') {
+          const callId = String(event.data?.message?.source?.callId ?? '')
+          const questions = askCalls.get(callId)
+          if (questions !== undefined) {
+            askCalls.delete(callId)
+            const reply = askReplyOf(event, questions)
+            if (reply !== undefined) {
+              if (typeof reply.turn !== 'number') reply.turn = currentTurn
+              messages.push(reply)
+            }
+            continue
+          }
+        }
         const files = presentOf(event)
         if (files !== undefined) {
           presents.set(event.data?.turn, { files, seq: event.seq })
