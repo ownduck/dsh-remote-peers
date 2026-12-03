@@ -11,6 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 
 /** 包根目录：`vendor/` 里的渲染库资源都按它定位（发布包里 `vendor/**` 随包一起走）。 */
 const packageRoot = dirname(fileURLToPath(import.meta.url))
@@ -334,6 +335,12 @@ export function apply(ctx, config = {}) {
   // 因此浏览器始终只与本机通信：不需要 CORS，也不需要在对端暴露密钥。
   const peersFile = join(settings.stateDir, 'peers.json')
   let peers = readPeers(peersFile)
+  /**
+   * 备注是本机记录，不参与节点推导：网关节点每 3 秒由内核表重建一次，
+   * 如果只从 `peers` 里顺手带，同步与写备注撞在一起就会把刚写的备注抹掉。
+   * 单独存一份，只有 `peers/note` 和登记接口会改它。
+   */
+  const peerNotes = new Map(peers.map((item) => [item.id, typeof item.note === 'string' ? item.note : '']))
 
   /** 固定到左栏的节点 id：用户收藏哪几个，左栏就只列哪几个。 */
   const pinnedFile = join(settings.stateDir, 'pinned.json')
@@ -379,6 +386,7 @@ export function apply(ctx, config = {}) {
           if (typeof payload?.note !== 'string') return fail('remote-peers/bad-request', '需要备注文本（空串表示清空）')
           if (peerById(id) === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
           const note = payload.note.trim()
+          peerNotes.set(id, note)
           peers = peers.map((item) => (item.id === id ? { ...item, note } : item))
           writePeers(peersFile, peers)
           return ok({ peers })
@@ -400,6 +408,7 @@ export function apply(ctx, config = {}) {
             return fail('remote-peers/duplicate-endpoint', `${modeOfPeer(entry) === 'gateway' ? '跨域网关' : '局域网'}里已有「${clash.name}」使用 ${entry.host}:${entry.port}`)
           }
           const existing = peerById(entry.id)
+          if (entry.note !== '') peerNotes.set(entry.id, entry.note)
           peers = existing === undefined
             ? [...peers, entry]
             : peers.map((item) => (item.id === entry.id ? entry : item))
@@ -410,6 +419,7 @@ export function apply(ctx, config = {}) {
           if (id === undefined) return fail('remote-peers/bad-request', '需要 id')
           const removed = peers.find((item) => item.id === id)
           peers = peers.filter((item) => item.id !== id)
+          peerNotes.delete(id)
           writePeers(peersFile, peers)
           // 网关节点由内核表推导：只记一笔「不要再加回来」，下一轮同步自然跳过。
           if (removed?.via === 'gateway' && removed.gateway !== undefined) hiddenVips.add(removed.gateway.vip)
@@ -1218,12 +1228,11 @@ export function apply(ctx, config = {}) {
       if (await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))) forwardedVips.add(node.vip)
     }
     const token = effectiveToken()
-    // 备注是本地记录，内核表里没有：按 id 从上一次清单带过来，否则每 3 秒同步一次就被抹掉。
-    const notes = new Map(peers.map((item) => [item.id, item.note]))
+    // 备注是本地记录，内核表里没有：从独立的备注表取，不再从 `peers` 现读——同步与写备注并发时会互相覆盖。
     const built = nodes.map((node) => ({
       id: `gateway-${node.vip}`,
       name: node.name,
-      note: notes.get(`gateway-${node.vip}`) ?? '',
+      note: peerNotes.get(`gateway-${node.vip}`) ?? '',
       host: '127.0.0.1',
       port: forwardPortOf(node.vip),
       token,
@@ -3249,6 +3258,330 @@ export function apply(ctx, config = {}) {
     return { path: started.local, action, pending: true }
   }
 
+  // ── 观看：对端桌面的只读画面 ────────────────────────────────────────────
+  // 插件 Host 是纯 Node 进程，拿不到 Electron 的采集接口，所以交给 ffmpeg：
+  // `gdigrab` 按帧吐 JPEG，这里按 `multipart/x-mixed-replace` 直推浏览器 `<img>`。
+  // 一个规格（宽 × 帧率 × 画质）一条采集进程，多观看者共享同一个帧源；
+  // 最后一个观看者离开就立刻杀掉子进程，不在后台空转烧 CPU、吃带宽。
+  const SCREEN_BOUNDARY = 'rpframe'
+  const screenCollectors = new Map()
+  const SCREEN_SOI = Buffer.from([0xff, 0xd8])
+  const SCREEN_EOI = Buffer.from([0xff, 0xd9])
+
+  /** query 里的数字一律夹到安全区间：这些值直接进 ffmpeg 参数。 */
+  const screenNumber = (raw, fallback, min, max) => {
+    const value = Number.parseInt(String(raw ?? ''), 10)
+    return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+  }
+
+  /** 缺省按「标准」档：960 宽 / 3 fps / q5，约 1 Mbps —— 界面文字看得清。 */
+  const screenSpecOf = (url) => ({
+    width: screenNumber(url.searchParams.get('width'), 960, 320, 1920),
+    fps: screenNumber(url.searchParams.get('fps'), 3, 1, 10),
+    quality: screenNumber(url.searchParams.get('quality'), 5, 1, 10),
+  })
+
+  /**
+   * 内置副本的来源：npmmirror 的 ffmpeg-static 镜像（国内直连，不走 GitHub）。
+   * 只在「这台机器 PATH 里没有 ffmpeg」时才下载，落点是 `stateDir/ffmpeg/<版本>/`。
+   */
+  const SCREEN_FFMPEG = {
+    version: 'b6.1.1',
+    base: 'https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.1.1',
+  }
+  /** 内置副本的绝对路径；和网关内核一样按「组件/版本」分目录，换版本不覆盖旧文件。 */
+  const screenBuiltinExe = () => join(
+    settings.stateDir, 'ffmpeg', SCREEN_FFMPEG.version, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg',
+  )
+  /** 本平台对应的静态构建文件名；镜像里没有这个平台就回 `''`（例如 Windows ARM64）。 */
+  const screenAssetName = () => ({
+    'win32-x64': 'ffmpeg-win32-x64',
+    'darwin-x64': 'ffmpeg-darwin-x64',
+    'darwin-arm64': 'ffmpeg-darwin-arm64',
+    'linux-x64': 'ffmpeg-linux-x64',
+    'linux-arm64': 'ffmpeg-linux-arm64',
+    'linux-arm': 'ffmpeg-linux-arm',
+    'linux-ia32': 'ffmpeg-linux-ia32',
+  })[`${process.platform}-${process.arch}`] ?? ''
+
+  /** 跑一次 `<binary> -version`：既验证能不能执行，也拿到版本行。 */
+  const screenProbe = (binary) => new Promise((resolve) => {
+    let output = ''
+    let child
+    try {
+      child = spawn(binary, ['-version'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    } catch {
+      resolve({ ok: false, version: '' })
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* 已经退出 */ }
+      resolve({ ok: false, version: '' })
+    }, 5000)
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolve({ ok: false, version: '' })
+    })
+    child.stdout?.on('data', (chunk) => { output += String(chunk) })
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      const line = String(output).split('\n')[0]?.trim() ?? ''
+      resolve({ ok: code === 0 && line !== '', version: line })
+    })
+  })
+
+  /**
+   * 采集二进制：**系统 PATH 优先**。PATH 里没有 ffmpeg 才用内置副本
+   * （有就先用，没有等用户点「一键安装」）。两处都没有时 `path` 为空。
+   */
+  let screenResolved = { path: '', source: '' }
+  const screenBinary = () => (screenResolved.path === '' ? 'ffmpeg' : screenResolved.path)
+
+  /** 内置副本的下载状态：前端轮询 status 就能看到进度。 */
+  let screenInstall = { phase: 'idle', received: 0, total: 0, error: '' }
+
+  /** `-version` 的结果按 60 秒缓一下：前端进「观看」页签时会先问一次。 */
+  let screenToolCache = { at: 0, status: null }
+  const screenToolStatus = async () => {
+    const now = Date.now()
+    // 安装进度在缓存里也要是活的：`install` 每次现读，其余探测结果才吃 60 秒的缓存。
+    if (screenToolCache.status !== null && now - screenToolCache.at < 60_000) return { ...screenToolCache.status, install: screenInstall }
+    const platform = process.platform
+    const base = { platform, builtin: screenBuiltinExe(), asset: screenAssetName() }
+    const status = await (async () => {
+      const first = await screenProbe('ffmpeg')
+      if (first.ok) {
+        screenResolved = { path: 'ffmpeg', source: 'path' }
+        return { ...base, available: true, path: 'ffmpeg', version: first.version, source: 'path' }
+      }
+      const builtin = screenBuiltinExe()
+      if (existsSync(builtin)) {
+        const second = await screenProbe(builtin)
+        if (second.ok) {
+          screenResolved = { path: builtin, source: 'builtin' }
+          return { ...base, available: true, path: builtin, version: second.version, source: 'builtin' }
+        }
+      }
+      screenResolved = { path: '', source: '' }
+      return { ...base, available: false, path: '', version: '', source: 'none' }
+    })()
+    const withInstall = { ...status, install: screenInstall }
+    screenToolCache = { at: now, status: withInstall }
+    return withInstall
+  }
+
+  /**
+   * 一键安装：把平台的静态构建 gz 拉到 `stateDir/ffmpeg/<版本>/`，gunzip 后落成可执行文件。
+   * 下载在后台跑（HTTP 立刻回），进度挂在 `screen/status` 上给前端轮询。
+   * @returns 当前安装状态
+   */
+  const screenInstallStart = async () => {
+    if (screenInstall.phase === 'downloading') return screenInstall
+    const asset = screenAssetName()
+    if (asset === '') {
+      screenInstall = {
+        phase: 'failed', received: 0, total: 0,
+        error: `本平台（${process.platform}/${process.arch}）在镜像里没有静态构建，请在 PATH 里自行安装 ffmpeg。`,
+      }
+      screenToolCache = { at: 0, status: null }
+      return screenInstall
+    }
+    screenInstall = { phase: 'downloading', received: 0, total: 0, error: '' }
+    screenToolCache = { at: 0, status: null }
+    mark(`screen install start ${asset}`)
+    void (async () => {
+      try {
+        const response = await fetch(`${SCREEN_FFMPEG.base}/${asset}.gz`, { redirect: 'follow' })
+        if (!response.ok || response.body === null) throw new Error(`下载失败 HTTP ${response.status}`)
+        const total = Number(response.headers.get('content-length') ?? 0)
+        if (Number.isFinite(total) && total > 0) screenInstall.total = total
+        const chunks = []
+        for await (const chunk of Readable.fromWeb(response.body)) {
+          chunks.push(Buffer.from(chunk))
+          screenInstall.received += chunk.length
+        }
+        const exe = gunzipSync(Buffer.concat(chunks))
+        const target = screenBuiltinExe()
+        mkdirSync(dirname(target), { recursive: true })
+        const staging = `${target}.tmp`
+        writeFileSync(staging, exe, { mode: 0o755 })
+        renameSync(staging, target)
+        const probe = await screenProbe(target)
+        if (!probe.ok) throw new Error('内置副本已下载，但无法运行（可能被策略拦下）')
+        screenResolved = { path: target, source: 'builtin' }
+        screenInstall = { phase: 'done', received: screenInstall.received, total: screenInstall.total, error: '' }
+        mark(`screen install done ${probe.version}`)
+      } catch (error) {
+        screenInstall = {
+          phase: 'failed', received: screenInstall.received, total: screenInstall.total,
+          error: String(error?.message ?? error),
+        }
+        mark(`screen install failed: ${String(error?.message ?? error)}`)
+      } finally {
+        screenToolCache = { at: 0, status: null }
+      }
+    })()
+    return screenInstall
+  }
+
+  /** 平台各自的抓屏输入：统一出 JPEG 到 stdout，后面一视同仁。 */
+  const screenArgsOf = (spec) => {
+    const head = ['-hide_banner', '-loglevel', 'error']
+    const tail = ['-vf', `scale=${spec.width}:-2`, '-q:v', String(spec.quality), '-f', 'mjpeg', 'pipe:1']
+    if (process.platform === 'win32') {
+      return [...head, '-f', 'gdigrab', '-draw_mouse', '1', '-framerate', String(spec.fps), '-i', 'desktop', ...tail]
+    }
+    if (process.platform === 'darwin') {
+      return [...head, '-f', 'avfoundation', '-framerate', String(spec.fps), '-i', '1:none', ...tail]
+    }
+    return [...head, '-f', 'x11grab', '-framerate', String(spec.fps), '-i', String(process.env.DISPLAY ?? ':0.0'), ...tail]
+  }
+
+  /** 失败原因单独给一句话：前端原样显示，不把 ffmpeg 的错误串扔给用户。 */
+  const screenFailureText = (code) => (code === 'screen/no-ffmpeg'
+    ? '对端没有找到 ffmpeg，无法采集屏幕。点「一键安装」把内置副本装到对端（约 28 MB），或在对端自行安装并确保 ffmpeg 在 PATH 里。'
+    : code === 'screen/timeout'
+      ? '对端 6 秒内没有产出画面，采集可能卡住了。'
+      : '对端抓屏失败：可能没有可见的桌面会话（锁屏、未登录或纯无头环境）。')
+
+  /** 一个 MJPEG 帧包成浏览器认的分段块。 */
+  const screenPart = (frame) => Buffer.concat([
+    Buffer.from(`--${SCREEN_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`, 'latin1'),
+    frame,
+    Buffer.from('\r\n', 'latin1'),
+  ])
+
+  const stopScreenCollector = (collector) => {
+    if (collector.stopped) return
+    collector.stopped = true
+    screenCollectors.delete(collector.key)
+    if (collector.child !== null) {
+      try { collector.child.kill() } catch { /* 已经自己退出了 */ }
+    }
+    for (const res of collector.subs) {
+      if (!res.writableEnded) res.end()
+    }
+    collector.subs.clear()
+    collector.buffer = Buffer.alloc(0)
+  }
+
+  /** 起一条采集：阻塞到第一帧到达才算「连上」，前端才不会看到一个空白的转圈。 */
+  const startScreenCollector = (spec, key) => {
+    const collector = {
+      key,
+      spec,
+      child: null,
+      subs: new Set(),
+      last: null,
+      buffer: Buffer.alloc(0),
+      stopped: false,
+      failure: '',
+      ready: null,
+    }
+    let readyResolve = () => {}
+    let readyReject = () => {}
+    collector.ready = new Promise((resolve, reject) => {
+      readyResolve = resolve
+      readyReject = reject
+    })
+    // 没有人等待时也要有个承接者，否则 reject 会变成 unhandled rejection。
+    collector.ready.catch(() => {})
+
+    const fail = (reason) => {
+      if (collector.stopped) return
+      collector.failure = reason
+      readyReject(new Error(reason))
+      stopScreenCollector(collector)
+    }
+
+    const child = spawn(screenBinary(), screenArgsOf(spec), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    collector.child = child
+    child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'screen/no-ffmpeg' : 'screen/capture-failed'))
+    child.on('exit', () => { if (!collector.stopped) fail('screen/capture-failed') })
+    child.stdout.on('data', (chunk) => {
+      collector.buffer = Buffer.concat([collector.buffer, chunk])
+      if (collector.buffer.length > 8 * 1024 * 1024) collector.buffer = Buffer.alloc(0)
+      while (true) {
+        const soi = collector.buffer.indexOf(SCREEN_SOI)
+        if (soi === -1) {
+          collector.buffer = Buffer.alloc(0)
+          return
+        }
+        const eoi = collector.buffer.indexOf(SCREEN_EOI, soi + 2)
+        if (eoi === -1) {
+          collector.buffer = collector.buffer.subarray(soi)
+          return
+        }
+        const frame = collector.buffer.subarray(soi, eoi + 2)
+        collector.buffer = collector.buffer.subarray(eoi + 2)
+        const first = collector.last === null
+        collector.last = frame
+        if (first) readyResolve()
+        for (const res of collector.subs) {
+          if (res.destroyed || res.writableEnded) {
+            collector.subs.delete(res)
+            continue
+          }
+          // 慢连接（中继、弱 Wi-Fi）直接丢帧，不把内存堆成山。
+          if (res.writableLength > 4 * 1024 * 1024) continue
+          res.write(screenPart(frame))
+        }
+      }
+    })
+    screenCollectors.set(key, collector)
+    return collector
+  }
+
+  const screenCollectorFor = (spec) => {
+    const key = `${spec.width}@${spec.fps}q${spec.quality}`
+    const live = screenCollectors.get(key)
+    return live ?? startScreenCollector(spec, key)
+  }
+
+  /** 观看通道：`GET /remote-peers/screen?width=&fps=&quality=`，一帧一帧往外写。 */
+  async function screenOut(req, res, url) {
+    const collector = screenCollectorFor(screenSpecOf(url))
+    // 订阅之前就断开的请求也要收尾：没有观看者了，采集不该继续跑。
+    let joined = false
+    res.on('close', () => {
+      if (joined) collector.subs.delete(res)
+      if (collector.subs.size === 0) stopScreenCollector(collector)
+    })
+    try {
+      await Promise.race([
+        collector.ready,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('screen/timeout')), 6000)),
+      ])
+    } catch (error) {
+      const code = collector.failure !== '' ? collector.failure : String(error?.message ?? 'screen/timeout')
+      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/screen-error', code, message: screenFailureText(code) }))
+      return
+    }
+    // 等第一帧的几秒钟里浏览器可能已经走掉了，这时候再写头只会撞上已关闭的 socket。
+    if (res.destroyed || res.writableEnded) return
+    res.writeHead(200, {
+      'content-type': `multipart/x-mixed-replace; boundary=${SCREEN_BOUNDARY}`,
+      'cache-control': 'no-store, no-transform',
+      pragma: 'no-cache',
+      connection: 'close',
+      'x-accel-buffering': 'no',
+    })
+    try { res.socket?.setTimeout(0) } catch { /* 套接字已经断开 */ }
+    if (collector.last !== null) res.write(screenPart(collector.last))
+    collector.subs.add(res)
+    joined = true
+  }
+
+  // 插件卸载时把还在跑的采集一起收掉。
+  try {
+    ctx.effect(() => () => {
+      for (const collector of [...screenCollectors.values()]) stopScreenCollector(collector)
+    }, 'remote-peers: screen collectors')
+  } catch (error) {
+    mark(`screen effect throw ${error?.stack ?? error}`)
+  }
+
   /** 流式下行：把 `endpoint`（带 payload）开成 Remote 流，按 SSE 逐帧推给对端。 */
   async function streamOut(req, res, url) {
     const endpoint = url.searchParams.get('endpoint') ?? ''
@@ -3336,6 +3669,57 @@ export function apply(ctx, config = {}) {
       return { endpoint, payload }
     },
     () => ({ 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform' }))
+  // 观看：把对端的分段 JPEG 流原样转给浏览器 `<img>`；令牌不出 Host，断开时上游随之关闭。
+  const screenRoute = peerPassRoute('/api/remote-peers/screen', '/remote-peers/screen',
+    (url) => {
+      const id = url.searchParams.get('id')
+      if (id === null || id === '') return 'missing id'
+      return {
+        width: url.searchParams.get('width') ?? '960',
+        fps: url.searchParams.get('fps') ?? '3',
+        quality: url.searchParams.get('quality') ?? '5',
+      }
+    },
+    (response) => ({
+      'content-type': response.headers.get('content-type') ?? `multipart/x-mixed-replace; boundary=${SCREEN_BOUNDARY}`,
+      'cache-control': 'no-store, no-transform',
+      pragma: 'no-cache',
+    }))
+  // 观看前置检查：先问对端「ffmpeg 在不在」，缺组件时前端直接给安装指引，而不是只显示黑屏。
+  const screenStatusRoute = peerPassRoute('/api/remote-peers/screenStatus', '/remote-peers/screen/status',
+    (url) => {
+      const id = url.searchParams.get('id')
+      if (id === null || id === '') return 'missing id'
+      return {}
+    },
+    (response) => ({
+      'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    }))
+  // 缺组件的补装：让对端把内置副本下到它自己的 stateDir，浏览器只发一次 POST。
+  const screenInstallRoute = {
+    path: '/api/remote-peers/screenInstall',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      const peerEntry = peerById(url.searchParams.get('id'))
+      if (peerEntry === undefined) return new Response('unknown peer', { status: 404 })
+      const upstream = upstreamUrl(peerEntry, '/remote-peers/screen/install')
+      const response = await fetch(upstream, {
+        method: 'POST',
+        headers: peerHeaders(peerEntry),
+        signal: request.signal,
+      })
+      return new Response(response.body, {
+        status: response.status,
+        headers: {
+          'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+        },
+      })
+    },
+  }
   // 会话导出：把对端的 `GET /api/session.export` 原样转成本机的一条下载路由，
   // 浏览器只与本机通信，对端令牌不出 Host。
 
@@ -3959,7 +4343,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   }
 
   // 与通道注册同理：重载瞬间旧实例可能还没释放这条精确路由。
-  const fetchRoutes = [streamRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, sftpRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
+  const fetchRoutes = [streamRoute, screenRoute, screenStatusRoute, screenInstallRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, sftpRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
   const registerFetchRoute = (attempt = 0) => {
     try {
       for (const route of fetchRoutes) connection.fetch.register(route)
@@ -4039,6 +4423,25 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
 
     if (url.pathname === '/remote-peers/stream' && method === 'GET') {
       await streamOut(req, res, url)
+      return
+    }
+
+    if (url.pathname === '/remote-peers/screen/status' && method === 'GET') {
+      const status = await screenToolStatus()
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/screen-status', ...status }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/screen/install' && method === 'POST') {
+      const install = await screenInstallStart()
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/screen-install', ...install }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/screen' && method === 'GET') {
+      await screenOut(req, res, url)
       return
     }
 

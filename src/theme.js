@@ -98,9 +98,9 @@ export const styles = {
   muted: { opacity: 0.65, fontSize: 12.5 },
   button: { border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
   /* 列表里的动作钮：四颗同宽同高，文案再长（「检测中」+ 转圈）也塞得下，列宽不再被挤。 */
-  tableAction: { boxSizing: 'border-box', width: 66, height: 28, padding: 0, border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap' },
+  tableAction: { boxSizing: 'border-box', width: 58, height: 28, padding: 0, border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap' },
   /* 动作钮一行放不下就换行往下堆，宁可让行变高也不让表格撑破卡片。 */
-  tableActions: { display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, rowGap: 6 },
+  tableActions: { display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, rowGap: 6 },
   /* 图钉开关：固定到左栏 / 已固定。与同排动作钮同高，方形不占宽度。 */
   pinAction: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-text-muted, #8a8a8a)' },
   pinActionOn: { boxSizing: 'border-box', width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid transparent', background: 'var(--dsh-accent-weak, #eaf1ff)', borderRadius: 8, cursor: 'pointer', color: 'var(--dsh-accent, #1f6feb)' },
@@ -249,6 +249,20 @@ export const styles = {
   /** 会话页「访问」标签的内容区：和正文一样占满，只是里面是文件面板。 */
   /* 「访问」标签背后那块文件区：顶部留 14px，否则「上一级 / 刷新」贴着页头分隔线。 */
   sessionFilesPane: { flex: '1 1 0', minHeight: 0, minWidth: 0, overflow: 'hidden', padding: '14px 16px 16px', boxSizing: 'border-box', display: 'flex' },
+  /* 「观看」标签：工具条 + 满幅画面。画面底色用深色信箱边，缩放的截图看起来才像一台显示器。 */
+  screenPane: { flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', padding: '0 16px 16px', boxSizing: 'border-box' },
+  screenBar: { display: 'flex', alignItems: 'center', gap: 8, flex: 'none', padding: '4px 0 10px', minWidth: 0, flexWrap: 'wrap' },
+  screenTag: { flex: 'none', padding: '1px 7px', borderRadius: 6, background: 'var(--dsw-alias-markdown-tag, rgba(0,0,0,0.04))', color: T.sec, fontSize: 12, lineHeight: '18px' },
+  screenHint: { flex: '0 1 auto', minWidth: 0, color: T.ter, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  screenTiers: { display: 'flex', alignItems: 'center', gap: 2, flex: 'none', padding: 2, borderRadius: 8, background: 'var(--dsw-alias-markdown-tag, rgba(0,0,0,0.04))' },
+  screenTierOn: { border: 'none', borderRadius: 6, padding: '3px 10px', background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, fontSize: 12, lineHeight: '18px', fontFamily: 'inherit', cursor: 'default', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' },
+  screenTierOff: { border: 'none', borderRadius: 6, padding: '3px 10px', background: 'transparent', color: T.ter, fontSize: 12, lineHeight: '18px', fontFamily: 'inherit', cursor: 'pointer' },
+  screenAction: { flex: 'none', border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 8, padding: '3px 12px', background: 'var(--dsw-alias-bg-base, #fff)', color: T.pri, fontSize: 12, lineHeight: '18px', fontFamily: 'inherit', cursor: 'pointer' },
+  screenStage: { position: 'relative', flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: 10, background: '#0f1115' },
+  screenImg: { maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' },
+  screenNotice: { position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', maxWidth: 420, padding: '12px 16px', borderRadius: 10, background: 'rgba(18,20,24,0.86)', color: '#fff', textAlign: 'center', pointerEvents: 'none' },
+  screenNoticeTitle: { fontSize: 13, lineHeight: '20px' },
+  screenNoticeText: { marginTop: 4, fontSize: 12, lineHeight: '18px', color: 'rgba(255,255,255,0.66)' },
   /* 正文滚动区：上下 16px、左右 = 输入卡留白 16 + 16 —— ChatView `.scroll` */
   convBody: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 32px', marginRight: 2, scrollbarGutter: 'stable' },
   /* 正文区（滚动区 + 右侧预览）整体 */

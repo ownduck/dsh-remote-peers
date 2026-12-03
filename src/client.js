@@ -4,6 +4,7 @@ import { SCROLL_SKIN, T, styles } from './theme.js'
 import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
+import { ScreenPanel } from './screen.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 
 /** 远程访问的文件权限：与 DSH 会话权限同三档、同措辞。 */
@@ -500,9 +501,9 @@ const markdownLabels = {
       /** 最新的面板状态：左栏「回到会话列表」的回调可能在很久以后才触发，闭包里只能读 ref。 */
       const fmRef = useRef(null)
       fmRef.current = fm
-      /** 节点页当前标签：`sessions` 看会话、`files` 看那边的文件。 */
+      /** 节点页当前标签：`sessions` 看会话、`files` 看那边的文件、`watch` 只读看那边的屏幕。 */
       const [peerTab, setPeerTab] = useState('sessions')
-      /** 会话页自己的标签：`chat` 对话、`files` 看这个会话所在目录。 */
+      /** 会话页自己的标签：`chat` 对话、`files` 看这个会话所在目录、`watch` 只读看屏幕。 */
       const [sessionTab, setSessionTab] = useState('chat')
       const [sessions, setSessions] = useState([])
       const [openSession, setOpenSession] = useState(null)
@@ -3218,12 +3219,14 @@ const markdownLabels = {
        * 左栏是页头 + 文件面板，右栏是预览面板，从页头同一高度通到窗口底边。
        */
       const filesView = isFocused && activePeer !== '' && peerTab === 'files'
+      /** 「观看」同样是整页视图：页头之后是一条满幅画面，不跟列表卡片挤在一起。 */
+      const screenView = isFocused && activePeer !== '' && peerTab === 'watch'
 
       return h('div', {
-        style: filesView ? styles.conversationPage : styles.page,
+        style: filesView || screenView ? styles.conversationPage : styles.page,
         'data-remote-peers-scroll': '',
       },
-        isFocused && filesView === false ? renderPeerPageHeader(focusedPeer) : null,
+        isFocused && filesView === false && screenView === false ? renderPeerPageHeader(focusedPeer) : null,
 
         error === '' ? null : h('div', { style: styles.error }, error),
 
@@ -3327,6 +3330,17 @@ const markdownLabels = {
                           if (fm === null || fm.peerId !== peer.id) void openFileManager(peer)
                         },
                       }, '访问'),
+                      // 「观看」同理：落到这个端的只读屏幕标签页，画面自己按会话生命周期起停。
+                      h('button', {
+                        style: styles.tableAction,
+                        onClick: () => {
+                          setFocusNav(peer.id)
+                          setActivePeer(peer.id)
+                          setPeerTab('watch')
+                          setSessions([])
+                          void loadSessions(peer.id)
+                        },
+                      }, '观看'),
                       peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
                       h('button', { style: styles.tableAction, onClick: () => setPeerDelete(peer) }, '删除'),
                     ),
@@ -3378,7 +3392,18 @@ const markdownLabels = {
           ),
         ),
 
-        filesView
+        screenView
+          ? h('div', { style: styles.pageRow },
+              h('div', { style: styles.conversationPane },
+                h('div', { style: styles.headerBlock },
+                  h('div', { style: styles.peerHeaderPad }, renderPeerPageHeader(focusedPeer)),
+                ),
+                h('div', { style: styles.screenPane },
+                  h(ScreenPanel, { peerId: focusedPeer.id, peerName: focusedPeer.name ?? '' }),
+                ),
+              ),
+            )
+          : filesView
           ? h('div', { style: styles.pageRow },
               h('div', { style: previewFull ? { ...styles.conversationPane, display: 'none' } : styles.conversationPane },
                 h('div', { style: styles.headerBlock },
@@ -3392,7 +3417,7 @@ const markdownLabels = {
               ),
               renderPreviewPane(),
             )
-          : (activePeer === '' || isFocused === false ? null : renderRemoteSessions()),
+          : (activePeer === '' || isFocused === false || screenView ? null : renderRemoteSessions()),
         renderViewMenu(),
         wsMenu === null ? null : renderWorkspaceMenu(),
         sessionMenu === null ? null : renderSessionMenu(),
@@ -4430,6 +4455,7 @@ const markdownLabels = {
         return h('div', { style: styles.peerTabs },
           tabButton('sessions', '会话'),
           tabButton('files', '访问'),
+          tabButton('watch', '观看'),
         )
       }
 
@@ -4888,10 +4914,20 @@ const markdownLabels = {
                     'data-rp-session-tab': 'files',
                     onClick: () => switchSessionTab('files'),
                   }, '访问'),
+                  h('button', {
+                    type: 'button',
+                    style: sessionTab === 'watch' ? styles.tabActive : styles.tabIdle,
+                    'data-rp-session-tab': 'watch',
+                    onClick: () => switchSessionTab('watch'),
+                  }, '观看'),
                 ),
               ),
               h('div', { style: styles.bodyArea },
-                sessionTab === 'files'
+                sessionTab === 'watch'
+                  ? h('div', { style: styles.screenPane },
+                      h(ScreenPanel, { peerId: peer?.id ?? '', peerName: peer?.name ?? '' }),
+                    )
+                  : sessionTab === 'files'
                   ? h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(peer, { sessionScoped: true, dshSessionId: openSession }))
                   : [
                       h('div', { key: 'chat', style: styles.chatPane, ref: paneRef },
@@ -4922,7 +4958,7 @@ const markdownLabels = {
                 ),
               ],
             ),
-            sessionTab === 'files' ? null : renderComposer(),
+            sessionTab === 'chat' ? renderComposer() : null,
           ),
           renderPreviewPane(),
           ),
