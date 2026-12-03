@@ -77,7 +77,7 @@ Local-only routes (the browser talks to its own Host; peer tokens stay there):
 ## Known limits
 
 - **LAN only.** No NAT traversal or relay yet; both machines must reach each other directly (same subnet, or a VPN that keeps layer-3 reachability).
-- **The sidebar workspace is borrowed.** `sidebar.workspaces` is a single slot the host also owns. While a peer page is open the plugin registers a higher-priority occupant there that renders the peer's session tree, and removes it on leaving, so the host's own workspace browser comes back. Inside a peer page the host's *new workspace* and *view options* are therefore absent.
+- **The sidebar workspace is borrowed.** `sidebar.workspaces` is a single slot the host also owns. While a peer page is open the plugin registers a higher-priority occupant there that renders the peer's session tree, and removes it on leaving, so the host's own workspace browser comes back. Inside a peer page the host's *new workspace* is therefore absent, and *view options* becomes the peer-side three: group by, order by, archived filter — remembered locally, kept across peer switches.
 - **Peer entries stay flat.** `sidebar.panellist` has no nesting, so peers can only sit in a flat line with *远程端* and *本机端* — no folder-style menu is possible.
 - **Attachments stream as bytes.** A picked file leaves the browser as the request body of the local `/api/remote-peers/upload` route and is piped to the peer without base64 expansion, the same path the desktop app takes. Footprint is one in-flight request per file; very large archives still belong to the file *download* path.
 - **Preview only, no editing.** Formats mirror the host's renderers (PDF via pdf.js, Office via the peer's `officeKit`).

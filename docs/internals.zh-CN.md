@@ -300,7 +300,14 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 版式照原生 `WorkspaceBrowser`：36px 区域头（「工作区」+ 搜索）、28px 搜索行、32px 行、16px 缩进、
   超过 5 条折成「展开其余 N 个会话」、hover 时时间列换成置顶/归档两枚图标（`[data-rp-row]` 那套
   CSS 与主内容区共用）。折栏（56px rail）下只渲染一枚搜索图标，与原生折叠态一致；
-- 这一块只负责「看与点」：宿主原有的新建工作区、视图选项、本地会话搜索在端页内不出现。
+- 这一块只负责「看与点」：宿主原有的新建工作区、本地会话搜索在端页内不出现。
+- **视图选项照原生三组**（`VIEW_MENU_GROUPS` → `PeerViewMenuOverlay`）：分组方式（按工作区 / 按工作区树 /
+  单列表）、排序方式（手动排序 / 最近更新）、筛选会话（隐藏已归档 / 全部对话 / 仅已归档）。头部的滑杆按钮
+  （`data-rp-view-anchor`）只负责开，菜单本身挂在 `shell.overlay`（两者分属不同插槽，靠模块级
+  `SidebarViewMenu` 通道连起来，菜单按 `anchor.bottom + 6` 向下展开、放不下就翻到按钮上方）。
+  选择落在 `SidebarView`（localStorage 键 `remote-peers.sidebar-view`），切端不丢：
+  `workspace-tree` 按路径前缀嵌套工作区（`owningParentFolder` 口径），`flat` 不画工作区头、所有会话平铺，
+  `updated` 按 `updatedAt` 倒序、`manual` 保留对端给的成员顺序，置顶在这两种排序里都恒在最前。
 
 ## 流式区：复刻原生「思考」行
 

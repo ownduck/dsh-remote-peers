@@ -428,6 +428,61 @@ export function monitorGlyph(size = 16) {
   h('path', { d: 'M8 11.5v2.5' }))
 }
 
+/** 宿主的轮廓图标：取到原生图形就用它，取不到返回 null（调用方退回自绘）。 */
+function hostOutline(name, size) {
+  const icon = hostPrimitives?.[name]
+  return typeof icon === 'function' ? h(icon, { size }) : null
+}
+
+/** 「视图选项」按钮字形：原生滑杆图标，取不到时用自绘的两条带滑块横线。 */
+export function viewOptionsGlyph(size = 14) {
+  return hostOutline('IconSlidersTwoOutlineRegular', size) ?? slidersGlyph(size)
+}
+
+/** 分组方式三枚字形：按工作区 / 按工作区树 / 单列表（原生菜单项同款）。 */
+export function groupByGlyph(mode, size = 14) {
+  const name = mode === 'flat'
+    ? 'IconFlatListOutlineRegular'
+    : (mode === 'workspace-tree' ? 'IconWorkspaceTreeOutlineRegular' : 'IconFolderCloseRegular')
+  const icon = hostOutline(name, size)
+  if (icon !== null) return icon
+  if (mode === 'flat') return listGlyph(size)
+  if (mode === 'workspace') return navFolderGlyph(false)
+  const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }
+  return h('svg', { width: size, height: size, ...styles.iconBox },
+    h('path', { d: 'M2.4 3.6h4.2v3.2H2.4z', ...stroke }),
+    h('path', { d: 'M9.4 3.6h4.2v3.2H9.4z', ...stroke }),
+    h('path', { d: 'M4.5 6.8v3.2', ...stroke }),
+    h('path', { d: 'M4.5 10h2.6', ...stroke }),
+    h('path', { d: 'M11.5 6.8v3.2', ...stroke }))
+}
+
+/** 排序方式两枚字形：手动（上下双箭头）/ 最近更新（时钟）。 */
+export function orderByGlyph(mode, size = 14) {
+  const icon = hostOutline(mode === 'updated' ? 'IconClockOutlineRegular' : 'IconChevronsUpDownOutlineRegular', size)
+  if (icon !== null) return icon
+  const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round', strokeLinejoin: 'round' }
+  if (mode === 'updated') {
+    return h('svg', { width: size, height: size, ...styles.iconBox },
+      h('circle', { cx: 8, cy: 8, r: 5.4, ...stroke }),
+      h('path', { d: 'M8 5v3.2l2 1.2', ...stroke }))
+  }
+  return h('svg', { width: size, height: size, ...styles.iconBox },
+    h('path', { d: 'M5.4 6.4L8 3.6l2.6 2.8', ...stroke }),
+    h('path', { d: 'M5.4 9.6L8 12.4l2.6-2.8', ...stroke }))
+}
+
+/** 归档筛选三枚字形：隐藏 / 全部（显示已归档）/ 仅已归档。 */
+export function archivedFilterGlyph(mode, size = 14) {
+  const name = mode === 'show'
+    ? 'IconQueueOutlineRegular'
+    : (mode === 'only' ? 'IconArchiveCheckOutlineRegular' : 'IconArchiveOffOutlineRegular')
+  const icon = hostOutline(name, size)
+  if (icon !== null) return icon
+  if (mode === 'show') return queueGlyph(size)
+  return archiveGlyph(size)
+}
+
 /** 「+」控件图标：照搬 ui-primitives plus-outline（16px、stroke 1）。 */
 export function plusGlyph() {
   return h('svg', {

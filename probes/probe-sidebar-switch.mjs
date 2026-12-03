@@ -272,6 +272,33 @@ check('找到会话行按钮', sessionRow !== undefined)
 sessionRow?.props?.onClick?.()
 equal('点会话行切到该端', selectedPanels[0], 'remote-peers:peer-1')
 
+// ── 视图选项：按钮 + 菜单 + 选项真的作用到树上 ─────────────────────────────────
+const viewReg = findReg('shell.overlay', (descriptor) => descriptor.id === 'remote-peers-view')
+check('视图选项菜单挂在 shell.overlay', viewReg !== undefined)
+const viewButton = nodesWhere(sideTree, (node) => node.type === 'button'
+  && node.props?.['aria-label'] === '视图选项')[0]
+check('侧栏头有视图选项按钮', viewButton !== undefined)
+viewButton?.props?.onClick?.({
+  currentTarget: { getBoundingClientRect: () => ({ top: 40, bottom: 68, left: 200, right: 228 }) },
+})
+const menuTree = await settle('view-menu', () => viewReg.renderFn())
+const menuTexts = textOf(menuTree)
+check('菜单列出三组（分组方式 / 排序方式 / 筛选会话）',
+  ['分组方式', '排序方式', '筛选会话'].every((label) => menuTexts.includes(label)))
+check('菜单项齐全（三项分组 / 两项排序 / 三项筛选）',
+  ['按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档']
+    .every((label) => menuTexts.includes(label)))
+const checkedItems = nodesWhere(menuTree, (node) => node.props?.['aria-checked'] === 'true')
+  .map((node) => textOf(node.props?.children).join('').trim())
+equal('默认勾选：按工作区 / 手动排序 / 隐藏已归档',
+  checkedItems.join('|'), '按工作区|手动排序|隐藏已归档')
+findButton(menuTree, '单列表')?.props?.onClick?.()
+const flatTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+const flatTexts = textOf(flatTree)
+check('选「单列表」后区域头改成「会话」', flatTexts.includes('会话') && !flatTexts.includes('工作区'))
+check('单列表里没有工作区行', !flatTexts.includes('未分组'))
+check('单列表里会话行照常渲染', flatTexts.some((item) => item.includes('Chief')))
+
 activePanelId = 'conversation'
 notifyPanel()
 check('切回本机后接管已注销', takeover?.disposed === true)

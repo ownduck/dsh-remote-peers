@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph, viewOptionsGlyph, groupByGlyph, orderByGlyph, archivedFilterGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
 import { ScreenPanel } from './screen.js'
@@ -207,16 +207,19 @@ const PROCESS_ROW_ICONS = {
 
     /**
      * 浮层关闭（原生 `useDismissOnOutsidePointer` 口径）：捕获阶段听 `pointerdown`，
-     * 点在锚点（`[data-rp-anchor]`）或浮层自身（`[data-dsh-popup]`）里就不关。
+     * 点在锚点（`[data-rp-anchor]`，或调用方指定的锚点标记）或浮层自身（`[data-dsh-popup]`）里就不关。
      * 这样点了别的面包屑、行、按钮都会关掉，不像 `click` 那样被 `stopPropagation` 挡掉。
+     * @param active - 是否正在显示
+     * @param close - 关闭动作
+     * @param anchorSelector - 锚点标记；默认 `[data-rp-anchor]`（同一屏可能有多个浮层，各认各的按钮）
      */
-    function useDismissOutside(active, close) {
+    function useDismissOutside(active, close, anchorSelector = '[data-rp-anchor]') {
       useEffect(() => {
         if (!active) return
         const onKeyDown = (event) => { if (event.key === 'Escape') close() }
         const onPointerDown = (event) => {
           const target = event.target
-          if (target instanceof Element && (target.closest('[data-rp-anchor]') !== null || target.closest('[data-dsh-popup]') !== null)) return
+          if (target instanceof Element && (target.closest(anchorSelector) !== null || target.closest('[data-dsh-popup]') !== null)) return
           close()
         }
         window.addEventListener('pointerdown', onPointerDown, true)
@@ -440,6 +443,118 @@ const markdownLabels = {
       PeerSwitcher.seq += 1
     }
     PeerSwitcher.snapshot = () => ({ ...PeerSwitcher.state, seq: PeerSwitcher.seq })
+
+    /**
+     * 侧栏视图选项（与原生 `WorkspaceBrowser` 的 `ViewOptionsMenu` 同一套三项）：分组方式 / 排序方式 /
+     * 归档筛选。原生存的是全局偏好，这里也落一份到 localStorage，切端不丢。
+     */
+    const SIDEBAR_VIEW_KEY = 'remote-peers.sidebar-view'
+    const SIDEBAR_VIEW_FALLBACK = { groupBy: 'workspace', orderBy: 'manual', archivedFilter: 'default' }
+    /** 读回上次的视图选项；坏值一律退回默认（按工作区 + 手动顺序 + 隐藏已归档）。 */
+    function readSidebarView() {
+      try {
+        const raw = window.localStorage.getItem(SIDEBAR_VIEW_KEY)
+        if (raw === null) return { ...SIDEBAR_VIEW_FALLBACK }
+        const parsed = JSON.parse(raw)
+        return {
+          groupBy: parsed?.groupBy === 'flat' || parsed?.groupBy === 'workspace-tree' ? parsed.groupBy : 'workspace',
+          orderBy: parsed?.orderBy === 'updated' ? 'updated' : 'manual',
+          archivedFilter: parsed?.archivedFilter === 'show' || parsed?.archivedFilter === 'only' ? parsed.archivedFilter : 'default',
+        }
+      } catch {
+        return { ...SIDEBAR_VIEW_FALLBACK }
+      }
+    }
+    const SidebarView = makeChannel(readSidebarView())
+    /** 改一项就落一次盘；写不进去（隐私模式）只影响下次启动时的默认值。 */
+    SidebarView.set = (patch) => {
+      SidebarView.publish(patch)
+      try { window.localStorage.setItem(SIDEBAR_VIEW_KEY, JSON.stringify(SidebarView.state)) } catch { /* 存不住就只在本轮生效 */ }
+    }
+
+    /** 视图选项菜单的共享状态：侧栏按钮开、`shell.overlay` 里的菜单画（两者分属不同插槽）。 */
+    const SidebarViewMenu = makeChannel({ open: false, anchor: null })
+    SidebarViewMenu.set = (patch) => SidebarViewMenu.publish(patch)
+
+    /** 菜单三组（文案、顺序、图标都照原生 `ViewOptionsMenu`）。 */
+    const VIEW_MENU_GROUPS = [
+      {
+        field: 'groupBy',
+        label: '分组方式',
+        items: [
+          { id: 'workspace', label: '按工作区', glyph: () => groupByGlyph('workspace') },
+          { id: 'workspace-tree', label: '按工作区树', glyph: () => groupByGlyph('workspace-tree') },
+          { id: 'flat', label: '单列表', glyph: () => groupByGlyph('flat') },
+        ],
+      },
+      {
+        field: 'orderBy',
+        label: '排序方式',
+        items: [
+          { id: 'manual', label: '手动排序', glyph: () => orderByGlyph('manual') },
+          { id: 'updated', label: '最近更新', glyph: () => orderByGlyph('updated') },
+        ],
+      },
+      {
+        field: 'archivedFilter',
+        label: '筛选会话',
+        items: [
+          { id: 'default', label: '隐藏已归档', glyph: () => archivedFilterGlyph('default') },
+          { id: 'show', label: '全部对话（显示已归档）', glyph: () => archivedFilterGlyph('show') },
+          { id: 'only', label: '仅显示已归档', glyph: () => archivedFilterGlyph('only') },
+        ],
+      },
+    ]
+
+    /**
+     * 视图选项菜单（挂在 `shell.overlay`）：在「工作区」头的滑杆按钮下方展开，
+     * 三组选项各带图标与右侧勾，点了立刻作用于侧栏树并收起。
+     * @returns 菜单；没打开时什么都不渲染
+     */
+    function PeerViewMenuOverlay() {
+      const [snap, setSnap] = useState(() => ({ ...SidebarViewMenu.state }))
+      const [chosen, setChosen] = useState(() => ({ ...SidebarView.state }))
+      useEffect(() => SidebarViewMenu.subscribe(() => setSnap({ ...SidebarViewMenu.state })), [])
+      useEffect(() => SidebarView.subscribe(() => setChosen({ ...SidebarView.state })), [])
+      useDismissOutside(snap.open, () => SidebarViewMenu.set({ open: false }), '[data-rp-view-anchor]')
+      if (!snap.open || snap.anchor === null) return null
+      const width = 208
+      const rowHeight = 30
+      const height = 8 + 3 * 22 + 8 * rowHeight + 3 * 5
+      const anchor = snap.anchor
+      const left = Math.max(8, Math.min(anchor.left, globalThis.innerWidth - width - 8))
+      const below = anchor.bottom + 6
+      const top = below + height + 8 <= globalThis.innerHeight ? below : Math.max(8, anchor.top - 6 - height)
+      const rows = []
+      VIEW_MENU_GROUPS.forEach((group, index) => {
+        if (index > 0) rows.push(h('div', { key: `sep:${group.field}`, style: styles.switchDivider, 'aria-hidden': 'true' }))
+        rows.push(h('div', { key: `label:${group.field}`, style: styles.viewLabel }, group.label))
+        for (const item of group.items) {
+          const current = chosen[group.field] === item.id
+          rows.push(h('button', {
+            key: `item:${group.field}:${item.id}`,
+            type: 'button',
+            role: 'menuitemradio',
+            'aria-checked': current ? 'true' : 'false',
+            style: { ...styles.switchItem, height: rowHeight },
+            ...hoverBackdrop(T.hover),
+            onClick: () => {
+              SidebarView.set({ [group.field]: item.id })
+              SidebarViewMenu.set({ open: false })
+            },
+          },
+          h('span', { key: 'icon', style: styles.viewItemIcon }, item.glyph()),
+          h('span', { key: 'name', style: styles.switchItemName }, item.label),
+          current ? h('span', { key: 'check', style: styles.switchItemCheck }, checkGlyph(13)) : null))
+        }
+      })
+      return h('div', {
+        style: { ...styles.switchPop, width, top, left },
+        'data-dsh-popup': '',
+        role: 'menu',
+        'aria-label': '视图选项',
+      }, rows)
+    }
 
     /**
      * 当前这条「接管侧栏工作区」的释放器。
@@ -9531,6 +9646,21 @@ const markdownLabels = {
       return panelId.slice(PANEL_ID.length + 1)
     }
 
+    /** 工作区路径归一化：斜杠统一、去掉尾部多余分隔符（原生 `folderPath` 的等价写法）。 */
+    function sidebarFolderPath(value) {
+      const path = String(value ?? '').replace(/\\/gu, '/').replace(/\/{2,}/gu, '/')
+      return path.replace(/\/$/u, '')
+    }
+
+    /** 工作区行的显示名：有标题用标题，否则取路径末段（原生 `workspaceDisplayTitle` 的口径）。 */
+    function sidebarWorkspaceTitle(workspace) {
+      const title = typeof workspace?.title === 'string' ? workspace.title.trim() : ''
+      if (title !== '' && title !== 'default-workspace') return title
+      const tail = sidebarFolderPath(workspace?.path).split('/').filter(Boolean).pop()
+      if (tail !== undefined) return tail
+      return title === 'default-workspace' ? '默认工作区' : '未命名工作区'
+    }
+
     /** 树的显示标题：blank 是「新会话」，没有标题投影是「未命名」（原生 displayTitle 的口径）。 */
     function sidebarSessionTitle(session) {
       if (session?.blank === true) return '新会话'
@@ -9579,12 +9709,16 @@ const markdownLabels = {
       const layout = props?.layout ?? null
       const api = props?.api
       const [view, setView] = useState(() => sidebarMirrorSnapshot())
+      const [options, setOptions] = useState(() => ({ ...SidebarView.state }))
       const [closed, setClosed] = useState({})
       const [marks, setMarks] = useState({})
       const [query, setQuery] = useState('')
       const [searching, setSearching] = useState(false)
+      const [menuOpen, setMenuOpen] = useState(() => SidebarViewMenu.state.open)
 
       useEffect(() => SidebarMirror.subscribe(() => setView(sidebarMirrorSnapshot())), [])
+      useEffect(() => SidebarView.subscribe(() => setOptions({ ...SidebarView.state })), [])
+      useEffect(() => SidebarViewMenu.subscribe(() => setMenuOpen(SidebarViewMenu.state.open)), [])
 
       const peerId = view.peerId !== '' ? view.peerId : peerIdOfPanelId(activePanelIdOf(layout))
       /** 刚切到另一个端时，镜像还停在上一个端：先不渲染旧树，显示「读取中…」等新端的镜像。 */
@@ -9609,36 +9743,71 @@ const markdownLabels = {
       const archivedSet = new Set((Array.isArray(view.archived) ? view.archived : []).map(String))
       const pinnedSet = new Set(pinnedIds.map(String))
       const keyword = query.trim().toLowerCase()
+      /** 视图选项三项：先夹回合法值（localStorage 里的旧值可能已经不认识）。 */
+      const groupBy = options.groupBy === 'flat' || options.groupBy === 'workspace-tree' ? options.groupBy : 'workspace'
+      const orderBy = options.orderBy === 'updated' ? 'updated' : 'manual'
+      const archivedFilter = options.archivedFilter === 'show' || options.archivedFilter === 'only' ? options.archivedFilter : 'default'
       const visible = ready
         ? (Array.isArray(view.sessions) ? view.sessions : []).filter((session) => {
           if (session?.origin === 'subagent') return false
-          if (archivedSet.has(String(session?.sessionId))) return false
+          const archived = archivedSet.has(String(session?.sessionId))
+          /** 隐藏已归档 / 全部（归档行灰字）/ 仅已归档。 */
+          if (archivedFilter === 'only' ? !archived : (archived && archivedFilter === 'default')) return false
           if (session?.blank === true && String(session.sessionId) !== String(view.openSession)) return false
           if (keyword === '') return true
           return sidebarSessionTitle(session).toLowerCase().includes(keyword)
         })
         : []
-      visible.sort((left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right)
-        || sidebarStampOf(right) - sidebarStampOf(left))
+      /** 排序：置顶恒在前；`manual` 保留对端给的成员顺序，`updated` 按最近更新。 */
+      const compareRows = orderBy === 'updated'
+        ? (left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right)
+          || sidebarStampOf(right) - sidebarStampOf(left)
+        : (left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right)
+      visible.sort(compareRows)
 
       /** 工作区分组：成员取 `workspace.sessionIds`，置顶排最前（原生 `groupByWorkspace`）。 */
       const byId = new Map(visible.map((session) => [String(session.sessionId), session]))
       const claimed = new Set()
-      const groups = (Array.isArray(view.workspaces) ? view.workspaces : []).map((workspace) => {
+      const workspaces = (Array.isArray(view.workspaces) ? view.workspaces : []).map((workspace) => {
         const rows = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
           .map((id) => byId.get(String(id)))
           .filter((session) => session !== undefined)
         for (const row of rows) claimed.add(String(row.sessionId))
-        rows.sort((left, right) => sidebarPinRank(pinnedIds, left) - sidebarPinRank(pinnedIds, right))
-        const stored = String(workspace.title ?? workspace.path ?? '')
+        rows.sort(compareRows)
+        const path = String(workspace.path ?? '')
         return {
           key: `ws:${workspace.workspaceId}`,
-          title: stored === 'default-workspace' ? '默认工作区' : (stored === '' ? '未命名工作区' : stored),
+          title: sidebarWorkspaceTitle(workspace),
+          path: sidebarFolderPath(path),
           rows,
         }
       })
       const orphans = visible.filter((session) => !claimed.has(String(session.sessionId)))
-      if (orphans.length > 0) groups.push({ key: 'orphans', title: '未分组', rows: orphans })
+      /** 「按工作区树」：按路径前缀嵌套（原生 `owningParentFolder` 同一口径）；平铺模式下不嵌套。 */
+      const parentOf = new Map()
+      if (groupBy === 'workspace-tree') {
+        for (const node of workspaces) {
+          let owner = ''
+          let length = -1
+          for (const other of workspaces) {
+            if (other.path === '' || other.path === node.path || !node.path.startsWith(`${other.path}/`)) continue
+            if (other.path.length > length) {
+              owner = other.key
+              length = other.path.length
+            }
+          }
+          parentOf.set(node.key, owner)
+        }
+      }
+      const childrenOf = new Map()
+      const adopt = (node) => {
+        const owner = parentOf.get(node.key) ?? ''
+        const siblings = childrenOf.get(owner)
+        if (siblings === undefined) childrenOf.set(owner, [node])
+        else siblings.push(node)
+      }
+      for (const node of workspaces) adopt(node)
+      if (orphans.length > 0) adopt({ key: 'orphans', title: '未分组', path: '', rows: orphans })
 
       /** 行外壳：与主内容区同一套行样式，只把左边距按层收窄。 */
       const rowButton = (key, depth, body, onClick, extra) => h('button', {
@@ -9708,29 +9877,30 @@ const markdownLabels = {
             : { 'data-rp-row': 'session' })
       }
 
-      /** 一组工作区：展开时挂上它的会话行，超过水位折成一行「展开其余 N 个会话」。 */
-      const groupRows = (group, depth) => {
-        const rows = [folderRow(group, depth)]
-        if (closed[group.key] === true) return rows
-        const limit = marks[group.key] ?? SIDEBAR_WATERMARK
-        const shown = group.rows.length > limit ? group.rows.slice(0, limit) : group.rows
+      /** 一组工作区：展开时先挂子工作区（按工作区树），再挂会话；超过水位折成一行「展开其余 N 个会话」。 */
+      const workspaceRows = (node, depth) => {
+        const rows = [folderRow(node, depth)]
+        if (closed[node.key] === true) return rows
+        for (const child of childrenOf.get(node.key) ?? []) rows.push(...workspaceRows(child, depth + 1))
+        const limit = marks[node.key] ?? SIDEBAR_WATERMARK
+        const shown = node.rows.length > limit ? node.rows.slice(0, limit) : node.rows
         for (const session of shown) rows.push(sessionRow(session, depth + 1))
-        if (group.rows.length <= SIDEBAR_WATERMARK) return rows
-        const expanded = shown.length === group.rows.length
+        if (node.rows.length <= SIDEBAR_WATERMARK) return rows
+        const expanded = shown.length === node.rows.length
         rows.push(h('button', {
-          key: `overflow:${group.key}`,
+          key: `overflow:${node.key}`,
           type: 'button',
           style: { ...styles.sessionOverflow, paddingLeft: 6 + (depth + 1) * 14 },
           'aria-expanded': expanded,
           onMouseEnter: (event) => { event.currentTarget.style.color = T.sec },
           onMouseLeave: (event) => { event.currentTarget.style.color = T.ter },
           onClick: () => setMarks((previous) => {
-            if (!expanded) return { ...previous, [group.key]: group.rows.length }
+            if (!expanded) return { ...previous, [node.key]: node.rows.length }
             const next = { ...previous }
-            delete next[group.key]
+            delete next[node.key]
             return next
           }),
-        }, expanded ? '收起' : `展开其余 ${group.rows.length - shown.length} 个会话`))
+        }, expanded ? '收起' : `展开其余 ${node.rows.length - shown.length} 个会话`))
         return rows
       }
 
@@ -9749,13 +9919,42 @@ const markdownLabels = {
       }
 
       const list = []
-      for (const group of groups) list.push(...groupRows(group, 0))
+      if (groupBy === 'flat') {
+        /** 单列表：所有会话都是顶层行，没有工作区头（原生 `FlatList` 不折叠水位）。 */
+        for (const session of visible) list.push(sessionRow(session, 0))
+      } else {
+        for (const node of childrenOf.get('') ?? []) list.push(...workspaceRows(node, 0))
+      }
       const emptyText = !ready || view.busy === 'sessions'
         ? '读取中…'
-        : (keyword !== '' ? '没有匹配的会话。' : '没有读到会话。')
+        : (keyword !== ''
+          ? '无匹配结果'
+          : (archivedFilter === 'only' ? '暂无已归档会话' : '暂无会话'))
       const body = list.length === 0
         ? [h('div', { key: 'empty', style: styles.sideEmpty }, emptyText)]
         : list
+
+      /** 视图选项按钮：与搜索同一排、在它右边（原生 `headerActions` 里就是这一枚）。 */
+      const viewButton = h('button', {
+        key: 'view',
+        type: 'button',
+        'data-rp-view-anchor': '',
+        'aria-label': '视图选项',
+        'aria-haspopup': 'menu',
+        'aria-expanded': menuOpen ? 'true' : 'false',
+        style: styles.sideIconButton,
+        ...hoverBackdrop(T.hover),
+        onClick: (event) => {
+          if (SidebarViewMenu.state.open) {
+            SidebarViewMenu.set({ open: false })
+            return
+          }
+          /** 底部切换器与这枚按钮各管一个浮层，开一个就收起另一个。 */
+          if (PeerSwitcher.state.open) PeerSwitcher.set({ open: false })
+          const rect = event.currentTarget.getBoundingClientRect()
+          SidebarViewMenu.set({ open: true, anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right } })
+        },
+      }, viewOptionsGlyph(14))
 
       const header = searching
         ? h('div', { key: 'search', style: { ...styles.sideHeader, paddingLeft: 8 } },
@@ -9784,7 +9983,7 @@ const markdownLabels = {
               onClick: () => { setQuery(''); setSearching(false) },
             }, closeGlyph(12))))
         : h('div', { key: 'nav', style: styles.sideHeader },
-          h('span', { key: 'label', style: styles.sideHeaderLabel }, '工作区'),
+          h('span', { key: 'label', style: styles.sideHeaderLabel }, groupBy === 'flat' ? '会话' : '工作区'),
           h('span', { key: 'spacer', style: { flex: '1 1 auto' } }),
           h('button', {
             key: 'search',
@@ -9793,7 +9992,8 @@ const markdownLabels = {
             style: styles.sideIconButton,
             ...hoverBackdrop(T.hover),
             onClick: () => setSearching(true),
-          }, searchGlyph(14)))
+          }, searchGlyph(14)),
+          viewButton)
 
       return h('div', { style: styles.sidePane, 'data-rp-tree': '', 'data-remote-peers-scroll': '' },
         header,
@@ -9837,6 +10037,8 @@ const markdownLabels = {
         style: wide ? styles.switchRow : { ...styles.switchRow, ...styles.switchRowRail },
         ...hoverBackdrop(T.hover),
         onClick: (event) => {
+          /** 侧栏头那枚视图选项与这里各管一个浮层，开一个就收起另一个。 */
+          if (SidebarViewMenu.state.open) SidebarViewMenu.set({ open: false })
           if (PeerSwitcher.state.open) {
             PeerSwitcher.set({ open: false })
             return
@@ -10182,6 +10384,11 @@ const markdownLabels = {
         name: 'shell.overlay',
         id: 'remote-peers-switch',
       }, () => h(PeerSwitcherOverlay, { layout: layoutPort })))
+      /** 侧栏「工作区」头的视图选项菜单：与上面的切换器同处覆盖层，位置也各自贴自己的按钮。 */
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'remote-peers-view',
+      }, () => h(PeerViewMenuOverlay)))
 
       /**
        * 端页占位：停在某个端时，把左栏的「工作区」整块换成这个端的会话树；

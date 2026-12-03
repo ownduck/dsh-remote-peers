@@ -943,4 +943,7 @@ scrollbarGutter: 'stable',
   switchItemCheck: { flex: 'none', display: 'inline-flex', color: T.pri },
   switchItemDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary, #3ba55d)' },
   switchDivider: { height: 0.5, margin: '4px 0', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
+  /* 视图选项菜单：分组小标题与项内图标槽（原生 Menu 的 dense 一档） */
+  viewLabel: { padding: '4px 8px 2px', fontSize: 11, lineHeight: '16px', color: T.ter },
+  viewItemIcon: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 20, color: T.sec },
 }
