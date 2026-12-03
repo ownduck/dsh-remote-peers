@@ -561,6 +561,14 @@ const markdownLabels = {
     let WORKSPACE_DISPOSE = null
     /** 当前这条「跟随主面板选择」的订阅释放器：热更新重跑 apply 前先收掉，免得两条都跟着跳。 */
     let PANEL_WATCH_STOP = null
+    /**
+     * 左栏「工作区」这一块现在归谁：`''` 是本机（原生浏览器接手），否则是该端 id。
+     * 不能直接看 `activePanelId`：点端节点行进去以后主面板就换成会话面板（`conversation`），
+     * 但左栏仍该是这个端的树；只有点「本机端」或其他一级入口才交还原生。
+     */
+    let SIDEBAR_PEER_ID = ''
+    /** 按 {@link SIDEBAR_PEER_ID} 立刻接管/交还。模块级给左栏点击（在 `apply` 之外）用。 */
+    let APPLY_SIDEBAR_PEER = () => {}
 
 
     /** 面板宽度约定：与 main 列一致，自身负责滚动。 */
@@ -9662,6 +9670,7 @@ const markdownLabels = {
       return h('span', {
         style: { display: 'inline-flex', opacity: props?.active === false ? 0.7 : 1 },
         'aria-hidden': 'true',
+        'data-rp-local': '',
       }, monitorGlyph(props?.size ?? 20))
     }
 
@@ -10170,6 +10179,9 @@ const markdownLabels = {
 
       const go = (id) => {
         PeerSwitcher.set({ open: false })
+        /** 切端就要带着左栏走：本机端交还原生，端则接管它的会话树。 */
+        SIDEBAR_PEER_ID = peerIdOfPanelId(id)
+        APPLY_SIDEBAR_PEER()
         if (layout === null) return
         try { layout.selectPanel(id) } catch { /* 目标面板还没注册 */ }
       }
@@ -10254,9 +10266,18 @@ const markdownLabels = {
       if (target === null || target === undefined || typeof target.closest !== 'function') return false
       const button = target.closest('button')
       if (button === null) return false
+      /** 点「本机端」行：左栏交还原生工作区浏览器，之后原生自己的 click 会切回会话面板。 */
+      if (typeof button.querySelector === 'function' && button.querySelector('[data-rp-local]') !== null) {
+        SIDEBAR_PEER_ID = ''
+        APPLY_SIDEBAR_PEER()
+        return false
+      }
       const glyph = typeof button.querySelector === 'function' ? button.querySelector('[data-rp-peer-row]') : null
       const peerId = glyph === null ? '' : String(glyph.getAttribute?.('data-rp-peer-row') ?? '')
       if (peerId === '') return false
+      /** 点端节点行 = 左栏归这个端；主面板随后换到会话面板，也不影响这个判定。 */
+      SIDEBAR_PEER_ID = peerId
+      APPLY_SIDEBAR_PEER()
       const key = `${PANEL_ID}:${peerId}`
       /**
        * 无条件把主面板切到这个端：不看当前停在哪个界面、也不先判断它是不是已经在显示。
@@ -10502,13 +10523,24 @@ const markdownLabels = {
           console.warn('remote-peers: 接管侧栏工作区失败', failure)
         }
       }
-      const syncWorkspaces = () => {
-        if (peerIdOfPanelId(activePanelIdOf(layoutPort)) === '') {
-          closeWorkspaces()
-          return
-        }
-        ensureWorkspaces()
+      /** 按当前 {@link SIDEBAR_PEER_ID} 接管或交还；已经占着/已经交还都是空操作。 */
+      const applySidebarPeer = () => {
+        if (SIDEBAR_PEER_ID === '') closeWorkspaces()
+        else ensureWorkspaces()
       }
+      /**
+       * 跟着主面板选择走，只为认出「停在某个端」。
+       * 会话面板（`conversation`）不动判定：端里点开会话、或者从端会话再点另一条，
+       * 主面板都是会话面板，左栏仍该是那个端的树；等「本机端」或别的入口把它显式清掉。
+       */
+      const syncWorkspaces = () => {
+        const activeId = activePanelIdOf(layoutPort)
+        const listedPeer = peerIdOfPanelId(activeId)
+        if (listedPeer !== '') SIDEBAR_PEER_ID = listedPeer
+        else if (activeId !== '' && activeId !== LOCAL_PANEL_ID) SIDEBAR_PEER_ID = ''
+        applySidebarPeer()
+      }
+      APPLY_SIDEBAR_PEER = applySidebarPeer
       /** 热更新重跑 apply 时先收掉上一条订阅，免得两条都跟着面板跳。 */
       if (PANEL_WATCH_STOP !== null) {
         try { PANEL_WATCH_STOP() } catch { /* 上一条已经失效 */ }

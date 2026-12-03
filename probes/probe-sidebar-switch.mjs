@@ -244,7 +244,12 @@ check('主面板已列出对端会话', textOf(mainTree).some((item) => item.inc
 selectedPanels.length = 0
 openCalls.length = 0
 const peerRowGlyph = { getAttribute: () => 'peer-1' }
-const fakePeerRow = { target: { closest: () => ({ querySelector: () => peerRowGlyph }) } }
+const fakeButton = {
+  querySelector: (selector) => (selector === '[data-rp-local]' ? null : peerRowGlyph),
+}
+/** 「本机端」那一行：按钮里带 `[data-rp-local]`，没有节点 id。 */
+const fakeLocalButton = { querySelector: (selector) => (selector === '[data-rp-local]' ? {} : null) }
+const fakePeerRow = { target: { closest: () => fakeButton } }
 equal('点左栏整行命中这个端的入口', exportsObject.handlePeerRowClick(fakePeerRow), true)
 equal('点整行仍切到这个端', selectedPanels[0], 'remote-peers:peer-1')
 await settle('peer-main', () => peerMainReg.renderFn())
@@ -268,6 +273,8 @@ const footerTree = await settle('footer', () => findReg('sidebar.footer.action')
 check('底部按钮显示「本机端」', textOf(footerTree).join('').includes('本机端'))
 
 // ── 接管 / 还原 ────────────────────────────────────────────────────────────────
+/** 前面点过端行，左栏已归这个端；先点「本机端」把它交还，再看基线。 */
+exportsObject.handlePeerRowClick({ target: { closest: () => fakeLocalButton } })
 check('本机态不接管工作区', findReg('sidebar.workspaces') === undefined)
 activePanelId = 'remote-peers:peer-1'
 notifyPanel()
@@ -348,16 +355,28 @@ check('选「单列表」后区域头改成「会话」', flatTexts.includes('�
 check('单列表里没有工作区行', !flatTexts.includes('未分组'))
 check('单列表里会话行照常渲染', flatTexts.some((item) => item.includes('Chief')))
 
+/** 点「本机端」行：不拦截原生切换，左栏交还原生工作区浏览器。 */
+equal('点「本机端」行不拦截原生切换',
+  exportsObject.handlePeerRowClick({ target: { closest: () => fakeLocalButton } }), false)
+
 activePanelId = 'conversation'
 notifyPanel()
 check('切回本机后接管已注销', takeover?.disposed === true)
 check('切回本机后原生工作区接手（当前没有我们的注册）', findReg('sidebar.workspaces') === undefined)
+/** 就在会话面板上：从端里点开会话（主面板换成 conversation）左栏不该跟着退出。 */
+check('端里点开会话后左栏仍归这个端', (() => {
+  activePanelId = 'remote-peers:peer-1'
+  notifyPanel()
+  const before = findReg('sidebar.workspaces') !== undefined
+  activePanelId = 'conversation'
+  notifyPanel()
+  return before && findReg('sidebar.workspaces') !== undefined
+})())
 check('接管期间也会随端切换保留（重新进入端页可再接管）', (() => {
   activePanelId = 'remote-peers:peer-1'
   notifyPanel()
   const again = findReg('sidebar.workspaces') !== undefined
-  activePanelId = 'conversation'
-  notifyPanel()
+  exportsObject.handlePeerRowClick({ target: { closest: () => fakeLocalButton } })
   return again
 })())
 

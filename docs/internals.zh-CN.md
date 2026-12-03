@@ -291,9 +291,11 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 
 本插件的做法（`PeerSidebar`）：
 
-- 判据是 `layout.panelInfo` 的 `activePanelId` 是否形如 `remote-peers:<peerId>`；是就注册一条
-  `sidebar.workspaces`（`priority: -10`），切回本机（`conversation`）或节点列表（`remote-peers`）立刻
-  `dispose()`，原生工作区浏览器恢复；
+- 左栏归属记在 `SIDEBAR_PEER_ID`，不由 `activePanelId` 一一对应：点端节点行、底部切换器选端、
+  `activePanelId` 变成 `remote-peers:<peerId>`，三种情况都把它设成该端；点「本机端」或其他一级入口
+  （`activePanelId` 既不是端页也不是会话页）清空并 `dispose()`，原生工作区浏览器恢复。
+  **会话页（`conversation`）不参与判定**——点开端的会话之后主面板就是会话页，左栏仍该是这个端的树，
+  只看面板 id 会在进会话那一刻把左栏交还回去（这正是「点端节点行左栏不变」的成因）；
 - 树的数据不自己再拉一遍：主面板把自己已经拿到的会话清单、工作区基线、置顶/归档集合、当前打开的会话
   镜像到模块级 `SidebarMirror`（一条极简订阅通道），侧栏只读它。同一会话在两个组件里永远是同一份；
 - 侧栏点一行会话 = `selectPanel('remote-peers:<peerId>')` + `requestOpenSession(key, sessionId)`；
