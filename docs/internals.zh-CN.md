@@ -250,16 +250,17 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 ## 左栏入口
 
 - `sidebar.panellist` 一条固定入口「远程端」= 管理页（网关、密钥、他端清单）；
-- 每个他端各再注册一条 `sidebar.panellist` 入口（id `remote-peers:<peerId>`，order 6+i），
+- 紧跟一条固定入口「本机端」：id 直接用主体原生的 `main` 键 `conversation`，所以点它等于
+  `selectPanel('conversation')`，回到本机会话面板，不额外注册 main、也不抢任何界面；
+- 每个他端各再注册一条 `sidebar.panellist` 入口（id `remote-peers:<peerId>`，order base+2+i），
   名称取该他端显示名，点开直接进入该端会话列表（`main` 侧按同一 key 注册）；
 - **排序**：`sidebar.panellist` 按 `order` 升序、同值按注册顺序，原生入口只用到 0/10 这种小值。
-  本插件全部入口用同一个大基数 `PANEL_ORDER_BASE = 1_000_000`（「远程端」占 base，各他端占
-  base+1+index），因此这一块**紧挨着**、整体落在该槽位最末，不会再被其他插件插进中间；
-  列表末尾的「更多」行由原生固定追加在面板行之后，属于外壳自身，不参与排序。
+  本插件全部入口用同一个大基数 `PANEL_ORDER_BASE = 1_000_000`（「远程端」占 base、「本机端」占
+  base+1、各他端占 base+2+index），因此这一块**紧挨着**、整体落在该槽位最末，不会再被其他插件
+  插进中间；列表末尾的「更多」行由原生固定追加在面板行之后，属于外壳自身，不参与排序。
 - 他端增删/改名时按清单增删入口：**改名要重注册那一条面板行**——原生左栏只在槽位变化
   （`ctx.slots.subscribe('sidebar.panellist')`）时才重读 `label`（`ui-sidebar/src/client/index.ts:57-70`），
   只改 `holder.current` 名字不会触发重读；重注册时 `main` 页不动，所以正开着的会话页不受影响。
-  接管「工作区」分组仍不在本插件范围内。
 - **再点一下自己那条入口 = 回到会话列表**：主体对同一个 `panelId` 的重复点击只写 `activePanelId`，
   immer 发现值没变就不产生新 state，插件拿不到任何信号（`ui-layout/src/client/stores.ts:94`）；
   图标槽位也只有 `size` / `active`，没有点击回调（`ui-sidebar/src/client/contract/slots.ts` 的
@@ -271,14 +272,35 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
   （`SESSION_LIST_RESET`）。它收掉会话正文与流、切回「会话」标签、断开「访问」那条连接；
   捕获不拦冒泡，主体的 `selectPanel` 照旧执行。
 
-### 为什么左栏做不成「文件夹」
+- **底部端切换**：`sidebar.footer.action` 一侧只注册一枚按钮（`margin-left:auto` 贴最右），宽栏是
+  「图标 + 当前端名 + 箭头」、折栏只剩图标；点开的是 `shell.overlay` 里的浮层（本机端 + 当前隧道下
+  **全部**端，与该端有没有 pin 无关）。两处分属不同插槽，靠模块级 `PeerSwitcher` 通道连起来；
+  浮层按按钮矩形定位（`bottom: innerHeight - anchor.top + 6` 向上展开），点外面/按 Esc 收起
+  （`useDismissOutside` 认 `data-rp-anchor` 与 `data-dsh-popup`）。
+
+### 左栏工作区：停在端页时「借」这一块
 
 原生左栏两段是不同槽位：`sidebar.panellist` 是**平铺列表**，每个条目只带 `label` + 图标，由
 `PanelRow` 渲成单行，没有 children / 缩进 / 右侧时间列（`ui-sidebar/src/client/index.ts:101`、
-`contract/slots.ts:47`）；图里那种「文件夹头 + 缩进会话行 + 右侧相对时间」属于 `sidebar.workspaces`，
-它是 `kind: 'single'`，已被原生 `ui-workspace` 独占（`ui-workspace/src/client/index.ts:375`）。
-所以要在左栏嵌套，只能抢那个单槽位（顶掉原生工作区）或给 panellist 加 children —— 都等于改 DSH 本体。
-插件现在的做法：左栏保持一条「远程端」+ 每个他端一条入口，**文件夹树放在会话列表页里**（见下）。
+`contract/slots.ts:47`）；图里那种「工作区头 + 缩进会话行 + 右侧相对时间」属于 `sidebar.workspaces`，
+它是 `kind: 'single'`，原生 `ui-workspace` 在 `ui-workspace/src/client/index.ts:375` 注册（未写 priority，
+默认 0）。所以左栏做不出文件夹式菜单，但**可以让这一块暂时换主人**：`slots.register` 的 `priority`
+是遮蔽排名，升序取最小者渲染，插件用 `priority: -10` 盖住原生那条；注销后原生自动回来。
+
+本插件的做法（`PeerSidebar`）：
+
+- 判据是 `layout.panelInfo` 的 `activePanelId` 是否形如 `remote-peers:<peerId>`；是就注册一条
+  `sidebar.workspaces`（`priority: -10`），切回本机（`conversation`）或节点列表（`remote-peers`）立刻
+  `dispose()`，原生工作区浏览器恢复；
+- 树的数据不自己再拉一遍：主面板把自己已经拿到的会话清单、工作区基线、置顶/归档集合、当前打开的会话
+  镜像到模块级 `SidebarMirror`（一条极简订阅通道），侧栏只读它。同一会话在两个组件里永远是同一份；
+- 侧栏点一行会话 = `selectPanel('remote-peers:<peerId>')` + `requestOpenSession(key, sessionId)`；
+  主面板在 effect 里消费这条意图（`OPEN_SESSION_PENDING` / `OPEN_SESSION_WATCHERS`），所以面板
+  刚挂载也能补上；
+- 版式照原生 `WorkspaceBrowser`：36px 区域头（「工作区」+ 搜索）、28px 搜索行、32px 行、16px 缩进、
+  超过 5 条折成「展开其余 N 个会话」、hover 时时间列换成置顶/归档两枚图标（`[data-rp-row]` 那套
+  CSS 与主内容区共用）。折栏（56px rail）下只渲染一枚搜索图标，与原生折叠态一致；
+- 这一块只负责「看与点」：宿主原有的新建工作区、视图选项、本地会话搜索在端页内不出现。
 
 ## 流式区：复刻原生「思考」行
 
