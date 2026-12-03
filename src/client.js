@@ -559,6 +559,8 @@ const markdownLabels = {
      * 热更新会重跑 apply，旧 scope 的注册由框架收回，但这条引用只在这里，重跑前先自己释放一次更稳。
      */
     let WORKSPACE_DISPOSE = null
+    /** 当前这条「跟随主面板选择」的订阅释放器：热更新重跑 apply 前先收掉，免得两条都跟着跳。 */
+    let PANEL_WATCH_STOP = null
 
 
     /** 面板宽度约定：与 main 列一致，自身负责滚动。 */
@@ -10466,6 +10468,8 @@ const markdownLabels = {
        * 端页占位：停在某个端时，把左栏的「工作区」整块换成这个端的会话树；
        * 回到本机或节点列表就注销自己，原生工作区浏览器自动接手。
        * 判据只看 `main` 的当前面板 id 是不是 `remote-peers:<peerId>`。
+       * 不赌槽位声明的时机（热更新后 `inject` 回调不一定再跑一遍）：直接跟着面板选择走，
+       * `register` 报「槽位还没声明」就等下一次变化再试，`inject` 那次只当补一次。
        */
       const watchPanel = (run) => {
         const info = layoutPort?.panelInfo
@@ -10473,23 +10477,13 @@ const markdownLabels = {
         const off = info.subscribe(() => run())
         return typeof off === 'function' ? off : () => {}
       }
-      let workspaceSlotReady = false
-      let workspacePeerId = ''
       const closeWorkspaces = () => {
         if (WORKSPACE_DISPOSE === null) return
         try { WORKSPACE_DISPOSE() } catch { /* 已经在别处释放 */ }
         WORKSPACE_DISPOSE = null
       }
-      const syncWorkspaces = () => {
-        if (!workspaceSlotReady) return
-        const peerId = peerIdOfPanelId(activePanelIdOf(layoutPort))
-        if (peerId === workspacePeerId) return
-        workspacePeerId = peerId
-        if (peerId === '') {
-          closeWorkspaces()
-          return
-        }
-        /** 已经占着这一块时不再重注册：端的切换由组件内部按 `activePanelId` 跟着换。 */
+      /** 接管这一块；已经占着就直接返回。 */
+      const ensureWorkspaces = () => {
         if (WORKSPACE_DISPOSE !== null) return
         try {
           WORKSPACE_DISPOSE = ctx.slots.register({
@@ -10506,17 +10500,21 @@ const markdownLabels = {
           console.warn('remote-peers: 接管侧栏工作区失败', failure)
         }
       }
-      ctx.slots.inject('sidebar.workspaces', () => {
-        workspaceSlotReady = true
-        const off = watchPanel(syncWorkspaces)
-        syncWorkspaces()
-        return () => {
-          workspaceSlotReady = false
-          off()
+      const syncWorkspaces = () => {
+        if (peerIdOfPanelId(activePanelIdOf(layoutPort)) === '') {
           closeWorkspaces()
-          workspacePeerId = ''
+          return
         }
-      })
+        ensureWorkspaces()
+      }
+      /** 热更新重跑 apply 时先收掉上一条订阅，免得两条都跟着面板跳。 */
+      if (PANEL_WATCH_STOP !== null) {
+        try { PANEL_WATCH_STOP() } catch { /* 上一条已经失效 */ }
+        PANEL_WATCH_STOP = null
+      }
+      PANEL_WATCH_STOP = watchPanel(syncWorkspaces)
+      syncWorkspaces()
+      ctx.slots.inject('sidebar.workspaces', () => syncWorkspaces())
 
       // 启动时先取一次「固定名单 + 连接方式 + 清单」，左栏入口不必等用户打开管理页；只放固定过的节点。
       Promise.all([

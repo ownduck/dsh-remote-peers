@@ -296,6 +296,9 @@ const sideTimeNode = nodesWhere(sideSessionRow, (node) => node.props?.style?.fon
 check('时间 10px 小字（原生 `.time`）', sideTimeNode !== undefined)
 check('组内行距 2px（原生 `.groupSection > * + *`）',
   nodesWhere(sideTree, (node) => node.props?.style?.gap === 2).length > 0)
+check('树不自己滚动/限高（原生 listArea 交给整段侧栏滚）',
+  nodesWhere(sideTree, (node) => node.props?.style?.overflow === 'visible').length > 0
+  && nodesWhere(sideTree, (node) => node.props?.style?.overflowY === 'auto').length === 0)
 
 selectedPanels.length = 0
 const sessionRow = nodesWhere(sideTree, (node) => node.type === 'button'

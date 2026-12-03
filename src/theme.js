@@ -921,7 +921,8 @@ scrollbarGutter: 'stable',
   contextRowValue: { fontVariantNumeric: 'tabular-nums', color: T.pri },
   contextSwatch: { display: 'inline-block', marginRight: 6, width: 8, height: 8, borderRadius: 2, flex: 'none' },
   // ── 侧栏：接管 `sidebar.workspaces` 后的端会话树（照原生 WorkspaceBrowser 版式） ──
-  sidePane: { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', flex: 'none', maxHeight: '100cqh', minHeight: 0, width: '100%' },
+  /* 这一块不自己限高、也不自己滚动：原生把整段侧栏交给外层滚，树跟着一起滚（内部滚动条会切断这段） */
+  sidePane: { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', flex: 'none', width: '100%' },
   /* 区域头：原生 `.sectionHeader` —— 36 高、贴右排列、标题靠左、尾部两枚 28 图标钮 */
   sideHeader: { flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, height: 36, padding: '0 1px 0 8px', boxSizing: 'border-box', borderRadius: 8, overflow: 'hidden', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
   sideHeaderLabel: { flex: 'none', maxWidth: '45%', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
@@ -931,8 +932,8 @@ scrollbarGutter: 'stable',
   /* 搜索行：原生 `.search` —— 28 高、sm 圆角、整行宽 */
   sideSearch: { flex: 'none', display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 28, margin: '0 0 4px', padding: '0 8px', border: 0, borderRadius: 6, background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05))' },
   sideSearchInput: { flex: '1 1 auto', minWidth: 0, border: 0, outline: 'none', background: 'transparent', color: T.pri, font: 'inherit', fontSize: 13, lineHeight: '18px' },
-  /* 列表底部留 16：原生 `.list { padding-bottom: 16px }`，避开外壳底部的渐隐 */
-  sideScroll: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 16 },
+  /* 列表不滚动、不裁切（原生 `.listArea` / `.list` 都是 `overflow: visible`），高度随内容长 */
+  sideScroll: { flex: 'none', overflow: 'visible', paddingBottom: 16 },
   /* 空态：原生 `.empty { padding: 16px 12px; font-size: 13px }` */
   sideEmpty: { padding: '16px 12px', fontSize: 13, lineHeight: '20px', color: T.ter },
   /* 一组工作区（含它的会话）：原生 `.groupSection > * + * { margin-top: 2px }` */
