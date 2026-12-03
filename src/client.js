@@ -310,6 +310,16 @@ const markdownLabels = {
     }
 
     const PANEL_ID = 'remote-peers'
+    /** 端面板 id 的前缀（`remote-peers:<peerId>`）：拼 key、判归属都用它，别各写一份模板串。 */
+    const PANEL_PREFIX = `${PANEL_ID}:`
+    /**
+     * 一个端在主面板里的 key。
+     * @param peerId - 他端 id
+     * @returns 主面板 key
+     */
+    function panelKeyOf(peerId) {
+      return `${PANEL_PREFIX}${peerId}`
+    }
     /** 主体的 `layout` 服务：回到节点列表时用它把主面板选中改回「远程端」。热更新期内留在模块级，避免组件闭包拿不到 `ctx`。 */
     let layoutPort = null
     /** 拿回到 `layout` 服务的方式（`apply` 注入的 `ctx`）：插件重载时该服务可能还没挂上，见 {@link layoutOf}。 */
@@ -615,9 +625,7 @@ const markdownLabels = {
      * 但左栏仍该是这个端的树；只有点「本机端」或其他一级入口才交还原生。
      */
     let SIDEBAR_PEER_ID = ''
-    /** 按 {@link SIDEBAR_PEER_ID} 立刻接管/交还。模块级给左栏点击（在 `apply` 之外）用。 */
-    let APPLY_SIDEBAR_PEER = () => {}
-    /** 切到某个端（`''` = 本机端）：补主面板、换面板、带左栏一起走。模块级给底部切换器用。 */
+    /** 切到某个端（`''` = 本机端）：补主面板、换面板、带左栏一起走。模块级给左栏行与底部切换器共用。 */
     let SWITCH_TO_PEER = () => {}
 
 
@@ -2959,7 +2967,7 @@ const markdownLabels = {
       const focusPeerId = focusPeer === null || focusPeer === undefined ? '' : String(focusPeer.id)
       useEffect(() => {
         if (focusPeerId === '') return undefined
-        const key = `${PANEL_ID}:${focusPeerId}`
+        const key = panelKeyOf(focusPeerId)
         /** 侧栏点了这个端的某条会话：面板把它打开（无论刚被切过来还是已经挂着）。 */
         const openPending = () => {
           const sessionId = OPEN_SESSION_PENDING.get(key)
@@ -2994,7 +3002,7 @@ const markdownLabels = {
        */
       useEffect(() => {
         if (focusPeerId === '' || activePeer !== focusPeerId) return
-        const key = `${PANEL_ID}:${focusPeerId}`
+        const key = panelKeyOf(focusPeerId)
         if (!PEER_ENTRY_PENDING.has(key)) return
         if (!listed || busy !== '') return
         PEER_ENTRY_PENDING.delete(key)
@@ -3434,12 +3442,12 @@ const markdownLabels = {
        * 不能落端详情（「访问」页会先露出「还没有连上这个节点的文件」）。
        * 判据取两处：还在队列里的进端意图，以及已经发起解析、会话尚未打开的 `enteringKey`。
        */
-      const pendingKey = focusPeerId !== '' && PEER_ENTRY_PENDING.has(`${PANEL_ID}:${focusPeerId}`)
-        ? `${PANEL_ID}:${focusPeerId}`
+      const pendingKey = focusPeerId !== '' && PEER_ENTRY_PENDING.has(panelKeyOf(focusPeerId))
+        ? panelKeyOf(focusPeerId)
         : ''
       const waitingKey = enteringKey !== '' ? enteringKey : pendingKey
       if (waitingKey !== '' && openSession === null) {
-        const waitingPeer = peers.find((item) => `${PANEL_ID}:${item.id}` === waitingKey) ?? focusedPeer ?? null
+        const waitingPeer = peers.find((item) => panelKeyOf(item.id) === waitingKey) ?? focusedPeer ?? null
         return renderEntryWait(waitingPeer)
       }
       /** 列表只呈现当前启用方式下的节点；方式未启用时为空。 */
@@ -9229,7 +9237,7 @@ const markdownLabels = {
 
     /** 从面板 id 解出 peerId；不是端页就是空串。 */
     function peerIdOfPanelId(panelId) {
-      if (typeof panelId !== 'string' || !panelId.startsWith(`${PANEL_ID}:`)) return ''
+      if (typeof panelId !== 'string' || !panelId.startsWith(PANEL_PREFIX)) return ''
       return panelId.slice(PANEL_ID.length + 1)
     }
 
@@ -9349,7 +9357,7 @@ const markdownLabels = {
 
       /** 点会话行 = 切到这个端（已在这个端就是空操作）并打开这条会话；由该端主面板消费。 */
       const openSession = (sessionId) => {
-        const key = `${PANEL_ID}:${peerId}`
+        const key = panelKeyOf(peerId)
         if (layout !== null) {
           try { layout.selectPanel(key) } catch { /* 这个端的主面板还没注册 */ }
         }
@@ -9774,7 +9782,7 @@ const markdownLabels = {
         ? null
         : h('div', { key: 'sep', style: styles.switchDivider, 'aria-hidden': 'true' }),
       ...peers.map((peer) => {
-        const key = `${PANEL_ID}:${peer.id}`
+        const key = panelKeyOf(peer.id)
         return item(key, peerDisplayName(peer), activeId === key, () => go(key),
           h('span', { style: { display: 'inline-flex', transform: 'scale(0.58)', transformOrigin: 'left center' } },
             RemotePeersIcon({ size: 24 })))
@@ -9984,7 +9992,7 @@ const markdownLabels = {
           }
         }
         all.forEach((peer, index) => {
-          const key = `${PANEL_ID}:${peer.id}`
+          const key = panelKeyOf(peer.id)
           const id = String(peer.id)
           /** 「远程端」占 base、「本机端」占 base+1，各端从 base+2 起，三块紧挨着。 */
           const order = PANEL_ORDER_BASE + 2 + index
@@ -10025,7 +10033,7 @@ const markdownLabels = {
        */
       const switchToPeer = (peerId) => {
         SIDEBAR_PEER_ID = peerId
-        const key = peerId === '' ? LOCAL_PANEL_ID : `${PANEL_ID}:${peerId}`
+        const key = peerId === '' ? LOCAL_PANEL_ID : panelKeyOf(peerId)
         if (selectPanelWhenReady(key) === false && layoutOf() === null) {
           reportClientFailure(api, 'switch-panel', new Error('layout 服务未就绪'))
         }
@@ -10126,7 +10134,6 @@ const markdownLabels = {
         else if (activeId !== '' && activeId !== LOCAL_PANEL_ID) SIDEBAR_PEER_ID = ''
         applySidebarPeer()
       }
-      APPLY_SIDEBAR_PEER = applySidebarPeer
       /** 热更新重跑 apply 时先收掉上一条订阅，免得两条都跟着面板跳。 */
       if (PANEL_WATCH_STOP !== null) {
         try { PANEL_WATCH_STOP() } catch { /* 上一条已经失效 */ }
