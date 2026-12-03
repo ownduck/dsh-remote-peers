@@ -229,7 +229,6 @@ export const styles = {
   openErrorToast: { position: 'absolute', zIndex: 120, left: '50%', bottom: 140, transform: 'translateX(-50%)', maxWidth: 'min(520px, 84%)', padding: '8px 14px', borderRadius: 10, background: 'var(--dsw-alias-toast-bg, rgba(32,34,38,0.92))', color: 'var(--dsw-alias-label-on-color, #fff)', fontSize: 13, lineHeight: '20px', boxShadow: '0 4px 16px rgba(0,0,0,0.18)', pointerEvents: 'none' },
   /* 头部整块：标题行 30px + 页签行 25px（margin-top 10），底边 0.5px l3 —— ConversationRoot `.header` */
   headerBlock: { flex: 'none', boxSizing: 'border-box', borderBottom: '0.5px solid var(--dsw-alias-border-l3, #e3e4e6)', background: 'var(--dsw-alias-bg-base, transparent)' },
-  convHeader: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, padding: '10px 28px 0 20px' },
   /* Modal .close：28×28、sm 圆角、无边框、二级文字色 */
   ghostButton: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, border: 'none', borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent', color: T.sec, cursor: 'pointer', fontSize: 14, lineHeight: 1, padding: 0 },
   /* 面包屑当前段：14/20、500、primary，padding 4px 8px —— `.crumbCurrent` */

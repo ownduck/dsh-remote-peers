@@ -312,6 +312,39 @@ const markdownLabels = {
     const PANEL_ID = 'remote-peers'
     /** 主体的 `layout` 服务：回到节点列表时用它把主面板选中改回「远程端」。热更新期内留在模块级，避免组件闭包拿不到 `ctx`。 */
     let layoutPort = null
+    /** 拿回到 `layout` 服务的方式（`apply` 注入的 `ctx`）：插件重载时该服务可能还没挂上，见 {@link layoutOf}。 */
+    let layoutGetter = null
+    /**
+     * 现取 `layout` 服务：第一次没拿到就留个 getter，之后每次用到都再问一次。
+     * 插件热更新重跑 `apply` 的瞬间，`layout` 可能还没就绪，只赋一次会把这个 null 一直留着，
+     * 表现就是点端以后面板切不过去、左栏停在骨架。
+     * @returns `layout` 服务，未就绪时是 `null`
+     */
+    function layoutOf() {
+      if (layoutPort === null && layoutGetter !== null) layoutPort = layoutGetter() ?? null
+      return layoutPort
+    }
+    /**
+     * 切主面板：服务没就绪或这个端的 `main` 还没注册时，隔 300ms 再试，最多三次。
+     * 只靠一次 `selectPanel` 的话，热更新后那一下没成，左栏就会永久停在骨架。
+     * @param key - 目标面板 key
+     * @param attempt - 已重试的次数
+     * @returns 是否已经切过去
+     */
+    function selectPanelWhenReady(key, attempt = 0) {
+      const port = layoutOf()
+      if (port !== null) {
+        try {
+          port.selectPanel(key)
+          return true
+        } catch {
+          /* 这个端的主面板还没注册：等重试那一轮。 */
+        }
+      }
+      if (attempt >= 6) return false
+      globalThis.setTimeout(() => { selectPanelWhenReady(key, attempt + 1) }, 300)
+      return false
+    }
     /**
      * 左栏入口的 order 基数：`sidebar.panellist` 按 order 升序、同值按注册顺序，
      * 原生入口只用到 0/10 这种小值，所以给本插件一个远离它们的大基数 ——
@@ -4237,14 +4270,8 @@ const markdownLabels = {
         setActivePeer('')
         setSessions([])
         setOpenSession(null)
-        setSessionQuery('')
-        if (layoutPort !== null) {
-          try {
-            layoutPort.selectPanel(PANEL_ID)
-          } catch {
-            /* 主面板没注册时（例如插件刚被卸载）就算了，这里只是修一下高亮。 */
-          }
-        }
+        /** 这里只是修一下主面板高亮，切不过去也不该拦着后面的事。 */
+        selectPanelWhenReady(PANEL_ID)
       }
 
       /**
@@ -9803,13 +9830,7 @@ const markdownLabels = {
        * 无条件把主面板切到这个端：不看当前停在哪个界面、也不先判断它是不是已经在显示。
        * 切面板失败时什么都不做也不退到节点列表——进会话的意图已记下，等它挂载时消费。
        */
-      if (layoutPort !== null) {
-        try {
-          layoutPort.selectPanel(key)
-        } catch {
-          /* 这个端的主面板还没注册：意图留存，挂载时补上。 */
-        }
-      }
+      selectPanelWhenReady(key)
       /** 不再停在这端的详情页：由该端主面板解析成具体会话（最后打开过 → 第一条 → 新建）。 */
       requestPeerEntry(key)
       return true
@@ -9824,7 +9845,8 @@ const markdownLabels = {
         WORKSPACE_DISPOSE = null
       }
       /** 主体的导航服务：回到节点列表时把主面板选中改回「远程端」，否则高亮还留在刚才那个节点行上。 */
-      layoutPort = ctx.get('layout') ?? null
+      layoutGetter = () => ctx.get('layout') ?? null
+      layoutPort = layoutGetter()
       const api = {
         async call(endpoint, payload) {
           const connection = ctx.get('connection')
@@ -9995,16 +10017,8 @@ const markdownLabels = {
       const switchToPeer = (peerId) => {
         SIDEBAR_PEER_ID = peerId
         const key = peerId === '' ? LOCAL_PANEL_ID : `${PANEL_ID}:${peerId}`
-        if (layoutPort === null) {
+        if (selectPanelWhenReady(key) === false && layoutOf() === null) {
           reportClientFailure(api, 'switch-panel', new Error('layout 服务未就绪'))
-        } else {
-          try {
-            layoutPort.selectPanel(key)
-          } catch (failure) {
-            /** 切不过去时左栏会停在骨架：把目标 key 与在册的 main key 一起留下，便于定位。 */
-            const registered = ctx.slots.entries('main').map((entry) => String(entry.options.key ?? '(none)'))
-            reportClientFailure(api, 'switch-panel', new Error(`${String(failure?.message ?? failure)} | want=${key} | main=[${registered.join(',')}]`))
-          }
         }
         applySidebarPeer()
         /** 从底部切换器进端，和点左栏整行是一个意思：落到这个端的一条会话，不是端详情页。 */
@@ -10039,11 +10053,11 @@ const markdownLabels = {
         name: 'sidebar.footer.action',
         id: 'remote-peers-switch',
         order: 100,
-      }, (props) => h(PeerSwitcherRow, { wide: props?.wide, layout: layoutPort })))
+      }, (props) => h(PeerSwitcherRow, { wide: props?.wide, layout: layoutOf() })))
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
         id: 'remote-peers-switch',
-      }, () => h(PeerSwitcherOverlay, { layout: layoutPort })))
+      }, () => h(PeerSwitcherOverlay, { layout: layoutOf() })))
       /** 侧栏「工作区」头的视图选项菜单：与上面的切换器同处覆盖层，位置也各自贴自己的按钮。 */
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
@@ -10058,7 +10072,7 @@ const markdownLabels = {
        * `register` 报「槽位还没声明」就等下一次变化再试，`inject` 那次只当补一次。
        */
       const watchPanel = (run) => {
-        const info = layoutPort?.panelInfo
+        const info = layoutOf()?.panelInfo
         if (info === undefined || info === null || typeof info.subscribe !== 'function') return () => {}
         const off = info.subscribe(() => run())
         return typeof off === 'function' ? off : () => {}
@@ -10078,7 +10092,7 @@ const markdownLabels = {
           }, (props) => h(PeerSidebar, {
             wide: props?.wide,
             expandSidebar: props?.expandSidebar,
-            layout: layoutPort,
+            layout: layoutOf(),
             api,
           }))
         } catch (failure) {
@@ -10097,7 +10111,7 @@ const markdownLabels = {
        * 主面板都是会话面板，左栏仍该是那个端的树；等「本机端」或别的入口把它显式清掉。
        */
       const syncWorkspaces = () => {
-        const activeId = activePanelIdOf(layoutPort)
+        const activeId = activePanelIdOf(layoutOf())
         const listedPeer = peerIdOfPanelId(activeId)
         if (listedPeer !== '') SIDEBAR_PEER_ID = listedPeer
         else if (activeId !== '' && activeId !== LOCAL_PANEL_ID) SIDEBAR_PEER_ID = ''
@@ -10122,9 +10136,11 @@ const markdownLabels = {
         pinStore.ids = new Set(Array.isArray(pins?.pinned) ? pins.pinned : [])
         syncPeers(list?.peers ?? [], state?.active)
       }).catch(() => {})
+      /** 这一步就是上面那个「热更新窗口期」的探针：服务没就绪时记一笔，之后每次用到都会再取。 */
+      if (layoutPort === null) reportClientFailure(api, 'layout-late', new Error('apply 时 layout 服务还没就绪'))
     }
 
-    const inject = ['slots']
+    const inject = ['slots', 'layout']
 
     exports.name = 'remote-peers'
     exports.inject = inject

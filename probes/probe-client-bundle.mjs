@@ -50,7 +50,7 @@ const exportsObject = captured?.factory((name) => {
   throw new Error(`unexpected require: ${name}`)
 })
 equal('name', exportsObject?.name, 'remote-peers')
-check('inject 是 Client 面的 slots', exportsObject?.inject?.join(',') === 'slots')
+check('inject 是 Client 面的 slots 与 layout', exportsObject?.inject?.join(',') === 'slots,layout')
 equal('apply 是函数', typeof exportsObject?.apply, 'function')
 
 // 首屏不内联渲染库：这几个标记只该出现在 vendor/ 与 asset 路由那一侧。
