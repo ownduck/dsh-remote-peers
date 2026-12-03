@@ -185,11 +185,9 @@ export const styles = {
   th: { textAlign: 'left', fontWeight: 500, opacity: 0.6, padding: '6px 8px', borderBottom: '1px solid var(--dsh-border, #e5e5e5)' },
   td: { padding: '6px 8px', borderBottom: '1px solid var(--dsh-border-weak, #f0f0f0)' },
   /* 会话树（照原生左栏「工作区 → 会话」的形状：文件夹行 + 缩进会话行 + 右侧相对时间） */
-  sessionTree: { display: 'flex', flexDirection: 'column', gap: 1 },
   /* 图标 SVG 的公共外形：16 视图框、lex:none、随文字色（50 处重复的 prop 对象收敛到这里） */
   iconBox: { viewBox: '0 0 16 16', style: { flex: 'none', display: 'block', color: 'inherit' } },
   /* 行本体：原生 `.projectRow`/`.sessionRow` —— 32px、0 8px、md 圆角、gap 6 */
-  sessionTreeRow: { display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 32, margin: 0, padding: '0 8px', border: 0, borderRadius: 'var(--dsw-radius-md, 8px)', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
   /* 前导槽：原生 `.slot` —— 16×20 居中，常态放文件夹图标，hover 换成实心三角（`.projectRow:hover` 的 folder/chevron 互换） */
   treeLeadSlot: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 20, color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
   sessionTreeLabel: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', fontSize: 14, lineHeight: '20px', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
@@ -200,7 +198,6 @@ export const styles = {
   /* 会话行右侧的常驻时间：原生 `.time { font-size: 10px; line-height: 16px; margin-inline-end: -1px }` */
   sessionTreeTime: { flex: 'none', fontSize: 10, lineHeight: '16px', marginRight: -1, color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
   /* 行内「⋯」字形：原生用的是 16px 图标，这里用等大的省略号字符版 */
-  sessionTreeEllipsis: { fontSize: 15, lineHeight: 1, letterSpacing: 1 },
   /* 会话水位溢出钮：原生 `.sessionOverflowButton` —— 28 高、12 号 tertiary 文字、无底色、左对齐 */
   sessionOverflow: {
     width: '100%', height: 28, border: 'none', borderRadius: 6, background: 'transparent',
@@ -214,7 +211,6 @@ export const styles = {
   /* 会话行常态右位：原生 `.rowResting` —— 20 高、gap 6；display 交给 CSS 的 `[data-rp-resting]` */
   sessionTreeResting: { flex: 'none', alignItems: 'center', height: 20, gap: 6 },
   /* 工作区 ⋯ 菜单：原生 Menu `.list` —— 4 内距、144~360 宽、lg 圆角、prominent 阴影 */
-  wsMenu: { position: 'fixed', zIndex: 1100, boxSizing: 'border-box', padding: 4, minWidth: 144, maxWidth: 360, borderRadius: 'var(--dsw-radius-lg, 10px)', background: 'var(--dsw-menu-surface-fill, rgba(252,253,254,0.7))', backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: T.elevationProminent },
   menuIconSlot: { display: 'inline-flex', flex: 'none', width: 14, justifyContent: 'center', color: 'inherit' },
   /* 重命名对话框：原生 Modal `.dialog`（380 宽、20 gap、底部 24）+ WorkspaceBrowser `.renameInput` */
   renameDialog: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 20, width: 'min(380px, 100%)', padding: '0 0 24px', overflow: 'hidden', borderRadius: 'var(--dsw-radius-panel, 12px)', background: 'var(--dsw-alias-bg-layer-2, #fff)', boxShadow: T.elevationProminent },
@@ -223,7 +219,6 @@ export const styles = {
   /* 面包屑的可点段：文字 + 下拉箭头，hover 浮出底色（原生 `.crumb`） */
   crumbButton: { display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 220, padding: '4px 6px 4px 8px', border: 'none', borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent', color: T.sec, cursor: 'pointer', font: 'inherit', fontSize: 14, lineHeight: '20px' },
   crumbLabel: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  crumbCaret: { flex: 'none', display: 'inline-flex', color: T.ter },
   /* 面包屑分隔符：原生 `.crumbSep` —— 14px caption 灰 */
   crumbSep: { flex: 'none', padding: '0 2px', fontSize: 14, lineHeight: '20px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
   // ── 会话页（照原生版式：通栏正文 + 右侧用户气泡 + 药丸输入框） ──
@@ -479,19 +474,7 @@ scrollbarGutter: 'stable',
   /* 「显示文件位置」菜单：同 Menu 卡片规格，浮在卡片之上（卡片自身 overflow:hidden，所以要 fixed 定位） */
   pathMenu: { position: 'fixed', zIndex: 220, boxSizing: 'border-box', padding: 4, minWidth: 188, borderRadius: T.radiusLg10, background: 'var(--dsw-menu-surface-fill, rgba(252,253,254,0.7))', backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: 'var(--dsw-elevation-prominent, 0.5px 0 0 0 var(--dsw-alias-border-l1, #ececec), 0 12px 32px rgba(0,0,0,0.16))' },
   pathMenuItem: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', minHeight: 34, padding: '6px 8px', border: 'none', borderRadius: T.radiusMd, background: 'transparent', color: T.pri, cursor: 'pointer', fontSize: 13, lineHeight: '20px', textAlign: 'left' },
-  /* 「视图选项」浮层里的分段标题、图标、勾选（与原生左栏那张菜单同规格） */
-  viewMenuHead: { padding: '6px 10px 4px', fontSize: 12, lineHeight: '18px', color: T.ter },
-  viewMenuIcon: { display: 'inline-flex', flex: 'none', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-menu-icon, #6f7377)' },
-  viewMenuCheck: { display: 'inline-flex', flex: 'none', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-label-primary, #1f2329)' },
   viewMenuDivider: { height: 0.5, margin: '4px 6px', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
-  /* 卡片标题右侧的图标钮：28×28，hover/激活给浅底（原生 `.tool` 同款） */
-  ghostIconTool: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: 28, height: 28, padding: 0, border: 0, borderRadius: 6, background: 'transparent', color: T.sec, cursor: 'pointer' },
-  ghostIconToolActive: { background: 'var(--dsw-alias-interactive-bg-hover, #f2f3f5)', color: T.pri },
-  /* 会话搜索输入框：就地占工具条一段 240px / 28px 的方框（搜索图标 + 输入 + 清除） */
-  sessionSearchField: { display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none', width: 240, height: 28, padding: '0 6px 0 8px', borderRadius: 8, border: '0.5px solid var(--dsw-alias-border-l2, #e3e4e6)', background: 'var(--dsw-alias-bg-base, #fff)' },
-  sessionSearchIcon: { display: 'inline-flex', flex: 'none', color: T.ter },
-  sessionSearchInput: { flex: 1, minWidth: 0, height: 26, padding: 0, border: 0, outline: 'none', background: 'transparent', color: T.pri, fontSize: 13, lineHeight: '20px', fontFamily: 'inherit' },
-  sessionSearchClear: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: 20, height: 20, padding: 0, border: 0, borderRadius: 4, background: 'transparent', color: T.ter, cursor: 'pointer' },
   /* 远程端主界面头部：一行放下返回、标题、地址与「会话 / 访问」标签 */
   peerPageHeader: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 12, minWidth: 0 },
   /* 头部每一行：返回胶囊 + 端名 + 地址在上一行，标签条单独下一行。 */
@@ -506,9 +489,6 @@ scrollbarGutter: 'stable',
   peerTabOff: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary, #4b5563)', borderRadius: 7, padding: '5px 16px', cursor: 'pointer', fontSize: 13, fontWeight: 500 },
   /** 会话卡首行左侧的「当前视图」说明（端名与「会话」在页头，不再重复）。 */
   /** 会话卡首行的分组说明：照主体 `WorkspaceBrowser.module.css` 的 `.sectionLabel` 排（13px、次级色、单行、限宽 45%）。 */
-  groupLabel: { flex: 'none', maxWidth: '45%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, fontWeight: 500, color: T.sec, lineHeight: '20px' },
-  /** 照主体 `.sectionHeader`：高 36、gap 4、标题在左、动作贴右。 */
-  sectionHeader: { display: 'flex', alignItems: 'center', gap: 4, minHeight: 36, flexWrap: 'nowrap' },
   /* 卡片图标按钮的深色 tooltip（原生 hover 提示同款） */
   tooltipBox: { position: 'fixed', zIndex: 240, transform: 'translateX(-50%)', padding: '6px 10px', borderRadius: 6, background: 'rgba(28,28,30,0.92)', color: '#fff', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', pointerEvents: 'none' },
   /* 路径信息正文：对端原路径 + 解析后的绝对路径，两块等宽文本 */
@@ -1007,7 +987,6 @@ scrollbarGutter: 'stable',
   switchItem: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.pri, font: 'inherit', fontSize: 13, lineHeight: '20px', textAlign: 'left', cursor: 'pointer' },
   switchItemName: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   switchItemCheck: { flex: 'none', display: 'inline-flex', color: T.pri },
-  switchItemDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary, #3ba55d)' },
   switchDivider: { height: 0.5, margin: '4px 0', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
   /* 视图选项菜单：分组小标题与项内图标槽（原生 Menu 的 dense 一档） */
   viewLabel: { padding: '4px 8px 2px', fontSize: 11, lineHeight: '16px', color: T.ter },

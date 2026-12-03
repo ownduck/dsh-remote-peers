@@ -77,8 +77,6 @@ const PROCESS_ROW_ICONS = {
       return btoa(binary)
     }
 
-    /** 一个工作区默认露出的会话行数，其余折在「展开其余 N 个会话」一行里（原生 `SESSION_WATERMARK_BASE`）。 */
-    const SESSION_WATERMARK_BASE = 5
     /** 刚点过取消的本地 key → 时间戳：Host 清理有延迟，这段时间内不把任务贴回来。 */
     const CANCELLING = new Map()
     /** `<peerId>:<对端路径>` → 本机是否已有副本（「显示文件位置」据此决定是否可点、要不要置灰）。 */
@@ -803,22 +801,11 @@ const markdownLabels = {
       const [archivedIds, setArchivedIds] = useState([])
       /** 置顶集合（原生 `WorkspaceBaseline.pinnedSessionIds`，最近的在前）。 */
       const [pinnedIds, setPinnedIds] = useState([])
-      /** 会话列表的视图选项：分组方式 `workspace`（按工作区）| `tree`（按工作区树）| `list`（单列表）。 */
-      const [groupMode, setGroupMode] = useState('workspace')
-      /** 筛选会话：`hide` 隐藏已归档（默认）| `all` 全部对话 | `only` 仅显示已归档。 */
-      const [archiveFilter, setArchiveFilter] = useState('hide')
-      /** 会话搜索：开关 + 关键词（原生「搜索会话名称」输入框）。 */
-      const [sessionSearchOpen, setSessionSearchOpen] = useState(false)
-      const [sessionQuery, setSessionQuery] = useState('')
-      /** 「视图选项」浮层：`{ top, right }`，null 表示关闭。 */
-      const [viewMenu, setViewMenu] = useState(null)
       /**
        * 远程端页面的去向：`null` 跟随宿主注入的 `focusPeer`；`'list'` 回到远程端列表；
        * 其他值是本地点「进入」后要看的那个他端 id。
        */
       const [focusNav, setFocusNav] = useState(null)
-      /** 会话树的折叠状态：key 不存在即展开（默认看得到会话）。 */
-      const [sessionTreeOpen, setSessionTreeOpen] = useState({})
       /** present 卡片上要显示的对端文件大小：`<peerId>:<绝对路径>` → 字节数。 */
       const [fileSizes, setFileSizes] = useState({})
       /**
@@ -840,16 +827,6 @@ const markdownLabels = {
       const downloadPeerRef = useRef(null)
       /** 正在为哪个工作区建新会话（工作区 id），空串表示没有在飞。 */
       const [creatingIn, setCreatingIn] = useState('')
-      /** 打开的工作区 ⋯ 菜单：`{ workspaceId, title, top, left }`，null 表示关着。 */
-      const [wsMenu, setWsMenu] = useState(null)
-      /** 打开的会话行 ⋯ 菜单：`{ sessionId, title, top, left }`，null 表示关着。 */
-      const [sessionMenu, setSessionMenu] = useState(null)
-      /** 各工作区的会话水位：`{ [groupKey]: 露出条数 }`；缺省按 `SESSION_WATERMARK_BASE`，`Infinity` 表示全展开。 */
-      const [sessionMarks, setSessionMarks] = useState({})
-      /** 重命名工作区对话框：`{ workspaceId, title }`（title 是确认时的基线，不是草稿）。 */
-      const [renameAsk, setRenameAsk] = useState(null)
-      /** 重命名会话对话框：`{ sessionId, title }`（与工作区共用草稿/忙碌/错误三个状态）。 */
-      const [sessionRenameAsk, setSessionRenameAsk] = useState(null)
       const [renameDraft, setRenameDraft] = useState('')
       const [renaming, setRenaming] = useState(false)
       const [renameError, setRenameError] = useState('')
@@ -1256,6 +1233,14 @@ const markdownLabels = {
       const call = injected.api.call
       /** 网关密钥的最新值：SSE 请求头要用它，闭包里可能拿到旧 state。 */
       const tokenRef = useRef('')
+      /**
+       * 把 `status` / `token/reset` 回包里的密钥写回 ref：`token` 不是字符串就按「没有密钥」，
+       * 免得旧值留在 ref 里让后续请求带一条过期头。
+       * @param next - 网关回包
+       */
+      function takeToken(next) {
+        tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+      }
 
       /**
        * 一次转发调用走本机网关的 HTTP 出口（不经浏览器 RPC 通道）：大页历史在这里不会被体积上限截断。
@@ -1279,7 +1264,7 @@ const markdownLabels = {
         if (tokenRef.current === '') {
           try {
             const next = await call('status')
-            tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+            takeToken(next)
           } catch {
             /* 取不到密钥时照旧发请求，失败由调用方 catch 呈现 */
           }
@@ -1315,7 +1300,7 @@ const markdownLabels = {
           const next = await call('status')
           setStatus(next)
           setMode(next?.active === 'lan' || next?.active === 'gateway' ? next.active : '')
-          tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+          takeToken(next)
           const list = await call('peers/list')
           setPeers(list.peers ?? [])
           if (typeof onPeersChanged === 'function') onPeersChanged(list.peers ?? [], next?.active)
@@ -1597,9 +1582,6 @@ const markdownLabels = {
 
       /** 浮层（卡片 caret 菜单、「本轮用量」、「底部统计」）点空白或按 Esc 关闭。 */
       useDismiss(pathMenu !== null, () => setPathMenu(null))
-      useDismissOutside(wsMenu !== null, () => setWsMenu(null))
-      useDismissOutside(sessionMenu !== null, () => setSessionMenu(null))
-      useDismissOutside(viewMenu !== null, () => setViewMenu(null))
       useDismissOutside(usageDialog !== null, () => setUsageDialog(null))
       useDismissOutside(statDialog !== null, () => setStatDialog(null))
 
@@ -2164,122 +2146,6 @@ const markdownLabels = {
       }, [activePeer, call, creatingIn, loadSessions, openRemoteSession])
 
       /** 打开重命名工作区对话框：草稿预填当前名字（原生 Modal 里全选待改）。 */
-      const openRenameAsk = useCallback((workspaceId, title) => {
-        setWsMenu(null)
-        setRenameAsk({ workspaceId, title })
-        setRenameDraft(title)
-        setRenameError('')
-      }, [])
-
-      const closeRename = useCallback(() => {
-        if (renaming) return
-        setRenameAsk(null)
-        setRenameDraft('')
-        setRenameError('')
-      }, [renaming])
-
-      /** 提交重命名：`workspace/rename` 只改标题，成功后就地替换列表里的那一行（工作区流也会推 upsert）。 */
-      const confirmRename = useCallback(async () => {
-        if (renameAsk === null || renaming) return
-        const title = renameDraft.trim()
-        if (title === '' || title === renameAsk.title) return
-        setRenaming(true)
-        setRenameError('')
-        try {
-          const result = await call('proxy', {
-            id: activePeer,
-            method: 'workspace/rename',
-            payload: { args: { request: { workspaceId: renameAsk.workspaceId, title } } },
-          })
-          const envelope = envelopeOf(result, '节点没能重命名工作区')
-          const workspace = envelope.value?.workspace
-          if (workspace?.workspaceId !== undefined) {
-            setWorkspaces((previous) => previous.map((item) => (item.workspaceId === workspace.workspaceId ? workspace : item)))
-          }
-          setRenameAsk(null)
-          setRenameDraft('')
-        } catch (failure) {
-          setRenameError(errorText(failure))
-        } finally {
-          setRenaming(false)
-        }
-      }, [activePeer, call, renameAsk, renameDraft, renaming])
-
-      /** 打开重命名会话对话框：草稿预填当前标题（原生 `rename.session.title` 那道 Modal）。 */
-      const openSessionRename = useCallback((sessionId, title) => {
-        setSessionMenu(null)
-        setSessionRenameAsk({ sessionId, title })
-        setRenameDraft(title)
-        setRenameError('')
-      }, [])
-
-      const closeSessionRename = useCallback(() => {
-        if (renaming) return
-        setSessionRenameAsk(null)
-        setRenameDraft('')
-        setRenameError('')
-      }, [renaming])
-
-      /** 提交会话重命名：`session/rename` 只改标题，成功后就地替换列表里那一行。 */
-      const confirmSessionRename = useCallback(async () => {
-        if (sessionRenameAsk === null || renaming) return
-        const title = renameDraft.trim()
-        if (title === '' || title === sessionRenameAsk.title) return
-        setRenaming(true)
-        setRenameError('')
-        try {
-          const result = await call('proxy', {
-            id: activePeer,
-            method: 'session/rename',
-            payload: { args: { request: { sessionId: sessionRenameAsk.sessionId, title } } },
-          })
-          envelopeOf(result, '节点没能重命名会话')
-          setSessions((previous) => previous.map((item) => (
-            String(item.sessionId) === String(sessionRenameAsk.sessionId) ? { ...item, title } : item
-          )))
-          setSessionRenameAsk(null)
-          setRenameDraft('')
-        } catch (failure) {
-          setRenameError(errorText(failure))
-        } finally {
-          setRenaming(false)
-        }
-      }, [activePeer, call, renameDraft, renaming, sessionRenameAsk])
-
-      /** 复制会话 ID（原生 `menu.sessionId`）：剪贴板写失败按复制失败回执。 */
-      const copySessionIdText = useCallback((sessionId) => {
-        const text = String(sessionId)
-        if (typeof navigator?.clipboard?.writeText !== 'function') {
-          notice('复制失败，请重试', false)
-          return
-        }
-        navigator.clipboard.writeText(text).then(
-          () => notice('Session ID 已复制', true),
-          () => notice('复制失败，请重试', false),
-        )
-      }, [notice])
-
-      /**
-       * 会话两种集合状态的切换（原生 `PinSession.tsx` / `ArchiveSession.tsx` 的按钮行为）：
-       * 调 `workspace/pinSession|unpinSession|archiveSession|unarchiveSession`，回包是完整集合，整体替换即可。
-       */
-      const toggleSessionFlag = useCallback(async (method, field, sessionId) => {
-        try {
-          const result = await call('proxy', {
-            id: activePeer,
-            method,
-            payload: { args: { request: { sessionId } } },
-          })
-          const envelope = envelopeOf(result, '节点没能更新会话状态')
-          const next = envelope.value?.[field]
-          if (Array.isArray(next)) {
-            if (field === 'pinnedSessionIds') setPinnedIds(next)
-            else setArchivedIds(next)
-          }
-        } catch (failure) {
-          setError(errorText(failure))
-        }
-      }, [activePeer, call])
 
       /**
        * 执行一条斜杠命令（走宿主 `commands/execute`，与原生 composer 一致）。
@@ -2377,7 +2243,7 @@ const markdownLabels = {
         if (tokenRef.current === '') {
           try {
             const next = await call('status')
-            tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+            takeToken(next)
           } catch {
             /* 取不到就按无密钥发，401 由下面的提示呈现 */
           }
@@ -2619,7 +2485,7 @@ const markdownLabels = {
         try {
           const next = await call('token/reset')
           setStatus(next)
-          tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+          takeToken(next)
           setTokenVisible(true)
           setError('')
         } catch (failure) {
@@ -3105,7 +2971,7 @@ const markdownLabels = {
         /** 列表顺序第一条：树是按工作区成员顺序排的，所以先看第一个工作区的第一条可见会话。 */
         let first = ''
         for (const workspace of workspaces) {
-          const hit = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
+          const hit = sessionIdsOf(workspace)
             .map(String)
             .find((candidate) => usable.some((session) => String(session.sessionId) === candidate))
           if (hit !== undefined) {
@@ -3727,15 +3593,26 @@ const markdownLabels = {
               ),
               renderPreviewPane(),
             )
-          : (activePeer === '' || isFocused === false || screenView ? null : renderRemoteSessions()),
-        renderViewMenu(),
-        wsMenu === null ? null : renderWorkspaceMenu(),
-        sessionMenu === null ? null : renderSessionMenu(),
-        renameAsk === null ? null : renderRenameDialog(),
-        sessionRenameAsk === null ? null : renderSessionRenameDialog(),
+          : null,
         noteAsk === null ? null : renderPeerNoteDialog(),
         iconHint === null ? null : renderIconHint(),
       )
+
+      /** 图标钮的原生深色 tooltip：贴按钮下缘居中，靠窗右缘时自动夹回视口内。 */
+      function renderIconHint() {
+        return h('div', {
+          key: `hint-${iconHint.key}`,
+          style: { ...styles.iconTooltip, top: iconHint.top, left: iconHint.left },
+          ref: (element) => {
+            if (element === null) return
+            const half = element.offsetWidth / 2
+            const min = half + 12
+            const max = Math.max(min, window.innerWidth - half - 12)
+            const clamped = Math.min(Math.max(iconHint.left, min), max)
+            if (Math.abs(clamped - iconHint.left) > 0.5) element.style.left = `${clamped}px`
+          },
+        }, h('span', null, iconHint.label))
+      }
 
       /** 重置共享密钥的确认框：重置即刻换新密钥，已登记本机的他端会连不上。 */
       function renderTokenResetDialog() {
@@ -4342,360 +4219,6 @@ const markdownLabels = {
         })
       }
 
-      /** 相对时间（原生左栏口径：刚刚 / N分钟 / N小时 / N天，超一周给日期）。 */
-      function relativeTimeText(value) {
-        if (value === 0 || value === '' || value === null || value === undefined) return ''
-        const stamp = typeof value === 'number' ? value : Date.parse(String(value))
-        if (!Number.isFinite(stamp)) return ''
-        const diff = Date.now() - stamp
-        if (diff < 60_000) return '刚刚'
-        if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分钟`
-        if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}小时`
-        if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}天`
-        return new Date(stamp).toLocaleDateString()
-      }
-      /**
-       * 树行的通用外壳：缩进按层级、右侧列固定不挤。行本体是 div（行内还要放按钮，
-       * 原生这两层也是 div + role=button），键盘 Enter/Space 与点击同效。
-       * hover 外观（底色、动作列/常态列的互换、文件夹/三角的互换）全走 CSS 的 `:hover`，
-       * 这里只挂 `data-rp-row`（及 `data-rp-open`）让样式表选中。
-       */
-      function treeRowShell(key, depth, body, onClick, title, attrs = {}) {
-        return h('div', {
-          key,
-          role: 'button',
-          tabIndex: 0,
-          // 只留 aria-label：`title` 会冒出浏览器原生提示条，和行内按钮的自绘 tooltip 打架
-          'aria-label': title,
-          ...attrs,
-          style: { ...styles.sessionTreeRow, paddingLeft: 8 + depth * 16 },
-          onClick,
-          onKeyDown: (event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return
-            event.preventDefault()
-            onClick()
-          },
-        }, body)
-      }
-
-      /** 工作区行：chevron + 文件夹图标 + 名字，点击折叠/展开；右侧是「⋯ + 新会话」两枚图标钮。
-          原生 `.projectRow` 只有 folder/chevron/名字与动作，不显示数量/时间（`.rowResting`/`.rowActions` 互换）。 */
-      function renderTreeFolder(key, depth, label, workspaceId) {
-        const open = sessionTreeOpen[key] !== false
-        // 菜单开着的那一行保持展开态外观（原生 `.projectRow.menuOpen` 让 `.rowActions` 一直显示）
-        const menuOpen = wsMenu !== null && wsMenu.workspaceId === workspaceId
-        const busy = workspaceId !== undefined && creatingIn === workspaceId
-        const actions = workspaceId !== undefined
-          ? [h('div', { key: 'actions', style: styles.sessionTreeActions, 'data-rp-actions': '' },
-                  h('button', {
-                    key: 'menu',
-                    type: 'button',
-                    'aria-label': '更多',
-                    'data-rp-anchor': '',
-                    style: styles.sessionTreeAction,
-                    onMouseEnter: (event) => {
-                      event.currentTarget.style.color = T.pri
-                      showHint(`menu:${key}`, '更多', event)
-                    },
-                    onMouseLeave: (event) => {
-                      event.currentTarget.style.color = ''
-                      hideHint(`menu:${key}`)
-                    },
-                    onClick: (event) => {
-                      // 别冒泡到行本身（那会折叠/展开）
-                      event.stopPropagation()
-                      hideHint(`menu:${key}`)
-                      if (wsMenu !== null && wsMenu.workspaceId === workspaceId) {
-                        setWsMenu(null)
-                        return
-                      }
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      setSessionMenu(null)
-                      setWsMenu({ workspaceId, title: label, top: clampMenuTop(rect), left: clampMenuLeft(rect.left) })
-                    },
-                  }, h('span', { style: styles.sessionTreeEllipsis }, '⋯')),
-                  h('button', {
-                    key: 'new',
-                    type: 'button',
-                    'aria-label': '新会话',
-                    style: busy ? { ...styles.sessionTreeAction, cursor: 'default' } : styles.sessionTreeAction,
-                    disabled: busy,
-                    onMouseEnter: (event) => {
-                      event.currentTarget.style.color = T.pri
-                      showHint(`new:${key}`, '新会话', event)
-                    },
-                    onMouseLeave: (event) => {
-                      event.currentTarget.style.color = ''
-                      hideHint(`new:${key}`)
-                    },
-                    onFocus: (event) => showHint(`new:${key}`, '新会话', event),
-                    onBlur: () => hideHint(`new:${key}`),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      void createSessionIn(workspaceId)
-                    },
-                  }, busy ? spinnerGlyph(12) : newChatGlyph(14)),
-                )]
-          : []
-        return treeRowShell(key, depth,
-          [
-            // 原生 `.slot`：常态是文件夹，hover 换成实心三角（`.folder`/`.chevron` 在 CSS 里 display 互换）
-            h('span', { key: 'lead', style: styles.treeLeadSlot },
-              h('span', { key: 'folder', 'data-rp-folder-icon': '' }, navFolderGlyph(open)),
-              h('span', { key: 'chevron', 'data-rp-chevron': '' }, triangleFillGlyph(open))),
-            h('span', { key: 'label', style: styles.sessionTreeLabel }, label),
-            ...actions,
-          ],
-          () => setSessionTreeOpen((previous) => ({ ...previous, [key]: previous[key] === false })),
-          label,
-          menuOpen ? { 'data-rp-row': 'folder', 'data-rp-open': 'true' } : { 'data-rp-row': 'folder' },
-        )
-      }
-
-      /**
-       * 会话行：常态右侧是「相对时间 +（置顶时的）静态图钉」，hover 换成「⋯ + 归档 + 置顶」三枚图标钮
-       * —— 原生 `rowActions`（`contextMenu.button` 在前，`rowQuickActions` 里归档再置顶）。
-       * 已归档行留在原位、不带前导标记、只把标题降一档灰；置顶钮在归档行不渲染（`PinSession` 的 `if (archived) return null`）。
-       * 两侧同时挂在 DOM 里，由 CSS `:hover` 决定谁显示 —— 行被移除后浏览器会把 hover 交给下一行。
-       * 标题双击进重命名（原生 `SessionNodeItem` 的 `renameArmed` + `onDoubleClick`）。
-       */
-      function renderTreeSession(session, depth) {
-        const key = `s:${session.sessionId}`
-        const pinned = pinnedIds.map(String).includes(String(session.sessionId))
-        const archived = archivedIds.map(String).includes(String(session.sessionId))
-        const menuOpen = sessionMenu !== null && String(sessionMenu.sessionId) === String(session.sessionId)
-        const iconButton = (id, label, glyph, onClick) => h('button', {
-          key: id,
-          type: 'button',
-          'aria-label': label,
-          style: styles.sessionTreeAction,
-          onMouseEnter: (event) => {
-            event.currentTarget.style.color = T.pri
-            showHint(`${id}:${key}`, label, event)
-          },
-          onMouseLeave: (event) => {
-            event.currentTarget.style.color = ''
-            hideHint(`${id}:${key}`)
-          },
-          onClick: (event) => {
-            event.stopPropagation()
-            hideHint(`${id}:${key}`)
-            onClick(event)
-          },
-        }, glyph)
-        const actions = h('div', { key: 'actions', style: styles.sessionTreeActions, 'data-rp-actions': '' },
-          iconButton('menu', '更多', h('span', { style: styles.sessionTreeEllipsis }, '⋯'), (event) => {
-            if (menuOpen) {
-              setSessionMenu(null)
-              return
-            }
-            const rect = event.currentTarget.getBoundingClientRect()
-            setSessionMenu({
-              sessionId: session.sessionId,
-              title: sessionTitle(session),
-              top: clampMenuTop(rect, 168),
-              left: clampMenuLeft(rect.left),
-            })
-          }),
-          iconButton('archive', archived ? '取消归档' : '归档会话', archiveGlyph(14),
-            () => void toggleSessionFlag(archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession', 'archivedSessionIds', session.sessionId)),
-          archived ? null : iconButton('pin', pinned ? '取消置顶' : '置顶会话', pinGlyph(14, pinned),
-            () => void toggleSessionFlag(pinned ? 'workspace/unpinSession' : 'workspace/pinSession', 'pinnedSessionIds', session.sessionId)))
-        return treeRowShell(key, depth,
-          [
-            h('span', {
-              key: 'label',
-              style: archived ? { ...styles.sessionTreeLabel, ...styles.sessionTreeLabelArchived } : styles.sessionTreeLabel,
-              onDoubleClick: (event) => {
-                event.stopPropagation()
-                openSessionRename(session.sessionId, sessionTitle(session))
-              },
-            }, sessionTitle(session)),
-            actions,
-            h('span', { key: 'resting', style: styles.sessionTreeResting, 'data-rp-resting': '' },
-              h('span', { key: 'time', style: styles.sessionTreeTime }, relativeTimeText(session.updatedAt)),
-              pinned && !archived
-                ? h('span', { key: 'pin', style: styles.sessionTreePin, 'aria-label': '已置顶', role: 'img' }, pinGlyph(14, true))
-                : null),
-          ],
-          () => void openRemoteSession(activePeer, session.sessionId),
-          `${sessionTitle(session)} · ${session.sessionId} · ${session.cwd ?? ''}`,
-          menuOpen ? { 'data-rp-row': 'session', 'data-rp-open': 'true' } : { 'data-rp-row': 'session' },
-        )
-      }
-
-      /** 置顶次序：命中的按下标排前（原生 `sectionMembers` 把 pinned 放在其余之前）。 */
-      function pinRankOf(session) {
-        const index = pinnedIds.map(String).indexOf(String(session.sessionId))
-        return index < 0 ? Number.MAX_SAFE_INTEGER : index
-      }
-
-      /** 会话最近时间（数字或 ISO 都认）。 */
-      function stampOf(row) {
-        const value = row?.updatedAt
-        const stamp = typeof value === 'number' ? value : Date.parse(String(value ?? ''))
-        return Number.isFinite(stamp) ? stamp : 0
-      }
-
-      /** 按视图选项（筛选 + 搜索 + 排序）挑出要显示的会话。 */
-      function visibleSessions() {
-        const archivedSet = new Set(archivedIds.map(String))
-        const keyword = sessionQuery.trim().toLowerCase()
-        const list = sessions.filter((session) => {
-          const archived = archivedSet.has(String(session.sessionId))
-          if (archiveFilter === 'hide' && archived) return false
-          if (archiveFilter === 'only' && !archived) return false
-          // 原生 `sessionVisible`：子代理会话（`origin: 'subagent'`）不进会话树
-          if (session.origin === 'subagent') return false
-          // 原生 tree.ts：未使用过的空会话（blank）只在它自己被选中时可见
-          if (session.blank === true && String(session.sessionId) !== String(openSession)) return false
-          if (keyword === '') return true
-          // 只匹配会话名称（原生「搜索会话名称」）：带上 cwd 会把路径里凑巧含关键词的会话也搜出来
-          return sessionTitleOf(session.sessionId).toLowerCase().includes(keyword)
-        })
-        // 排序：置顶的在前（按置顶次序），其余固定按最近更新（视图选项不再提供排序入口）。
-        list.sort((left, right) => pinRankOf(left) - pinRankOf(right) || stampOf(right) - stampOf(left))
-        return { list: [...list], archivedSet }
-      }
-
-      /** 一组会话行（按当前排序）。 */
-      function sessionRows(rows, depth) {
-        return rows.map((session) => renderTreeSession(session, depth))
-      }
-
-      /** Host 风格的目录归一：Windows 盘符统一成正斜杠、去掉尾斜杠（原生 `folderPath`）。 */
-      function folderPathOf(path) {
-        const value = String(path ?? '')
-        if (value === '') return ''
-        const windows = /^[A-Za-z]:[/\\]/u.test(value) || value.startsWith('\\\\')
-        return (windows ? value.replaceAll('\\', '/') : value).replace(/\/+$/u, '')
-      }
-
-      /** 离它最近的已注册上级工作区（原生 `owningParentFolder`：只认已注册工作区，不拆中间目录）。 */
-      function owningParentOf(workspace, all) {
-        const child = folderPathOf(workspace.path)
-        if (child === '') return undefined
-        let owner
-        let length = -1
-        for (const candidate of all) {
-          if (candidate.workspaceId === workspace.workspaceId) continue
-          const root = folderPathOf(candidate.path)
-          if (root === '' || root.length <= length || child === root) continue
-          if (!child.startsWith(`${root}/`)) continue
-          owner = String(candidate.workspaceId)
-          length = root.length
-        }
-        return owner
-      }
-
-      /** 工作区分组（原生 `groupByWorkspace`）：成员取 `workspace.sessionIds`，置顶的排在本组最前。 */
-      function workspaceGroupsOf(list) {
-        const byId = new Map(list.map((session) => [session.sessionId, session]))
-        const claimed = new Set()
-        const groups = workspaces
-          .map((workspace) => {
-            const rows = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
-              .map((id) => byId.get(id))
-              .filter((session) => session !== undefined)
-            for (const row of rows) claimed.add(row.sessionId)
-            rows.sort((left, right) => pinRankOf(left) - pinRankOf(right))
-            const stored = String(workspace.title ?? workspace.path ?? '')
-            return {
-              key: `ws:${workspace.workspaceId}`,
-              workspaceId: String(workspace.workspaceId),
-              // 原生 `workspaceDisplayTitle`：首次使用的工作区目录名按语言显示成「默认工作区」
-              title: stored === 'default-workspace' ? '默认工作区' : (stored === '' ? '未命名工作区' : stored),
-              parent: owningParentOf(workspace, workspaces),
-              rows,
-            }
-          })
-          // 原生 groupByWorkspace：除「仅看已归档」时无成员跳过外，每个工作区都出一行（空工作区照样显示）
-          .filter((group) => archiveFilter !== 'only' || group.rows.length > 0)
-        const orphans = list.filter((session) => !claimed.has(session.sessionId))
-        return { groups, orphans }
-      }
-
-      /** 工作区行，展开时再挂上它的会话行。超过水位（原生 `SESSION_WATERMARK_BASE = 5`）折成一行「展开其余 N 个会话」。 */
-      function folderRows(group, depth, open) {
-        const rows = [renderTreeFolder(group.key, depth, group.title, group.workspaceId)]
-        if (!open) return rows
-        const limit = sessionMarks[group.key] ?? SESSION_WATERMARK_BASE
-        const shown = group.rows.length > limit ? group.rows.slice(0, limit) : group.rows
-        for (const session of shown) rows.push(renderTreeSession(session, depth + 1))
-        if (group.rows.length <= SESSION_WATERMARK_BASE) return rows
-        const expanded = shown.length === group.rows.length
-        rows.push(h('button', {
-          key: `overflow:${group.key}`,
-          type: 'button',
-          // 与上一层的会话行同一起点：会话行没有前导槽，多出的 22px 会让这行整体右移。
-          style: { ...styles.sessionOverflow, paddingLeft: 8 + (depth + 1) * 16 },
-          'data-row-key': `overflow:${group.key}`,
-          'aria-expanded': expanded,
-          onMouseEnter: (event) => { event.currentTarget.style.color = T.sec },
-          onMouseLeave: (event) => { event.currentTarget.style.color = T.ter },
-          onClick: () => setSessionMarks((previous) => {
-            if (expanded) {
-              const next = { ...previous }
-              delete next[group.key]
-              return next
-            }
-            const remaining = group.rows.length - limit
-            return { ...previous, [group.key]: remaining <= SESSION_WATERMARK_BASE ? Number.POSITIVE_INFINITY : limit + SESSION_WATERMARK_BASE }
-          }),
-        }, expanded ? '收起' : `展开其余 ${group.rows.length - shown.length} 个会话`))
-        return rows
-      }
-
-      /**
-       * 工作区段：`nested` 为假时平铺（原生「按工作区」），为真时按目录包含关系嵌套工作区（原生「按工作区树」
-       * —— 只嵌已注册工作区，不把中间目录拆成行；没有归属的会话单独挂在「未分组」）。
-       */
-      function renderWorkspaceSection(groups, orphans, nested) {
-        const orphan = orphans.length > 0
-          ? { key: 'orphans', title: '未分组', workspaceId: undefined, parent: undefined, rows: orphans }
-          : null
-        if (!nested) {
-          const rows = []
-          for (const group of groups) rows.push(...folderRows(group, 0, sessionTreeOpen[group.key] !== false))
-          if (orphan !== null) rows.push(...folderRows(orphan, 0, sessionTreeOpen[orphan.key] !== false))
-          return rows
-        }
-        const children = new Map()
-        for (const group of orphan === null ? groups : [...groups, orphan]) {
-          const owner = group.parent === undefined ? undefined : `ws:${group.parent}`
-          const siblings = children.get(owner)
-          if (siblings === undefined) children.set(owner, [group])
-          else siblings.push(group)
-        }
-        const rows = []
-        const emit = (group, depth) => {
-          const kids = children.get(group.key) ?? []
-          // 与 `renderTreeFolder` 同一口径：没点过就是展开（用户要求树默认全展开，不套原生「叶子收起」）
-          const open = sessionTreeOpen[group.key] !== false
-          rows.push(...folderRows(group, depth, open))
-          if (!open) return
-          for (const child of kids) emit(child, depth + 1)
-        }
-        for (const group of children.get(undefined) ?? []) emit(group, 0)
-        return rows
-      }
-
-      /** 会话树：`workspace` 按工作区分组、`tree` 按工作区树、`list` 单列表。 */
-      function renderSessionList() {
-        const { list } = visibleSessions()
-
-        if (list.length === 0) {
-          return h('div', { style: styles.muted },
-            sessions.length === 0 ? '没有读到会话。' : '没有匹配的会话。')
-        }
-        if (groupMode === 'list') {
-          return h('div', { style: styles.sessionTree }, sessionRows(list, 0))
-        }
-        const { groups, orphans } = workspaceGroupsOf(list)
-        // 原生没有「已归档」分组：归档会话留在所属工作区内（按筛选显隐）、只在标题降一档灰
-        return h('div', { style: styles.sessionTree }, renderWorkspaceSection(groups, orphans, groupMode === 'tree'))
-      }
-
       /** 回到远程端列表：断开该端的流与选中态，恢复管理页。 */
       function backToPeerList() {
         setFocusNav('list')
@@ -4712,13 +4235,9 @@ const markdownLabels = {
         closeEvents()
         closeWorkspaceStream()
         setActivePeer('')
-        setSessionMenu(null)
         setSessions([])
         setOpenSession(null)
         setSessionQuery('')
-        setSessionSearchOpen(false)
-        setViewMenu(null)
-        /** 主面板选中改回「远程端」：否则左栏高亮还停在这个节点行（`activePanelId` 仍是它）。 */
         if (layoutPort !== null) {
           try {
             layoutPort.selectPanel(PANEL_ID)
@@ -4787,145 +4306,10 @@ const markdownLabels = {
         )
       }
 
-      /** 「视图选项」浮层：分组方式 / 排序方式 / 筛选会话，三段与原生左栏同一套文案。 */
-      function renderViewMenu() {
-        if (viewMenu === null) return null
-        const section = (label, items) => [
-          h('div', { key: `h:${label}`, style: styles.viewMenuHead }, label),
-          ...items.map((item) => h('button', {
-            key: item.label,
-            type: 'button',
-            style: { ...styles.pathMenuItem, minHeight: 32 },
-            onClick: () => { item.select(); setViewMenu(null) },
-          },
-            h('span', { style: styles.viewMenuIcon }, item.icon()),
-            h('span', { style: { flex: 1, minWidth: 0 } }, item.label),
-            item.active() ? h('span', { style: styles.viewMenuCheck }, checkGlyph()) : null,
-          )),
-        ]
-        return h('div', {
-          style: { ...styles.pathMenu, top: viewMenu.top, right: viewMenu.right, minWidth: 224, padding: 6 },
-          'data-dsh-popup': '',
-          onClick: (event) => event.stopPropagation(),
-        },
-          section('分组方式', [
-            { label: '按工作区', icon: folderGlyph, active: () => groupMode === 'workspace', select: () => setGroupMode('workspace') },
-            { label: '按工作区树', icon: () => navFolderGlyph(true), active: () => groupMode === 'tree', select: () => setGroupMode('tree') },
-            { label: '单列表', icon: listGlyph, active: () => groupMode === 'list', select: () => setGroupMode('list') },
-          ]),
-          h('div', { style: styles.viewMenuDivider }),
-          section('筛选会话', [
-            { label: '隐藏已归档', icon: eyeOffGlyph, active: () => archiveFilter === 'hide', select: () => setArchiveFilter('hide') },
-            { label: '全部对话（显示已归档）', icon: chatGlyph, active: () => archiveFilter === 'all', select: () => setArchiveFilter('all') },
-            { label: '仅显示已归档', icon: archiveGlyph, active: () => archiveFilter === 'only', select: () => setArchiveFilter('only') },
-          ]),
-        )
-      }
 
-      /** 图标钮的原生深色 tooltip：贴按钮下缘居中，靠窗右缘时自动夹回视口内。 */
-      function renderIconHint() {
-        return h('div', {
-          key: `hint-${iconHint.key}`,
-          style: { ...styles.iconTooltip, top: iconHint.top, left: iconHint.left },
-          ref: (element) => {
-            if (element === null) return
-            const half = element.offsetWidth / 2
-            const min = half + 12
-            const max = Math.max(min, window.innerWidth - half - 12)
-            const clamped = Math.min(Math.max(iconHint.left, min), max)
-            if (Math.abs(clamped - iconHint.left) > 0.5) element.style.left = `${clamped}px`
-          },
-        }, h('span', null, iconHint.label))
-      }
-
-      /** 会话卡的「当前视图」一句话：端名与「会话」在页头已经有了，这里只说分组方式。 */
-      function groupLabelOf() {
-        return groupMode === 'workspace' ? '工作区 → 会话' : groupMode === 'tree' ? '工作区目录树' : '单列表'
-      }
-
-      function renderRemoteSessions() {
-        /** 图标钮的原生 tooltip（深色气泡，贴着按钮下缘居中）。 */
-        const hintOf = (label) => ({
-          key: `rp-session-${label}`,
-          onMouseEnter: (event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            setIconHint({ key: `rp-session-${label}`, label, top: rect.bottom + 8, left: rect.left + rect.width / 2 })
-          },
-          onMouseLeave: () => setIconHint(null),
-        })
-        return h('div', { style: styles.card, 'data-rp-tree': '' },
-          h('div', { style: styles.sectionHeader },
-            // 视图说明就位当标题：端名与「会话」在页头已经有了，这里不再重复。
-            h('span', { style: styles.groupLabel }, groupLabelOf()),
-            // 搜索与视图选项靠右：左侧只留分组说明。
-            h('span', { key: 'spacer', style: { flex: '1 1 auto' } }),
-            // 搜索展开后就地变成一条 240px 的输入框（原生只占工具条这一小段，不铺满整行）
-            sessionSearchOpen
-              ? h('div', {
-                  style: styles.sessionSearchField,
-                  'data-dsh-popup': '',
-                  onClick: (event) => event.stopPropagation(),
-                },
-                h('span', { style: styles.sessionSearchIcon }, searchGlyph(13)),
-                h('input', {
-                  type: 'text',
-                  autoFocus: true,
-                  value: sessionQuery,
-                  placeholder: '搜索会话名称',
-                  style: styles.sessionSearchInput,
-                  onChange: (event) => setSessionQuery(event.target.value),
-                  onKeyDown: (event) => { if (event.key === 'Escape') { setSessionQuery(''); setSessionSearchOpen(false) } },
-                }),
-                // 只有一个清除钮：取消搜索并清空关键词
-                h('button', {
-                  type: 'button',
-                  style: styles.sessionSearchClear,
-                  'aria-label': '取消搜索',
-                  title: '取消搜索',
-                  onClick: () => { setSessionQuery(''); setSessionSearchOpen(false); setIconHint(null) },
-                }, closeGlyph(12)),
-              )
-              : h('button', {
-                  type: 'button',
-                  style: styles.ghostIconTool,
-                  'aria-label': '搜索',
-                  ...hintOf('搜索'),
-                  // 点开输入框时这个图标钮会卸载，mouseleave 不会再触发，气泡要在这里手动收掉
-                  onClick: () => { setIconHint(null); setSessionQuery(''); setSessionSearchOpen(true) },
-                }, searchGlyph()),
-            h('button', {
-              type: 'button',
-              style: viewMenu === null ? styles.ghostIconTool : { ...styles.ghostIconTool, ...styles.ghostIconToolActive },
-              'aria-label': '视图选项',
-              'data-rp-anchor': '',
-              ...hintOf('视图选项'),
-              onClick: (event) => {
-                // 别让这次点击冒泡到 window，否则 useDismiss 挂上的空白点击会立刻关掉刚开的浮层
-                event.stopPropagation()
-                if (viewMenu !== null) { setViewMenu(null); return }
-                const rect = event.currentTarget.getBoundingClientRect()
-                setIconHint(null)
-                setViewMenu({ top: rect.bottom + 6, right: Math.max(8, globalThis.innerWidth - rect.right) })
-              },
-            }, slidersGlyph()),
-          ),
-          interactions.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 4 } },
-            interactions.map((item) => renderInteraction(item, answerInteraction, answerInteraction)),
-          ),
-          busy === 'history' || busy === 'sessions' ? h('div', { style: styles.muted }, '读取中…') : null,
-          sessions.length === 0
-            ? h('div', { style: styles.muted }, '没有读到会话。')
-            : renderSessionList(),
-        )
-      }
-
-      /** 会话标题：取列表里的标题投影，没有则用 sessionId。 */
+      /** 会话标题：取列表里的标题投影（与侧栏树同一套 displayTitle 口径）。 */
       function sessionTitleOf(sessionId) {
-        const item = sessions.find((session) => session.sessionId === sessionId)
-        // 原生 Rows.tsx displayTitle：blank 显示「新会话」，否则标题或「未命名」
-        if (item?.blank === true) return '新会话'
-        const title = item?.projections?.values?.title
-        return typeof title === 'string' && title !== '' ? title : '未命名'
+        return sidebarSessionTitle(sessions.find((session) => session.sessionId === sessionId))
       }
 
 
@@ -5124,7 +4508,7 @@ const markdownLabels = {
       /** 会话归到的工作区：按工作区流里的 `sessionIds` 反查，查不到给 null（不猜）。 */
       function workspaceOfSession(sessionId) {
         if (sessionId === null || sessionId === '') return null
-        return workspaces.find((item) => Array.isArray(item.sessionIds) && item.sessionIds.includes(sessionId)) ?? null
+        return workspaces.find((item) => sessionIdsOf(item).includes(sessionId)) ?? null
       }
 
       /** 进端会话的中间态：页头照常，正文换成几行骨架，别先闪一趟「访问」页。 */
@@ -5255,10 +4639,6 @@ const markdownLabels = {
           ),
           renderPermissionDialog(),
           pathMenu === null ? null : renderPathMenu(),
-          wsMenu === null ? null : renderWorkspaceMenu(),
-          sessionMenu === null ? null : renderSessionMenu(),
-          renameAsk === null ? null : renderRenameDialog(),
-          sessionRenameAsk === null ? null : renderSessionRenameDialog(),
         noteAsk === null ? null : renderPeerNoteDialog(),
           tooltip === null ? null : h('div', { style: { ...styles.tooltipBox, top: tooltip.top, left: tooltip.centerX } }, tooltip.text),
           iconHint === null ? null : renderIconHint(),
@@ -5382,20 +4762,6 @@ const markdownLabels = {
         )
       }
 
-      /** 菜单水平落点：贴锚点左缘，但右缘不许越出视口（原生 `position-try --dsh-menu-wide-below` 的夹紧效果）。 */
-      function clampMenuLeft(anchorLeft) {
-        const estimate = 176
-        return Math.max(12, Math.min(anchorLeft, globalThis.innerWidth - estimate - 12))
-      }
-
-      /** 菜单纵向落点：贴锚点下缘 4px；下面放不下就翻到锚点上方（原生 `--dsh-menu-above`）。 */
-      function clampMenuTop(rect, height = 52) {
-        const below = rect.bottom + 4
-        if (below + height <= globalThis.innerHeight - 12) return below
-        return Math.max(12, rect.top - 4 - height)
-      }
-
-      /** 工作区行的 ⋯ 菜单：目前只有「重命名」（原生同一菜单里的「在文件夹显示」「删除工作区」未接）。 */
       /** 浮层菜单里的一个条目：图标 + 文案，hover 走原生 `Menu` 的 hover 底色。 */
       function menuItem(id, label, glyph, run, separated) {
         return [
@@ -5413,42 +4779,6 @@ const markdownLabels = {
         ]
       }
 
-      /** 工作区行的 ⋯ 菜单：目前只有「重命名」（原生同一菜单里的「在文件夹显示」「删除工作区」未接）。 */
-      function renderWorkspaceMenu() {
-        const target = wsMenu
-        return h('div', {
-          style: { ...styles.wsMenu, top: target.top, left: target.left },
-          'data-dsh-popup': '',
-          onClick: (event) => event.stopPropagation(),
-        },
-          menuItem('rename', '重命名', renameGlyph(14), () => openRenameAsk(target.workspaceId, target.title)),
-        )
-      }
-
-      /**
-       * 会话行的 ⋯ 菜单：照原生 `registerSessionMenus` 的顺序 —— 置顶（100）/ 重命名（200）/
-       * 复制 Session ID（450，带分隔线）/ 归档（600，带分隔线）。
-       * 原生的「标记已读」「分叉会话」两项依赖 `sessionStatus/mark`、`session/fork` 的会话状态链路，尚未接入。
-       */
-      function renderSessionMenu() {
-        const target = sessionMenu
-        const pinned = pinnedIds.map(String).includes(String(target.sessionId))
-        const archived = archivedIds.map(String).includes(String(target.sessionId))
-        /** 点完一项就收起菜单（原生 `Menu` 的默认行为）。 */
-        const run = (fn) => () => { setSessionMenu(null); fn() }
-        return h('div', {
-          style: { ...styles.wsMenu, top: target.top, left: target.left },
-          'data-dsh-popup': '',
-          onClick: (event) => event.stopPropagation(),
-        },
-          archived ? null : menuItem('pin', pinned ? '取消置顶' : '置顶会话', pinGlyph(14, pinned),
-            run(() => void toggleSessionFlag(pinned ? 'workspace/unpinSession' : 'workspace/pinSession', 'pinnedSessionIds', target.sessionId))),
-          menuItem('rename', '重命名', renameGlyph(14), run(() => openSessionRename(target.sessionId, target.title))),
-          menuItem('copy', '复制 Session ID', copyGlyph(), run(() => copySessionIdText(target.sessionId)), true),
-          menuItem('archive', archived ? '取消归档' : '归档会话', archiveGlyph(14),
-            run(() => void toggleSessionFlag(archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession', 'archivedSessionIds', target.sessionId)), true),
-        )
-      }
 
       /**
        * 重命名对话框（原生 Modal 外观）：标题 + 全选输入框 + 取消/确认，草稿空或未改动时确认钮禁用。
@@ -5519,26 +4849,6 @@ const markdownLabels = {
             ),
           ),
         )
-      }
-
-      function renderRenameDialog() {
-        return renderRenameModal({
-          heading: '重命名工作区',
-          field: '工作区名称',
-          title: renameAsk === null ? '' : renameAsk.title,
-          close: closeRename,
-          confirm: confirmRename,
-        })
-      }
-
-      function renderSessionRenameDialog() {
-        return renderRenameModal({
-          heading: '重命名会话',
-          field: '会话名称',
-          title: sessionRenameAsk === null ? '' : sessionRenameAsk.title,
-          close: closeSessionRename,
-          confirm: confirmSessionRename,
-        })
       }
 
       /** 节点备注：允许留空（清空后左栏退回原名），所以空草稿也能提交。 */
@@ -9032,13 +8342,6 @@ const markdownLabels = {
       return { host, port }
     }
 
-    /** 会话标题：原生 Rows.tsx 的 displayTitle —— blank 显示「新会话」，否则标题或「未命名」。 */
-    function sessionTitle(session) {
-      if (session?.blank === true) return '新会话'
-      const title = session?.projections?.values?.title
-      return typeof title === 'string' && title !== '' ? title : '未命名'
-    }
-
     /** 把一条 forwarded waterfall 归一成可展示、可回传的条目。 */
     function describeWaterfall(frame) {
       const request = frame?.request ?? {}
@@ -9901,6 +9204,11 @@ const markdownLabels = {
       return title === 'default-workspace' ? '默认工作区' : '未命名工作区'
     }
 
+    /** 工作区基线里的会话 id 清单：`sessionIds` 缺失按空数组（基线由对端给，字段可能缺省）。 */
+    function sessionIdsOf(workspace) {
+      return Array.isArray(workspace?.sessionIds) ? workspace.sessionIds : []
+    }
+
     /** 树的显示标题：blank 是「新会话」，没有标题投影是「未命名」（原生 displayTitle 的口径）。 */
     function sidebarSessionTitle(session) {
       if (session?.blank === true) return '新会话'
@@ -10034,7 +9342,7 @@ const markdownLabels = {
       const byId = new Map(visible.map((session) => [String(session.sessionId), session]))
       const claimed = new Set()
       const workspaces = (Array.isArray(view.workspaces) ? view.workspaces : []).map((workspace) => {
-        const rows = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
+        const rows = sessionIdsOf(workspace)
           .map((id) => byId.get(String(id)))
           .filter((session) => session !== undefined)
         for (const row of rows) claimed.add(String(row.sessionId))
