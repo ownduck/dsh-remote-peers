@@ -145,6 +145,8 @@ const exportsObject = captured.factory((name) => {
 const registrations = []
 const slotNames = []
 const selectedPanels = []
+/** `session/events` 的目标会话：点节点行后到底进了哪一条，就看这里。 */
+const openCalls = []
 let activePanelId = 'conversation'
 const panelListeners = new Set()
 const notifyPanel = () => { for (const fn of [...panelListeners]) fn() }
@@ -169,6 +171,11 @@ const ctx = {
           if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: [], token: 't'.repeat(43), allowedCidrs: [] } }
           if (endpoint === 'proxy' && String(payload?.method ?? '') === 'session/list') {
             return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
+          }
+          if (endpoint === 'proxy' && String(payload?.method ?? '') === 'session/events') {
+            const sessionId = payload?.payload?.args?.request?.address?.sessionId
+            if (typeof sessionId === 'string') openCalls.push(sessionId)
+            return { ok: true, value: { result: { ok: true, value: { records: [] } } } }
           }
           return { ok: true, value: {} }
         },
@@ -233,6 +240,16 @@ check('注册了 CHINAMI 的主面板', peerMainReg !== undefined)
 const mainTree = await settle('peer-main', () => peerMainReg.renderFn())
 check('主面板已列出对端会话', textOf(mainTree).some((item) => item.includes('Chief')))
 
+// ── 点一级节点行：不再停在详情页，直接进这个端的会话 ──────────────────────────
+selectedPanels.length = 0
+openCalls.length = 0
+const peerRowGlyph = { getAttribute: () => 'peer-1' }
+const fakePeerRow = { target: { closest: () => ({ querySelector: () => peerRowGlyph }) } }
+equal('点左栏整行命中这个端的入口', exportsObject.handlePeerRowClick(fakePeerRow), true)
+equal('点整行仍切到这个端', selectedPanels[0], 'remote-peers:peer-1')
+await settle('peer-main', () => peerMainReg.renderFn())
+check('没有记录时直接进列表第一条会话', openCalls.at(-1) === 's1')
+
 // ── 左栏条目：远程端 → 本机端 → 各端 ────────────────────────────────────────────
 const localRow = findReg('sidebar.panellist', (descriptor) => descriptor.id === 'conversation')
 check('本机端条目已注册', localRow !== undefined)
@@ -266,12 +283,36 @@ check('没有工作区基线时会话落到「未分组」', sideTexts.includes(
 check('会话行来自主面板镜像（Chief）', sideTexts.some((item) => item.includes('Chief')))
 check('会话行来自主面板镜像（豆包组图批次生成）', sideTexts.some((item) => item.includes('豆包组图批次生成')))
 
+// ── 版式：照原生 Rows.module.css 的左边距、字号、组内行距 ──────────────────────
+const sideFolderRow = nodesWhere(sideTree, (node) => node.type === 'button'
+  && node.props?.['data-rp-row'] === 'folder')[0]
+equal('工作区行左边距 = 9（12 - 3，未缩进）', sideFolderRow?.props?.style?.paddingLeft, 9)
+const sideSessionRow = nodesWhere(sideTree, (node) => node.type === 'button'
+  && String(node.props?.style?.paddingLeft) === '31')[0]
+check('会话行左边距 = 9 + 16 图标槽 + 6 间距（与工作区标题左对齐）', sideSessionRow !== undefined)
+const sideTitleNode = nodesWhere(sideSessionRow, (node) => node.props?.style?.fontSize === 14)[0]
+equal('会话标题 14px / 20 行高（原生 `.title`）', sideTitleNode?.props?.style?.lineHeight, '20px')
+const sideTimeNode = nodesWhere(sideSessionRow, (node) => node.props?.style?.fontSize === 10)[0]
+check('时间 10px 小字（原生 `.time`）', sideTimeNode !== undefined)
+check('组内行距 2px（原生 `.groupSection > * + *`）',
+  nodesWhere(sideTree, (node) => node.props?.style?.gap === 2).length > 0)
+
 selectedPanels.length = 0
 const sessionRow = nodesWhere(sideTree, (node) => node.type === 'button'
   && textOf(node.props?.children).join('').startsWith('Chief'))[0]
 check('找到会话行按钮', sessionRow !== undefined)
 sessionRow?.props?.onClick?.()
 equal('点会话行切到该端', selectedPanels[0], 'remote-peers:peer-1')
+
+// ── 记忆：这次打开过的会话成为「最后打开过的那条」，再点节点行优先回到它 ──────────
+openCalls.length = 0
+exportsObject.requestOpenSession('remote-peers:peer-1', 's2')
+await settle('peer-main', () => peerMainReg.renderFn())
+check('点树上的会话行打开的是那一条', openCalls.at(-1) === 's2')
+openCalls.length = 0
+exportsObject.handlePeerRowClick(fakePeerRow)
+await settle('peer-main', () => peerMainReg.renderFn())
+check('有记录时点节点行回到最后打开过的会话', openCalls.at(-1) === 's2')
 
 // ── 视图选项：按钮 + 菜单 + 选项真的作用到树上 ─────────────────────────────────
 const viewReg = findReg('shell.overlay', (descriptor) => descriptor.id === 'remote-peers-view')

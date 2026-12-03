@@ -31,7 +31,7 @@ export const SCROLL_SKIN = [
   /* 会话树行：hover 全部交给 CSS（原生就是 `:hover`）。行在指针底下被移除/插入时，浏览器会把 hover
      直接交给现在占位的行；用 React 的 hover 状态则收不到 mouseenter（鼠标没动），会出现「上面一行
      被归档后消失，下一行不亮而浮在里层的按钮还在」的错位。 */
-  '[data-rp-row="session"]:hover, [data-rp-row="folder"][data-rp-open="true"], [data-rp-row="session"][data-rp-open="true"] { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04)); }',
+  '[data-rp-row="session"]:hover, [data-rp-row="folder"]:hover, [data-rp-row="session"][data-rp-open="true"] { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04)); }',
   '[data-rp-row] [data-rp-actions] { display: none; }',
   '[data-rp-row] [data-rp-resting] { display: inline-flex; }',
   '[data-rp-row]:hover [data-rp-actions], [data-rp-row][data-rp-open="true"] [data-rp-actions] { display: inline-flex; }',
@@ -80,6 +80,8 @@ export const T = {
   ter: 'var(--dsw-alias-label-tertiary, #9aa0a6)',
   pri: 'var(--dsw-alias-label-primary, inherit)',
   sec: 'var(--dsw-alias-label-secondary, inherit)',
+  /** 业务色：原生 `folderActive`（当前会话所在工作区的文件夹图标）用的就是这一档 */
+  biz: 'var(--dsw-alias-state-business-primary, #3964FE)',
   /* 菜单项 hover 底色：常规一档、叠在卡片上再深一点的一档 */
   hover: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
   hoverStrong: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05))',
@@ -186,7 +188,8 @@ export const styles = {
   sessionTreeLabelArchived: { color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
   /* 置顶行的常驻标记：原生 `.pinIndicator` —— 16×20 居中、左 6、label-caption，不可点 */
   sessionTreePin: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 20, marginLeft: 6, color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
-  sessionTreeTime: { flex: 'none', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
+  /* 会话行右侧的常驻时间：原生 `.time { font-size: 10px; line-height: 16px; margin-inline-end: -1px }` */
+  sessionTreeTime: { flex: 'none', fontSize: 10, lineHeight: '16px', marginRight: -1, color: 'var(--dsw-alias-label-tertiary, #a6a9ae)' },
   /* 行内「⋯」字形：原生用的是 16px 图标，这里用等大的省略号字符版 */
   sessionTreeEllipsis: { fontSize: 15, lineHeight: 1, letterSpacing: 1 },
   /* 会话水位溢出钮：原生 `.sessionOverflowButton` —— 28 高、12 号 tertiary 文字、无底色、左对齐 */
@@ -928,10 +931,15 @@ scrollbarGutter: 'stable',
   /* 搜索行：原生 `.search` —— 28 高、sm 圆角、整行宽 */
   sideSearch: { flex: 'none', display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 28, margin: '0 0 4px', padding: '0 8px', border: 0, borderRadius: 6, background: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.05))' },
   sideSearchInput: { flex: '1 1 auto', minWidth: 0, border: 0, outline: 'none', background: 'transparent', color: T.pri, font: 'inherit', fontSize: 13, lineHeight: '18px' },
-  sideScroll: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 4 },
-  sideEmpty: { padding: '8px 8px 10px', fontSize: 12, lineHeight: '18px', color: T.ter },
-  /* 树行：与主内容区同一套（32 高、md 圆角），侧栏内边距收窄一档 */
-  sideRow: { display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box', width: '100%', height: 32, margin: 0, padding: '0 6px', border: 0, borderRadius: 'var(--dsw-radius-md, 8px)', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+  /* 列表底部留 16：原生 `.list { padding-bottom: 16px }`，避开外壳底部的渐隐 */
+  sideScroll: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 16 },
+  /* 空态：原生 `.empty { padding: 16px 12px; font-size: 13px }` */
+  sideEmpty: { padding: '16px 12px', fontSize: 13, lineHeight: '20px', color: T.ter },
+  /* 一组工作区（含它的会话）：原生 `.groupSection > * + * { margin-top: 2px }` */
+  sideGroup: { display: 'flex', flexDirection: 'column', gap: 2 },
+  /* 树行：原生 `.projectRow` / `.sessionRow` —— 32 高、md 圆角、左右 8（左侧另按层加 9+12n），
+     行内间距全交给各自的子元素，不用 flex gap（会话行原生 gap 为 0） */
+  sideRow: { display: 'flex', alignItems: 'center', gap: 0, boxSizing: 'border-box', width: '100%', height: 32, margin: 0, padding: '0 8px', border: 0, borderRadius: 'var(--dsw-radius-md, 8px)', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
   /* footer 的端切换入口：贴最右，宽栏一行「图标 + 端名 + 箭头」，窄栏只有图标；
      这一行可能被别的插件注册的更高控件撑高，所以自己在行内垂直居中 */
   switchRow: { flex: '0 0 auto', alignSelf: 'center', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: 184, height: 32, padding: '0 8px', border: 0, borderRadius: 8, background: 'transparent', color: T.sec, font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' },

@@ -261,16 +261,18 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 他端增删/改名时按清单增删入口：**改名要重注册那一条面板行**——原生左栏只在槽位变化
   （`ctx.slots.subscribe('sidebar.panellist')`）时才重读 `label`（`ui-sidebar/src/client/index.ts:57-70`），
   只改 `holder.current` 名字不会触发重读；重注册时 `main` 页不动，所以正开着的会话页不受影响。
-- **再点一下自己那条入口 = 回到会话列表**：主体对同一个 `panelId` 的重复点击只写 `activePanelId`，
-  immer 发现值没变就不产生新 state，插件拿不到任何信号（`ui-layout/src/client/stores.ts:94`）；
-  图标槽位也只有 `size` / `active`，没有点击回调（`ui-sidebar/src/client/contract/slots.ts` 的
-  `SidebarPanelIconOwnerProps`）。
-  所以这条退回动作挂在**整行按钮**上：`peerRowIconOf` 只在本端的图标上标一个
+- **再点/首点自己那条入口 = 直接进这个端的会话**：主体对同一个 `panelId` 的重复点击只写
+  `activePanelId`，immer 发现值没变就不产生新 state，插件拿不到任何信号
+  （`ui-layout/src/client/stores.ts:94`）；图标槽位也只有 `size` / `active`，没有点击回调
+  （`ui-sidebar/src/client/contract/slots.ts` 的 `SidebarPanelIconOwnerProps`）。
+  所以这条动作挂在**整行按钮**上：`peerRowIconOf` 只在本端的图标上标一个
   `data-rp-peer-row="<peerId>"`，`apply` 里在 `document` 的**捕获阶段**听一次 `click`
   （`handlePeerRowClick`），点到行按钮（图标、名字、空白都算）时按行内那个图标反查 peerId，
-  再发 `requestSessionList('remote-peers:<peerId>')`，由该端已挂载的 `main` 面板在 effect 里订阅
-  （`SESSION_LIST_RESET`）。它收掉会话正文与流、切回「会话」标签、断开「访问」那条连接；
-  捕获不拦冒泡，主体的 `selectPanel` 照旧执行。
+  再 `selectPanel(key)` + `requestPeerEntry(key)`；捕获不拦冒泡，主体的 `selectPanel` 照旧执行。
+  该端主面板消费这条意图时按顺序解析成一条具体会话：本端最后打开过的那条
+  （`LAST_SESSION_BY_PEER`，每次 `openRemoteSession` 时记下）→ 会话列表里排序第一的可见会话
+  （先按工作区成员顺序找，再退到清单第一条）→ 一条会话都没有就在默认工作区新建。
+  清单还没到手（面板刚被切过来）时先不动，等 `loadSessions` 这一轮跑完（`listed`）再消费。
 
 - **底部端切换**：`sidebar.footer.action` 一侧只注册一枚按钮（`margin-left:auto` 贴最右），宽栏是
   「图标 + 当前端名 + 箭头」、折栏只剩图标；点开的是 `shell.overlay` 里的浮层（本机端 + 当前隧道下
@@ -297,12 +299,18 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - 侧栏点一行会话 = `selectPanel('remote-peers:<peerId>')` + `requestOpenSession(key, sessionId)`；
   主面板在 effect 里消费这条意图（`OPEN_SESSION_PENDING` / `OPEN_SESSION_WATCHERS`），所以面板
   刚挂载也能补上；
-- 版式照原生 `WorkspaceBrowser`：36px 区域头（**端名 + 「工作区」** + 搜索 + 视图选项）、28px 搜索行、32px 行、16px 缩进、
-  超过 5 条折成「展开其余 N 个会话」、hover 时时间列换成置顶/归档两枚图标（`[data-rp-row]` 那套
-  CSS 与主内容区共用）。端名取 `peerDisplayName`（备注优先，其次名字，最后 `host:port`，与左栏条目、
+- 版式逐值照原生 `Rows.module.css` / `WorkspaceBrowser.module.css`：36px 区域头（**端名 + 「工作区」** +
+  搜索 + 视图选项）、28px 搜索行、32px 行（左右 8px，左侧 `12 - 3 + 每层 12`）、会话行再让出 16px 图标槽 +
+  6px 间距，因此**工作区名与会话名左端严格对齐**；标题 14px/20、时间 10px/16 且贴到行右 7px，
+  组内行距 2px、组间 4px、列表底部 16px，超过 5 条折成「展开其余 N 个会话」；
+  工作区行静止只显示文件夹（展开/收起两种图标，组内含当前会话时转业务色），hover 才换成右侧三角并铺行底色，
+  会话行 hover 时时间列换成置顶/归档两枚图标（`[data-rp-row]` 那套 CSS 与主内容区共用）。
+  相对时间照原生分档与文案（`刚刚` / `N分钟` / `N小时` / `N天` / `N个月` / `N年`，不带「前」）。
+  端名取 `peerDisplayName`（备注优先，其次名字，最后 `host:port`，与左栏条目、
   底部切换器同一口径），过长按省略号收在 40% 宽以内；几个端的树长得一样时才分得清是谁的。
   折栏（56px rail）下只渲染一枚搜索图标，与原生折叠态一致；
-- 这一块只负责「看与点」：宿主原有的新建工作区、本地会话搜索在端页内不出现。
+- 这一块只负责「看与点」：宿主原有的新建工作区、本地会话搜索在端页内不出现（端上走不了宿主的目录选择，
+  区域头因此只有搜索与视图选项两枚按钮）。
 - **视图选项照原生三组**（`VIEW_MENU_GROUPS` → `PeerViewMenuOverlay`）：分组方式（按工作区 / 按工作区树 /
   单列表）、排序方式（手动排序 / 最近更新）、筛选会话（隐藏已归档 / 全部对话 / 仅已归档）。头部的滑杆按钮
   （`data-rp-view-anchor`）只负责开，菜单本身挂在 `shell.overlay`（两者分属不同插槽，靠模块级

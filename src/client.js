@@ -315,34 +315,6 @@ const markdownLabels = {
     /** 主体的 `layout` 服务：回到节点列表时用它把主面板选中改回「远程端」。热更新期内留在模块级，避免组件闭包拿不到 `ctx`。 */
     let layoutPort = null
     /**
-     * 左栏每个端行的「回到会话列表」：图标渲染在主体的行按钮里，拿不到点击回调，
-     * 所以图标自己调这里，由该端的面板消费（键就是 main 的注册键）。
-     * 点一下就必须落到会话列表：面板已挂载就直接重置；面板在别处被切走、还没挂载时
-     * 把意图记下来，等它下一次挂载再消费——不靠「本来就该是列表」这种猜测。
-     */
-    const SESSION_LIST_RESET = new Map()
-    /** 待消费的「回会话列表」意图（键同 main 的注册键），面板未挂载时留存。 */
-    const SESSION_LIST_PENDING = new Set()
-    /** 已挂载面板的监听器：意图在别人挂载前落下时，也能立刻送给目标面板。 */
-    const SESSION_LIST_WATCHERS = new Set()
-
-    /**
-     * 请求某个端回到会话列表。
-     * @param key - main 面板的注册键（`remote-peers:<peerId>`）
-     */
-    function requestSessionList(key) {
-      SESSION_LIST_PENDING.add(key)
-      const reset = SESSION_LIST_RESET.get(key)
-      if (reset !== undefined) {
-        SESSION_LIST_PENDING.delete(key)
-        reset()
-        return
-      }
-      for (const watcher of [...SESSION_LIST_WATCHERS]) {
-        try { watcher(key) } catch { /* 视图正在卸载 */ }
-      }
-    }
-    /**
      * 左栏入口的 order 基数：`sidebar.panellist` 按 order 升序、同值按注册顺序，
      * 原生入口只用到 0/10 这种小值，所以给本插件一个远离它们的大基数 ——
      * 「远程端」占 base，「本机端」占 base+1，各他端从 base+2 起，
@@ -367,6 +339,32 @@ const markdownLabels = {
     function requestOpenSession(key, sessionId) {
       OPEN_SESSION_PENDING.set(key, sessionId)
       for (const watcher of [...OPEN_SESSION_WATCHERS]) {
+        try { watcher(key) } catch { /* 视图正在卸载 */ }
+      }
+    }
+
+    /**
+     * 左栏某个端上「最后打开过的那条会话」：点节点行时优先回到它。
+     * 只活在本次客户端会话里——没记录（或记下的会话已经不在了）就按「列表第一条」兜底。
+     */
+    const LAST_SESSION_BY_PEER = new Map()
+
+    /**
+     * 侧栏点一级节点行：记下「这个端要进它的会话」，由该端的主面板解析成具体会话
+     * （最后打开过的 → 列表第一条 → 没有就新建）。与 `requestOpenSession` 分开，
+     * 因为这里没有 id，解析要等会话清单到手。
+     */
+    const PEER_ENTRY_PENDING = new Map()
+    /** 已挂载面板的监听器：点行时面板可能已经在挂着，得立刻让它重算一次。 */
+    const PEER_ENTRY_WATCHERS = new Set()
+
+    /**
+     * 请求某个端「直接进会话」。
+     * @param key - main 面板的注册键（`remote-peers:<peerId>`）
+     */
+    function requestPeerEntry(key) {
+      PEER_ENTRY_PENDING.set(key, true)
+      for (const watcher of [...PEER_ENTRY_WATCHERS]) {
         try { watcher(key) } catch { /* 视图正在卸载 */ }
       }
     }
@@ -723,6 +721,10 @@ const markdownLabels = {
       /** 会话页自己的标签：`chat` 对话、`files` 看这个会话所在目录、`watch` 只读看屏幕。 */
       const [sessionTab, setSessionTab] = useState('chat')
       const [sessions, setSessions] = useState([])
+      /** `loadSessions` 是否已经跑完一轮：侧栏点节点进来时要等清单到手才能判断「有没有会话」。 */
+      const [listed, setListed] = useState(false)
+      /** 侧栏点节点行时拨一下，让「进哪个会话」的解析重新跑一遍（面板可能早就挂着）。 */
+      const [entryTick, setEntryTick] = useState(0)
       const [openSession, setOpenSession] = useState(null)
       const [messages, setMessages] = useState([])
       const [liveText, setLiveText] = useState('')
@@ -1467,6 +1469,7 @@ const markdownLabels = {
 
       const loadSessions = useCallback(async (peerId) => {
         setBusy('sessions')
+        setListed(false)
         closeStream()
         setOpenSession(null)
         setMessages([])
@@ -1486,6 +1489,7 @@ const markdownLabels = {
           closeWorkspaceStream()
         } finally {
           setBusy('')
+          setListed(true)
         }
       }, [call, closeStream, openEvents, closeEvents, openWorkspaceStream, closeWorkspaceStream])
 
@@ -2009,6 +2013,8 @@ const markdownLabels = {
       }, [catalog, selection, changeModel])
 
       const openRemoteSession = useCallback(async (peerId, sessionId) => {
+        /** 记下「这个端最后打开的是哪条」：侧栏点节点行时优先回到它（原生 `retainedBy.mainView` 同义）。 */
+        LAST_SESSION_BY_PEER.set(String(peerId), String(sessionId))
         setBusy('history')
         setOpenSession(sessionId)
         /* 换会话回到「对话」：上一段会话停在文件页不算数。 */
@@ -2996,64 +3002,87 @@ const markdownLabels = {
       }, [sessionTab, openSession, peers, activePeer, fm, fmLoad, openFileManager, call, patchFm])
 
       /**
-       * 左栏再点一下这个端的图标 = 回到会话列表：收掉会话正文、回到「会话」标签、断开访问连接。
-       * 主体对同一个 panel 的重复点击不发任何信号，所以这条入口只挂在左栏图标自己身上。
+       * 这个端主面板的焦点入口：左栏点这个端的图标时，它要么该打开某条会话
+       * （`OPEN_SESSION_PENDING`，侧栏点了树上的一条），要么该自己解析成一条会话
+       * （`PEER_ENTRY_PENDING`，见下面那个 effect）。主体对同一个 panel 的重复点击
+       * 不发任何信号，所以入口只挂在左栏图标自己身上。
        */
       const focusPeerId = focusPeer === null || focusPeer === undefined ? '' : String(focusPeer.id)
       useEffect(() => {
         if (focusPeerId === '') return undefined
         const key = `${PANEL_ID}:${focusPeerId}`
-        const reset = () => {
-          closeStream()
-          setBusy('')
-          setOpenSession(null)
-          setSessionTab('chat')
-          setPeerTab('sessions')
-          setSessionMenu(null)
-          setViewMenu(null)
-          setSessionQuery('')
-          setSessionSearchOpen(false)
-          setIconHint(null)
-          const view = fmRef.current
-          if (view !== null && view.sessionId !== '') void call('ssh/close', { sessionId: view.sessionId }).catch(() => {})
-          setFm(null)
-          closeSftpPreview()
-        }
-        SESSION_LIST_RESET.set(key, reset)
-        /**
-         * 侧栏点了这个端的某条会话：就是这条面板该打开它（无论面板是刚被切过来还是已经挂着）。
-         * 与「回会话列表」互斥——打开会话优先，先撤掉那条待消费的列表意图。
-         */
+        /** 侧栏点了这个端的某条会话：面板把它打开（无论刚被切过来还是已经挂着）。 */
         const openPending = () => {
           const sessionId = OPEN_SESSION_PENDING.get(key)
           if (sessionId === undefined) return false
           OPEN_SESSION_PENDING.delete(key)
-          SESSION_LIST_PENDING.delete(key)
           void openRemoteSession(focusPeerId, sessionId)
-          return true
-        }
-        /** 挂载前就点过这一行时，这次挂载要把残留的会话/访问状态收掉，落到列表。 */
-        const consume = () => {
-          if (openPending()) return true
-          if (!SESSION_LIST_PENDING.has(key)) return false
-          SESSION_LIST_PENDING.delete(key)
-          reset()
           return true
         }
         const watcher = (changed) => {
           if (changed !== key) return
-          if (openPending()) return
-          if (SESSION_LIST_PENDING.has(key)) consume()
+          openPending()
         }
-        SESSION_LIST_WATCHERS.add(watcher)
         OPEN_SESSION_WATCHERS.add(watcher)
-        consume()
-        return () => {
-          SESSION_LIST_WATCHERS.delete(watcher)
-          OPEN_SESSION_WATCHERS.delete(watcher)
-          if (SESSION_LIST_RESET.get(key) === reset) SESSION_LIST_RESET.delete(key)
+        /** 侧栏点节点行：面板可能已经在挂着，拨一下让下面的解析重跑。 */
+        const entryWatcher = (changed) => {
+          if (changed === key) setEntryTick((value) => value + 1)
         }
-      }, [focusPeerId, call, closeStream, openRemoteSession])
+        PEER_ENTRY_WATCHERS.add(entryWatcher)
+        /** 挂载前就点过这个端时，这次挂载要把它补上。 */
+        openPending()
+        return () => {
+          OPEN_SESSION_WATCHERS.delete(watcher)
+          PEER_ENTRY_WATCHERS.delete(entryWatcher)
+        }
+      }, [focusPeerId, openRemoteSession])
+
+
+      /**
+       * 侧栏点了一级节点行：把它解析成一条具体会话再进 —— 原生点工作区后落到的就是会话。
+       * 顺序照用户要的：该端最后打开过的 → 会话列表里排序第一的 → 一条都没有就在默认工作区新建。
+       * 清单还没到手（刚切过来）时先不动，等 `listed` 落地这一轮再消费。
+       */
+      useEffect(() => {
+        if (focusPeerId === '' || activePeer !== focusPeerId) return
+        const key = `${PANEL_ID}:${focusPeerId}`
+        if (!PEER_ENTRY_PENDING.has(key)) return
+        if (!listed || busy !== '') return
+        PEER_ENTRY_PENDING.delete(key)
+        const archivedSet = new Set(archivedIds.map(String))
+        const usable = sessions.filter((session) => session?.origin !== 'subagent'
+          && !archivedSet.has(String(session?.sessionId)))
+        const last = LAST_SESSION_BY_PEER.get(focusPeerId)
+        if (last !== undefined && sessions.some((session) => String(session?.sessionId) === last)) {
+          void openRemoteSession(focusPeerId, last)
+          return
+        }
+        /** 列表顺序第一条：树是按工作区成员顺序排的，所以先看第一个工作区的第一条可见会话。 */
+        let first = ''
+        for (const workspace of workspaces) {
+          const hit = (Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])
+            .map(String)
+            .find((candidate) => usable.some((session) => String(session.sessionId) === candidate))
+          if (hit !== undefined) {
+            first = hit
+            break
+          }
+        }
+        if (first === '') first = String(usable[0]?.sessionId ?? '')
+        if (first !== '') {
+          void openRemoteSession(focusPeerId, first)
+          return
+        }
+        /** 一条会话都没有：等价于在这个端默认工作区里新建一条。 */
+        const target = workspaces.find((item) => String(item.workspaceId) === 'default-workspace') ?? workspaces[0]
+        const workspaceId = target?.workspaceId
+        if (workspaceId === undefined) {
+          setError('这个端还没有工作区，无法新建会话')
+          return
+        }
+        void createSessionIn(workspaceId)
+      }, [entryTick, activePeer, busy, listed, sessions, workspaces, archivedIds, focusPeerId,
+        openRemoteSession, createSessionIn])
 
       /** 把面板已经拿到的对端投影镜像给侧栏（侧栏会话树只读这一份，不再单独请求对端）。 */
       useEffect(() => {
@@ -9668,17 +9697,22 @@ const markdownLabels = {
       return typeof title === 'string' && title !== '' ? title : '未命名'
     }
 
-    /** 会话行的相对时间（侧栏版）：与主内容区同一套读法，只是短一档。 */
+    /**
+     * 侧栏会话行的相对时间：照原生 `relativeTime` 的分档（`ui-primitives/src/relative-time.ts`）
+     * 与 `locales.ts` 的 `time.*` 文案 —— 30 天内按天、365 天内按月、再往上按年，且不带「前」。
+     * @param value - `updatedAt`（数字或 ISO）
+     * @returns 10px 小字显示的那一串
+     */
     function sidebarWhen(value) {
       const stamp = typeof value === 'number' ? value : Date.parse(String(value ?? ''))
       if (!Number.isFinite(stamp)) return ''
-      const delta = Date.now() - stamp
+      const delta = Math.max(0, Date.now() - stamp)
       if (delta < 60_000) return '刚刚'
-      if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
-      if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
-      if (delta < 7 * 86_400_000) return `${Math.floor(delta / 86_400_000)} 天前`
-      const date = new Date(stamp)
-      return `${date.getMonth() + 1} 月 ${date.getDate()} 日`
+      if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}分钟`
+      if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)}小时`
+      if (delta < 30 * 86_400_000) return `${Math.floor(delta / 86_400_000)}天`
+      if (delta < 365 * 86_400_000) return `${Math.floor(delta / (30 * 86_400_000))}个月`
+      return `${Math.floor(delta / (365 * 86_400_000))}年`
     }
 
     /** 侧栏树里「置顶在前」的名次（未置顶的排最后）。 */
@@ -9696,6 +9730,16 @@ const markdownLabels = {
 
     /** 每个工作区默认露出的会话条数（原生 `SESSION_WATERMARK_BASE`）。 */
     const SIDEBAR_WATERMARK = 5
+
+    /**
+     * 侧栏树的行距：原生 `padding-inline-start: calc(var(--dsh-sidebar-row-padding) 12px
+     * - var(--dsh-sidebar-paint-inset) 3px + var(--dsh-workspace-indent))`，即 9px 起步、
+     * 每层工作区再进 12px；会话行前面还有一个 16px 图标槽 + `--dsh-sidebar-label-gap` 6px，
+     * 所以工作区名与会话名左端严格对齐。
+     */
+    const SIDE_ROW_PAD = 9
+    const SIDE_INDENT = 12
+    const SIDE_SESSION_LEAD = 16 + 6
 
     /**
      * 侧栏工作区位置的端会话树：接管 `sidebar.workspaces` 后填在这一块。
@@ -9814,11 +9858,11 @@ const markdownLabels = {
       for (const node of workspaces) adopt(node)
       if (orphans.length > 0) adopt({ key: 'orphans', title: '未分组', path: '', rows: orphans })
 
-      /** 行外壳：与主内容区同一套行样式，只把左边距按层收窄。 */
-      const rowButton = (key, depth, body, onClick, extra) => h('button', {
+      /** 行外壳：原生 `.projectRow` / `.sessionRow` 的左边距，按层累进 12px。 */
+      const rowButton = (key, depth, body, onClick, extra, lead = 0) => h('button', {
         key,
         type: 'button',
-        style: { ...styles.sideRow, paddingLeft: 6 + depth * 14 },
+        style: { ...styles.sideRow, paddingLeft: SIDE_ROW_PAD + depth * SIDE_INDENT + lead },
         onClick,
         onKeyDown: (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
@@ -9828,15 +9872,27 @@ const markdownLabels = {
         ...extra,
       }, body)
 
+      /** 这一组（含子组）里有没有当前打开的会话：有则文件夹图标转业务色（原生 `folderActive`）。 */
+      const containsOpenSession = (group) => {
+        const openId = String(view.openSession ?? '')
+        if (openId === '' || openId === 'null') return false
+        if (group.rows.some((row) => String(row.sessionId) === openId)) return true
+        return (childrenOf.get(group.key) ?? []).some((child) => containsOpenSession(child))
+      }
+
       /** 工作区行：folder 图标与实心三角在 hover 时互换（与主内容区同一条 CSS 规则）。 */
       const folderRow = (group, depth) => {
         const open = closed[group.key] !== true
+        const active = containsOpenSession(group)
         return rowButton(group.key, depth,
           [
-            h('span', { key: 'lead', style: styles.treeLeadSlot },
+            h('span', {
+              key: 'lead',
+              style: { ...styles.treeLeadSlot, marginRight: 6, color: active ? T.biz : undefined },
+            },
               h('span', { key: 'folder', 'data-rp-folder-icon': '' }, navFolderGlyph(open)),
               h('span', { key: 'chevron', 'data-rp-chevron': '' }, triangleFillGlyph(open))),
-            h('span', { key: 'label', style: { ...styles.sessionTreeLabel, fontSize: 13, lineHeight: '18px' } }, group.title),
+            h('span', { key: 'label', style: styles.sessionTreeLabel }, group.title),
           ],
           () => setClosed((previous) => ({ ...previous, [group.key]: previous[group.key] !== true })),
           { 'data-rp-row': 'folder' })
@@ -9860,9 +9916,10 @@ const markdownLabels = {
           [
             h('span', {
               key: 'label',
+              /* 原生 `.title { margin: 0 6px }`：右侧 6px 把时间列与标题隔开 */
               style: archived
-                ? { ...styles.sessionTreeLabel, ...styles.sessionTreeLabelArchived, fontSize: 13, lineHeight: '18px' }
-                : { ...styles.sessionTreeLabel, fontSize: 13, lineHeight: '18px' },
+                ? { ...styles.sessionTreeLabel, ...styles.sessionTreeLabelArchived, marginRight: 6 }
+                : { ...styles.sessionTreeLabel, marginRight: 6 },
             }, sidebarSessionTitle(session)),
             h('span', { key: 'actions', style: styles.sessionTreeActions, 'data-rp-actions': '' },
               iconButton('archive', archived ? '取消归档' : '归档会话', archiveGlyph(14),
@@ -9879,7 +9936,8 @@ const markdownLabels = {
           () => openSession(session.sessionId),
           String(view.openSession) === id
             ? { 'data-rp-row': 'session', 'data-rp-open': 'true' }
-            : { 'data-rp-row': 'session' })
+            : { 'data-rp-row': 'session' },
+          SIDE_SESSION_LEAD)
       }
 
       /** 一组工作区：展开时先挂子工作区（按工作区树），再挂会话；超过水位折成一行「展开其余 N 个会话」。 */
@@ -9889,13 +9947,14 @@ const markdownLabels = {
         for (const child of childrenOf.get(node.key) ?? []) rows.push(...workspaceRows(child, depth + 1))
         const limit = marks[node.key] ?? SIDEBAR_WATERMARK
         const shown = node.rows.length > limit ? node.rows.slice(0, limit) : node.rows
-        for (const session of shown) rows.push(sessionRow(session, depth + 1))
+        for (const session of shown) rows.push(sessionRow(session, depth))
         if (node.rows.length <= SIDEBAR_WATERMARK) return rows
         const expanded = shown.length === node.rows.length
         rows.push(h('button', {
           key: `overflow:${node.key}`,
           type: 'button',
-          style: { ...styles.sessionOverflow, paddingLeft: 6 + (depth + 1) * 14 },
+          /* 原生 `.sessionOverflowButton`：与同组会话行同一起点（12 + 16 + 6 + indent） */
+          style: { ...styles.sessionOverflow, paddingLeft: SIDE_ROW_PAD + depth * SIDE_INDENT + SIDE_SESSION_LEAD },
           'aria-expanded': expanded,
           onMouseEnter: (event) => { event.currentTarget.style.color = T.sec },
           onMouseLeave: (event) => { event.currentTarget.style.color = T.ter },
@@ -9923,21 +9982,26 @@ const markdownLabels = {
           }, searchGlyph(14)))
       }
 
-      const list = []
+      /** 分组：原生每个工作区一节（`.groupSection + .groupSection { margin-top: 4px }`），
+          节内行距 2px，单列表模式整片算一节。 */
+      const sections = []
       if (groupBy === 'flat') {
         /** 单列表：所有会话都是顶层行，没有工作区头（原生 `FlatList` 不折叠水位）。 */
-        for (const session of visible) list.push(sessionRow(session, 0))
+        if (visible.length > 0) sections.push({ key: 'flat', rows: visible.map((session) => sessionRow(session, 0)) })
       } else {
-        for (const node of childrenOf.get('') ?? []) list.push(...workspaceRows(node, 0))
+        for (const node of childrenOf.get('') ?? []) sections.push({ key: node.key, rows: workspaceRows(node, 0) })
       }
       const emptyText = !ready || view.busy === 'sessions'
         ? '读取中…'
         : (keyword !== ''
           ? '无匹配结果'
           : (archivedFilter === 'only' ? '暂无已归档会话' : '暂无会话'))
-      const body = list.length === 0
+      const body = sections.length === 0
         ? [h('div', { key: 'empty', style: styles.sideEmpty }, emptyText)]
-        : list
+        : sections.map((section, index) => h('div', {
+          key: section.key,
+          style: index === 0 ? styles.sideGroup : { ...styles.sideGroup, marginTop: 4 },
+        }, section.rows))
 
       /** 视图选项按钮：与搜索同一排、在它右边（原生 `headerActions` 里就是这一枚）。 */
       const viewButton = h('button', {
@@ -10176,7 +10240,7 @@ const markdownLabels = {
     }
 
     /**
-     * 左栏行点击（捕获阶段）：点整行——图标、名字、空白都算——都要回到该端的会话列表。
+     * 左栏行点击（捕获阶段）：点整行——图标、名字、空白都算——都直接进这个端的会话。
      * 主体对同一面板的重复点击不发任何信号，只有整行按钮自己的 click 能拿到。
      * @param event - DOM 点击事件
      * @returns 是否命中某个端的左栏行
@@ -10192,7 +10256,7 @@ const markdownLabels = {
       const key = `${PANEL_ID}:${peerId}`
       /**
        * 无条件把主面板切到这个端：不看当前停在哪个界面、也不先判断它是不是已经在显示。
-       * 切面板失败时什么都不做也不退到节点列表——回会话列表的意图已记下，等它挂载时消费。
+       * 切面板失败时什么都不做也不退到节点列表——进会话的意图已记下，等它挂载时消费。
        */
       if (layoutPort !== null) {
         try {
@@ -10201,7 +10265,8 @@ const markdownLabels = {
           /* 这个端的主面板还没注册：意图留存，挂载时补上。 */
         }
       }
-      requestSessionList(key)
+      /** 不再停在这端的详情页：由该端主面板解析成具体会话（最后打开过 → 第一条 → 新建）。 */
+      requestPeerEntry(key)
       return true
     }
 
@@ -10470,5 +10535,6 @@ const markdownLabels = {
     exports.inject = inject
     exports.apply = apply
     exports.PANEL_ID = PANEL_ID
-    exports.requestSessionList = requestSessionList
+    exports.requestPeerEntry = requestPeerEntry
+    exports.requestOpenSession = requestOpenSession
     exports.handlePeerRowClick = handlePeerRowClick
