@@ -128,13 +128,27 @@ const sandbox = {
   cancelAnimationFrame: (id) => clearTimeout(id),
   innerWidth: 1200,
   innerHeight: 800,
-  fetch: async () => ({
-    ok: true,
-    status: 200,
-    body: { getReader: () => ({ read: async () => ({ done: true, value: undefined }) }) },
-    text: async () => '',
-    json: async () => ({}),
-  }),
+  /** 工作区流（`workspace/follow`）给一帧 baseline，其余流（会话流/审批流）直接结束。 */
+  fetch: async (url) => {
+    const workspaceFrame = String(url).includes('follow')
+      ? `data: ${JSON.stringify({
+        type: 'baseline',
+        value: {
+          items: [{ workspaceId: 'w1', title: '默认工作区', path: 'C:\\work', sessionIds: ['s1', 's2', 's3'] }],
+          archivedSessionIds: [],
+          pinnedSessionIds: [],
+        },
+      })}\n\n`
+      : ''
+    let sent = false
+    return {
+      ok: true,
+      status: 200,
+      body: { getReader: () => ({ read: async () => (sent ? { done: true, value: undefined } : (sent = true, { done: false, value: new TextEncoder().encode(workspaceFrame) })) }) },
+      text: async () => '',
+      json: async () => ({}),
+    }
+  },
   getComputedStyle: () => ({ getPropertyValue: () => '' }),
   require: (name) => (name === 'react' ? reactStub : undefined),
 }
@@ -293,14 +307,61 @@ const sideTree = await settle('sidebar', () => takeover.renderFn({ wide: true, e
 const sideTexts = textOf(sideTree)
 check('侧栏标题是「工作区」', sideTexts.includes('工作区'))
 check('区域头左侧显示端名（没有备注时用名字）', sideTexts.includes('CHINAMI-GMLCIL5'))
-check('没有工作区基线时会话落到「未分组」', sideTexts.includes('未分组'))
+check('工作区基线到了就按工作区分组（标题照对端投影）', sideTexts.includes('默认工作区'))
 check('会话行来自主面板镜像（Chief）', sideTexts.some((item) => item.includes('Chief')))
 check('会话行来自主面板镜像（豆包组图批次生成）', sideTexts.some((item) => item.includes('豆包组图批次生成')))
 
 // ── 版式：照原生 Rows.module.css 的左边距、字号、组内行距 ──────────────────────
-const sideFolderRow = nodesWhere(sideTree, (node) => node.type === 'button'
-  && node.props?.['data-rp-row'] === 'folder')[0]
+/** 工作区行是 `div[role=button]`（原生同款：行里要嵌「⋯ / 新会话」两枚子按钮，不能用 `<button>`）。 */
+const sideFolderRow = nodesWhere(sideTree, (node) => node.props?.['data-rp-row'] === 'folder'
+  && node.props?.role === 'button')[0]
 equal('工作区行左边距 = 9（12 - 3，未缩进）', sideFolderRow?.props?.style?.paddingLeft, 9)
+const folderActions = nodesWhere(sideFolderRow, (node) => node.props?.['data-rp-actions'] !== undefined)[0]
+check('工作区行带悬停动作列（原生 `.rowActions`）', folderActions !== undefined)
+const folderActionLabels = nodesWhere(folderActions, (node) => node.type === 'button')
+  .map((node) => String(node.props?.['aria-label'] ?? ''))
+check('动作列两枚钮：工作区菜单 + 新会话', folderActionLabels.includes('工作区菜单')
+  && folderActionLabels.includes('新会话'))
+check('「⋯」菜单钮带锚点标记（外部点击据此判在不在浮层里）',
+  nodesWhere(sideFolderRow, (node) => node.props?.['data-rp-ws-anchor'] !== undefined).length > 0)
+
+/** 点「⋯」→ 菜单 →「重命名」→ 对话框：与原生 `WorkspaceBrowser` 同一条路径。 */
+const clickOn = (rect) => ({ stopPropagation: () => {}, currentTarget: { getBoundingClientRect: () => rect } })
+nodesWhere(sideTree, (node) => node.type === 'button' && node.props?.['aria-label'] === '工作区菜单')[0]
+  ?.props?.onClick?.(clickOn({ bottom: 100, top: 80, left: 40, right: 120 }))
+const wsMenuTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+check('点「⋯」弹出「重命名」菜单项', textOf(wsMenuTree).join('').includes('重命名'))
+nodesWhere(wsMenuTree, (node) => node.props?.role === 'menuitem')[0]?.props?.onClick?.()
+const renameTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+const renameInput = nodesWhere(renameTree, (node) => node.props?.['aria-label'] === '工作区名称')[0]
+check('点「重命名」弹出对话框，且预填当前名字',
+  textOf(renameTree).join('').includes('重命名工作区') && renameInput?.props?.value === '默认工作区')
+findButton(renameTree, '取消')?.props?.onClick?.()
+const renameClosed = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+check('点「取消」关掉对话框', textOf(renameClosed).join('').includes('重命名工作区') === false)
+
+/** 菜单 →「删除工作区」→ 确认对话框（说明后果，且取消能关）。 */
+const openWsMenu = async () => {
+  nodesWhere(sideTree, (node) => node.type === 'button' && node.props?.['aria-label'] === '工作区菜单')[0]
+    ?.props?.onClick?.(clickOn({ bottom: 100, top: 80, left: 40, right: 120 }))
+  return settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+}
+const dangerTree = await openWsMenu()
+const dangerItem = nodesWhere(dangerTree, (node) => node.props?.role === 'menuitem'
+  && textOf(node.props?.children).join('').includes('删除工作区'))[0]
+check('菜单里「删除工作区」在分隔线之后、且是危险色',
+  dangerItem !== undefined && String(dangerItem.props?.style?.color ?? '').includes('state-error-primary')
+  && nodesWhere(dangerTree, (node) => node.props?.role === 'separator').length === 1)
+dangerItem?.props?.onClick?.()
+const deleteTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+const deleteTexts = textOf(deleteTree).join('')
+check('点「删除工作区」弹出确认对话框，并说明只移出列表、会话落到「未分组」',
+  deleteTexts.includes('删除工作区') && deleteTexts.includes('未分组')
+  && nodesWhere(deleteTree, (node) => node.type === 'button'
+    && textOf(node.props?.children).join('').trim() === '删除工作区').length === 1)
+findButton(deleteTree, '取消')?.props?.onClick?.()
+const deleteClosed = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
+check('点「取消」关掉删除对话框', textOf(deleteClosed).join('').includes('未分组') === false)
 const sideSessionRow = nodesWhere(sideTree, (node) => node.type === 'button'
   && String(node.props?.style?.paddingLeft) === '31')[0]
 check('会话行左边距 = 9 + 16 图标槽 + 6 间距（与工作区标题左对齐）', sideSessionRow !== undefined)
@@ -359,7 +420,7 @@ findButton(menuTree, '单列表')?.props?.onClick?.()
 const flatTree = await settle('sidebar', () => takeover.renderFn({ wide: true, expandSidebar: () => {} }))
 const flatTexts = textOf(flatTree)
 check('选「单列表」后区域头改成「会话」', flatTexts.includes('会话') && !flatTexts.includes('工作区'))
-check('单列表里没有工作区行', !flatTexts.includes('未分组'))
+check('单列表里没有工作区行', !flatTexts.includes('默认工作区'))
 check('单列表里会话行照常渲染', flatTexts.some((item) => item.includes('Chief')))
 
 /** 点「本机端」行：不拦截原生切换，左栏交还原生工作区浏览器。 */
@@ -414,4 +475,5 @@ check('新端清单还没到时画骨架', nodesWhere(pendingTree, (node) => nod
 check('区域头已换成新端名', pendingTexts.includes('nvidia'))
 
 finish()
+
 

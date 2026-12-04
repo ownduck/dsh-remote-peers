@@ -1,0 +1,90 @@
+// 冒烟：`tools.mjs` 这两枚工具的参数与新宿主 `remoteNodes` 服务的分派。
+// 不开宿主、不连节点：把 `tools` / `remoteNodes` 用替身塞进去，只看工具层的契约。
+import { apply, name, inject } from '../tools.mjs'
+import { check, equal, finish } from './_check.mjs'
+
+/** 每次调用都记一笔，最后按参数断言到底调到了哪个方法。 */
+const calls = []
+const answers = {
+  execute: { node: 'nvidia', command: 'echo hi', ok: true, code: 0, stdout: 'hi', stderr: '', elapsedMs: 12 },
+  listDir: { node: 'nvidia', path: 'C:\\work', entries: [], total: 0 },
+  upload: { node: 'nvidia', from: 'C:\\a.txt', to: 'C:\\b.txt', realPath: 'C:\\Users\\x\\b.txt', bytes: 3 },
+  download: { node: 'nvidia', from: 'C:\\b.txt', to: 'C:\\a.txt', bytes: 3 },
+  mkdir: { node: 'nvidia', path: 'C:\\x', done: true },
+  rename: { node: 'nvidia', from: 'C:\\x', to: 'C:\\y', done: true },
+  remove: { node: 'nvidia', path: 'C:\\x', done: true },
+}
+
+const nodes = {}
+for (const key of Object.keys(answers)) {
+  nodes[key] = async (...args) => {
+    calls.push({ key, args })
+    return answers[key]
+  }
+}
+nodes.list = () => [{ id: 'p1', name: 'nvidia', machine: 'DESKTOP-0R13E8Q' }]
+
+const registered = []
+const ctx = {
+  get: (service) => (service === 'remoteNodes' ? nodes : undefined),
+  tools: {
+    register: (tool) => {
+      registered.push(tool)
+      return () => {}
+    },
+  },
+  effect: (fn) => fn(),
+}
+
+check('入口名是 preset 里引用的那一行', name === 'remote-peers-tools')
+check('依赖 tools + remoteNodes', inject.includes('tools') && inject.includes('remoteNodes'))
+apply(ctx)
+equal('注册两枚工具', registered.map((tool) => tool.name).join('、'), 'remote_ssh、remote_sftp')
+
+const ssh = registered.find((tool) => tool.name === 'remote_ssh')
+const sftp = registered.find((tool) => tool.name === 'remote_sftp')
+
+check('ssh 必填 node + command', ssh?.parameters?.required?.join('+') === 'node+command')
+check('ssh 带 timeout 上限说明', String(ssh?.parameters?.properties?.timeoutMs?.description ?? '').includes('600000'))
+check('ssh 返回结构化退出码', (ssh?.output?.schema?.properties?.code?.type ?? '') === 'number')
+
+const sshResult = await ssh.execute({ node: 'nvidia', command: 'echo hi', timeoutMs: 30000 })
+equal('ssh 调的是 remoteNodes.execute，并透传超时', calls.at(-1)?.key, 'execute')
+equal('ssh 把参数原样递给宿主', JSON.stringify(calls.at(-1)?.args), JSON.stringify(['nvidia', 'echo hi', 30000]))
+equal('ssh 结果原样回到工具层', sshResult.stdout, 'hi')
+check('ssh 渲染带节点与命令', ssh.output.render({}, sshResult).map((part) => part.text).join('').includes('[nvidia] $ echo hi'))
+
+check('sftp 的六种 action', sftp?.parameters?.properties?.action?.enum?.join(' ') === 'list upload download mkdir rename remove')
+await sftp.execute({ node: 'nvidia', action: 'list', path: 'C:\\work' })
+equal('list 调 listDir', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'listDir|nvidia|C:\\work')
+await sftp.execute({ node: 'nvidia', action: 'upload', localPath: 'C:\\a.txt', path: 'C:\\b.txt' })
+equal('upload 调 upload（本机路径在前）', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'upload|nvidia|C:\\a.txt|C:\\b.txt')
+const uploaded = await sftp.execute({ node: 'nvidia', action: 'upload', localPath: 'C:\\a.txt', path: 'C:\\b.txt' })
+check('对端绝对路径原样回到工具层', (uploaded?.realPath ?? '') === 'C:\\Users\\x\\b.txt')
+await sftp.execute({ node: 'nvidia', action: 'download', path: 'C:\\b.txt', localPath: 'C:\\a.txt' })
+equal('download 调 download', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'download|nvidia|C:\\b.txt|C:\\a.txt')
+await sftp.execute({ node: 'nvidia', action: 'mkdir', path: 'C:\\x' })
+equal('mkdir 调 mkdir', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'mkdir|nvidia|C:\\x')
+await sftp.execute({ node: 'nvidia', action: 'rename', path: 'C:\\x', to: 'C:\\y' })
+equal('rename 调 rename', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'rename|nvidia|C:\\x|C:\\y')
+await sftp.execute({ node: 'nvidia', action: 'remove', path: 'C:\\x', directory: true })
+equal('remove 把 directory 传下去', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'remove|nvidia|C:\\x|true')
+
+let refused = ''
+try {
+  await sftp.execute({ node: 'nvidia', action: 'chmod', path: 'C:\\x' })
+} catch (error) {
+  refused = String(error?.message ?? error)
+}
+check('未知 action 直接拒绝', refused.includes('未知的 action'))
+
+/** 服务缺失时必须当场报错，而不是注册两枚点了才炸的工具。 */
+let missing = ''
+try {
+  apply({ get: () => undefined, tools: { register: () => () => {} }, effect: (fn) => fn() })
+} catch (error) {
+  missing = String(error?.message ?? error)
+}
+check('remoteNodes 缺失时拒绝加载这一行', missing.includes('remoteNodes'))
+
+finish()

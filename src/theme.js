@@ -208,10 +208,23 @@ export const styles = {
   sessionTreeAction: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, margin: -4, padding: 0, border: 0, borderRadius: 'var(--dsw-radius-xs, 4px)', background: 'transparent', color: 'var(--dsw-alias-label-tertiary, #a6a9ae)', cursor: 'pointer' },
   /* 工作区行/会话行 hover 时的动作列：原生 `.rowActions` —— 20 高、gap 13（两枚 -4 外边距的 24 钮叠出 ~5px 视觉间距）；display 交给 CSS 的 `[data-rp-actions]` */
   sessionTreeActions: { flex: 'none', alignItems: 'center', height: 20, gap: 13 },
+  /* 行内「⋯」字形：原生用的是 16px 图标，这里用等大的省略号字符版 */
+  sessionTreeEllipsis: { fontSize: 15, lineHeight: 1, letterSpacing: 1 },
   /* 会话行常态右位：原生 `.rowResting` —— 20 高、gap 6；display 交给 CSS 的 `[data-rp-resting]` */
   sessionTreeResting: { flex: 'none', alignItems: 'center', height: 20, gap: 6 },
   /* 工作区 ⋯ 菜单：原生 Menu `.list` —— 4 内距、144~360 宽、lg 圆角、prominent 阴影 */
-  menuIconSlot: { display: 'inline-flex', flex: 'none', width: 14, justifyContent: 'center', color: 'inherit' },
+  wsMenu: {
+    position: 'fixed', zIndex: 1100, boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
+    padding: 4, minWidth: 144, maxWidth: 360, borderRadius: 'var(--dsw-radius-lg, 10px)',
+    background: 'var(--dsw-menu-surface-fill, rgba(252,253,254,0.7))',
+    backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: T.elevationProminent,
+    /* 原生 Menu `.list`：prominent 阴影外还有一条 l1 发丝描边，颜色由这个变量喂给 elevation */
+    '--dsw-elevation-stroke-color': 'var(--dsw-alias-border-l1, #ececec)',
+  },
+  /* 菜单分隔线：原生 Menu `.separator` —— 0.5px、3/8 外边距 */
+  wsMenuSeparator: { height: '0.5px', margin: '3px 8px', background: 'var(--dsw-alias-border-l2, #e0e1e4)' },
+  /* 菜单行图标位：原生 Menu `.itemIcon` —— 14×14、居中、`menu-icon` 灰 */
+  menuIconSlot: { display: 'inline-flex', flex: 'none', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, color: 'var(--dsw-alias-menu-icon, #6f7377)' },
   /* 重命名对话框：原生 Modal `.dialog`（380 宽、20 gap、底部 24）+ WorkspaceBrowser `.renameInput` */
   renameDialog: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 20, width: 'min(380px, 100%)', padding: '0 0 24px', overflow: 'hidden', borderRadius: 'var(--dsw-radius-panel, 12px)', background: 'var(--dsw-alias-bg-layer-2, #fff)', boxShadow: T.elevationProminent },
   renameInput: { boxSizing: 'border-box', width: '100%', height: 44, padding: '7px 14px', border: '0.5px solid var(--dsw-alias-border-l4, #dcdde0)', borderRadius: 'var(--dsw-radius-lg, 12px)', outline: 'none', background: 'transparent', fontSize: 14, fontWeight: 400, lineHeight: '22px', color: T.pri },
@@ -474,7 +487,7 @@ scrollbarGutter: 'stable',
   splitCaret: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, border: 0, background: 'transparent', color: T.sec, cursor: 'pointer', padding: 0 },
   /* 「显示文件位置」菜单：同 Menu 卡片规格，浮在卡片之上（卡片自身 overflow:hidden，所以要 fixed 定位） */
   pathMenu: { position: 'fixed', zIndex: 220, boxSizing: 'border-box', padding: 4, minWidth: 188, borderRadius: T.radiusLg10, background: 'var(--dsw-menu-surface-fill, rgba(252,253,254,0.7))', backdropFilter: T.menuBlur, WebkitBackdropFilter: T.menuBlur, boxShadow: 'var(--dsw-elevation-prominent, 0.5px 0 0 0 var(--dsw-alias-border-l1, #ececec), 0 12px 32px rgba(0,0,0,0.16))' },
-  pathMenuItem: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', minHeight: 34, padding: '6px 8px', border: 'none', borderRadius: T.radiusMd, background: 'transparent', color: T.pri, cursor: 'pointer', fontSize: 13, lineHeight: '20px', textAlign: 'left' },
+  pathMenuItem: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 6, width: '100%', minHeight: 34, padding: '6px 8px', border: 'none', borderRadius: T.radiusMd, background: 'transparent', color: T.pri, cursor: 'pointer', fontSize: 13, lineHeight: '20px', textAlign: 'left' },
   viewMenuDivider: { height: 0.5, margin: '4px 6px', background: 'var(--dsw-alias-border-l2, #e3e4e6)' },
   /* 远程端主界面头部：一行放下返回、标题、地址与「会话 / 访问」标签 */
   peerPageHeader: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 12, minWidth: 0 },

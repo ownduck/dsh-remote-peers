@@ -1,16 +1,18 @@
 {
   "name": "dsh-remote-peers",
   "description": "DeepSeek Harness plugin: peer with another DSH over LAN — token-gated gateway plus a remote-sessions panel",
-  "version": "0.3.231",
+  "version": "0.3.234",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
+    "./tools": "./tools.mjs",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.mjs",
+    "tools.mjs",
     "lib/client.js",
     "cordis.patch.yml",
     "vendor/**",

@@ -5,6 +5,7 @@ import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloa
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
 import { ScreenLocalCard, ScreenPanel } from './screen.js'
+import { registerPeerComposer, registerPeerText, PEER_RULE_ID } from './composer-peer.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 
 /** 远程访问的文件权限：与 DSH 会话权限同三档、同措辞。 */
@@ -371,6 +372,9 @@ const markdownLabels = {
     const OPEN_SESSION_PENDING = new Map()
     /** 已挂载面板的监听器：意图在别人挂载前落下时，也能立刻送给目标面板。 */
     const OPEN_SESSION_WATCHERS = new Set()
+    /** 侧栏「新会话」的意图：键是面板键，值是工作区 id（消费方见 `requestCreateSession`）。 */
+    const CREATE_SESSION_PENDING = new Map()
+    const CREATE_SESSION_WATCHERS = new Set()
 
     /**
      * 请求某个端打开一条会话。
@@ -380,6 +384,17 @@ const markdownLabels = {
     function requestOpenSession(key, sessionId) {
       OPEN_SESSION_PENDING.set(key, sessionId)
       for (const watcher of [...OPEN_SESSION_WATCHERS]) {
+        try { watcher(key) } catch { /* 视图正在卸载 */ }
+      }
+    }
+
+    /**
+     * 侧栏工作区行右侧「新会话」的意图：侧栏只有工作区 id，建会话与刷新清单都在端主面板里，
+     * 所以和 `requestOpenSession` 一样只递个意图，由面板用自己的 `createSessionIn` 落地。
+     */
+    function requestCreateSession(key, workspaceId) {
+      CREATE_SESSION_PENDING.set(key, workspaceId)
+      for (const watcher of [...CREATE_SESSION_WATCHERS]) {
         try { watcher(key) } catch { /* 视图正在卸载 */ }
       }
     }
@@ -694,6 +709,20 @@ const markdownLabels = {
       if (mode !== 'lan' && mode !== 'gateway') return []
       return (peers ?? []).filter((peer) => peerModeOf(peer) === mode)
     }
+
+    /**
+     * 会话框里的连接方式叫法：经网关接进来的是跨域节点，直连的是局域网节点。
+     * 与「连接方式」区里的开关用词（跨域网关 / 局域网）区分开，这里说的是节点本身。
+     */
+    const peerModeLabelOf = (peer) => (peerModeOf(peer) === 'gateway' ? '跨域节点' : '局域网节点')
+
+    /**
+     * 节点在网中的地址：网关取虚拟网 IP 与对端在网内监听的端口；
+     * `host:port` 是本机转发口（127.0.0.1 之类），出了本机就没意义，不往界面上放。
+     */
+    const peerEndpointTextOf = (peer) => (peer?.via === 'gateway' && peer.gateway !== undefined
+      ? `${peer.gateway.vip}:${peer.gateway.port}`
+      : `${peer?.host ?? ''}:${peer?.port ?? ''}`)
 
     function RemotePeersPanel(injected) {
       /** 由左栏「远程 · 机器名」入口传入：为真时直接进入该端，只显示会话区。 */
@@ -2691,6 +2720,15 @@ const markdownLabels = {
         }
       }, [call, notice])
 
+      /** 「工作区」那行的「打开」：让本机的文件管理器定位到这个目录，成功不弹提示（窗口本身就是反馈）。 */
+      const openWorkspaceDir = useCallback(async (dir) => {
+        try {
+          await call('ssh/openPath', { path: dir })
+        } catch (failure) {
+          notice(`打开目录失败：${errorText(failure)}`, false)
+        }
+      }, [call, notice])
+
       /**
        * 点「连接」即连：开弹窗、直接建会话，走对端的同一套内置通道（共享密钥认证），
        * 不填用户名、不填密码。
@@ -2974,6 +3012,9 @@ const markdownLabels = {
        * 不发任何信号，所以入口只挂在左栏图标自己身上。
        */
       const focusPeerId = focusPeer === null || focusPeer === undefined ? '' : String(focusPeer.id)
+      /** 新建会话的监听只挂一次：`createSessionIn` 随 `creatingIn` 变化，直接进依赖会让监听反复重挂。 */
+      const createSessionRef = useRef(createSessionIn)
+      createSessionRef.current = createSessionIn
       useEffect(() => {
         if (focusPeerId === '') return undefined
         const key = panelKeyOf(focusPeerId)
@@ -2995,11 +3036,22 @@ const markdownLabels = {
           if (changed === key) setEntryTick((value) => value + 1)
         }
         PEER_ENTRY_WATCHERS.add(entryWatcher)
+        /** 侧栏工作区行点「新会话」：交给面板自己的 `createSessionIn`（它建完会刷新清单再打开）。 */
+        const createWatcher = (changed) => {
+          if (changed !== key) return
+          const workspaceId = CREATE_SESSION_PENDING.get(key)
+          if (workspaceId === undefined) return
+          CREATE_SESSION_PENDING.delete(key)
+          void createSessionRef.current(workspaceId)
+        }
+        CREATE_SESSION_WATCHERS.add(createWatcher)
         /** 挂载前就点过这个端时，这次挂载要把它补上。 */
         openPending()
+        createWatcher(key)
         return () => {
           OPEN_SESSION_WATCHERS.delete(watcher)
           PEER_ENTRY_WATCHERS.delete(entryWatcher)
+          CREATE_SESSION_WATCHERS.delete(createWatcher)
         }
       }, [focusPeerId, openRemoteSession])
 
@@ -3449,15 +3501,39 @@ const markdownLabels = {
       /**
        * 刚被点进来、还等着解析成会话：这中间一律只画整幅 loading，
        * 不能落端详情（「访问」页会先露出「还没有连上这个节点的文件」）。
-       * 判据取两处：还在队列里的进端意图，以及已经发起解析、会话尚未打开的 `enteringKey`。
+       * 判据取四处：还在队列里的进端意图、已经发起解析但会话尚未打开的 `enteringKey`、
+       * 正在新建会话的窗口（`creatingKey`）、以及刚切到某端时会话清单还没落地的窗口（`listingKey`）。
        */
       const pendingKey = focusPeerId !== '' && PEER_ENTRY_PENDING.has(panelKeyOf(focusPeerId))
         ? panelKeyOf(focusPeerId)
         : ''
-      const waitingKey = enteringKey !== '' ? enteringKey : pendingKey
-      if (waitingKey !== '' && openSession === null) {
-        const waitingPeer = peers.find((item) => panelKeyOf(item.id) === waitingKey) ?? focusedPeer ?? null
-        return renderEntryWait(waitingPeer)
+      /**
+       * 侧栏「新会话」已经把意图递过来了、面板还在建（`createSessionIn` 的中间窗口）。
+       * 此时 `listed` 多半已是 true，前两处判据都为空，若不管就会先落一屏端详情。
+       * 面板可能还没认下 `activePeer`（刚被 `selectPanel` 切过来），所以退到焦点端。
+       */
+      const creatingKey = creatingIn !== '' && (activePeer !== '' || focusPeerId !== '')
+        ? panelKeyOf(activePeer !== '' ? activePeer : focusPeerId)
+        : ''
+      /**
+       * 刚切到某个端、会话清单还没落地（`loadSessions` 的中间窗口）：这段时间右侧也只画整幅 loading。
+       * 左栏此时正是骨架（同一个 `listed !== true`），右边要是画端详情，就会闪一屏「还没有连上这个节点的文件」。
+       */
+      const listingKey = isFocused && activePeer !== '' && listed !== true && peerTab === 'chat'
+        ? panelKeyOf(activePeer)
+        : ''
+      const waiting = enteringKey !== ''
+        ? { key: enteringKey, kind: 'enter' }
+        : pendingKey !== ''
+          ? { key: pendingKey, kind: 'enter' }
+          : creatingKey !== ''
+            ? { key: creatingKey, kind: 'create' }
+            : listingKey !== ''
+              ? { key: listingKey, kind: 'enter' }
+              : null
+      if (waiting !== null && openSession === null) {
+        const waitingPeer = peers.find((item) => panelKeyOf(item.id) === waiting.key) ?? focusedPeer ?? null
+        return renderEntryWait(waitingPeer, waiting.kind)
       }
       /** 列表只呈现当前启用方式下的节点；方式未启用时为空。 */
       const shownPeers = peersForMode(peers, mode)
@@ -4142,6 +4218,7 @@ const markdownLabels = {
         const port = local.port > 0 ? local.port : 36400
         const switching = sshBusy === 'enable' || sshBusy === 'disable'
         const access = SSH_ACCESS_OPTIONS.some((option) => option.id === local.access) ? local.access : 'workspace'
+        const workspaceRoot = typeof local.root === 'string' ? local.root : ''
         const hosts = (local.addresses ?? [])
           .filter((item) => typeof item === 'string' && item !== '')
 
@@ -4201,8 +4278,32 @@ const markdownLabels = {
               })),
           ),
           h('div', { style: styles.row },
-            h('span', { style: styles.muted }, '范围'),
-            h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : '默认工作区')),
+            h('span', { style: styles.muted }, '工作区'),
+            access === 'full'
+              ? h('span', { style: styles.mono }, '整台机器')
+              : h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' } },
+                  h('span', {
+                    // 与「连接码」同一套：点一下整条路径进剪贴板，只有手形光标提示可点。
+                    style: workspaceRoot === ''
+                      ? styles.mono
+                      : { ...styles.mono, wordBreak: 'break-all', cursor: 'pointer' },
+                    onClick: workspaceRoot === '' ? null : () => void copyFilePath(workspaceRoot),
+                  }, workspaceRoot === '' ? '默认工作区' : workspaceRoot),
+                  workspaceRoot === ''
+                    ? null
+                    : h('button', {
+                        style: copiedPath === workspaceRoot ? { ...styles.buttonCopied, flexShrink: 0 } : { ...styles.button, flexShrink: 0 },
+                        onClick: () => void copyFilePath(workspaceRoot),
+                      }, copiedPath === workspaceRoot
+                        ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制')
+                        : '复制'),
+                  workspaceRoot === ''
+                    ? null
+                    : h('button', {
+                        style: { ...styles.button, flexShrink: 0 },
+                        onClick: () => void openWorkspaceDir(workspaceRoot),
+                      }, '打开'),
+                ),
           ),
           /* 远程观看的两件外部组件：这台机器是被看的一方，所以补装入口挂在自己的「远程访问」里，
              不放在「观看」页（那一页看的是别人的机器，只在那边装才生效）。 */
@@ -4576,15 +4677,21 @@ const markdownLabels = {
         return workspaces.find((item) => sessionIdsOf(item).includes(sessionId)) ?? null
       }
 
-      /** 进端会话的中间态：整幅 loading，不画端详情页头（那会让点节点时先闪一趟详情页） */
-      function renderEntryWait(peer) {
+      /**
+       * 端页的中间态：整幅 loading，不画端详情页头（那会让点节点时先闪一趟「还没有连上这个节点的文件」）。
+       * @param peer - 该端
+       * @param kind - `enter` 进端解析会话；`create` 侧栏点了「新会话」
+       */
+      function renderEntryWait(peer, kind = 'enter') {
         const name = String(peer?.name ?? peer?.id ?? '远程端')
+        const title = kind === 'create' ? `正在「${name}」新建会话` : `正在打开「${name}」`
+        const hint = kind === 'create' ? '正在创建工作区里的会话并打开…' : '正在获取这个节点的会话…'
         return h('div', { style: styles.conversationPage, 'data-remote-peers-scroll': '' },
           h('div', { style: styles.entryLoading },
             h('div', { style: styles.entryLoadingInner },
               h('div', { style: { display: 'inline-flex', color: T.ter } }, spinnerGlyph(18)),
-              h('div', { style: styles.entryLoadingTitle }, `正在打开「${name}」`),
-              h('div', { style: styles.entryLoadingHint }, '正在获取这个节点的会话…'),
+              h('div', { style: styles.entryLoadingTitle }, title),
+              h('div', { style: styles.entryLoadingHint }, hint),
             ),
           ),
         )
@@ -9361,6 +9468,96 @@ const markdownLabels = {
       /** 镜像还是别的端（或还没来）：先画骨架，别拿上一个端的树和「暂无会话」糊上去。 */
       const ready = view.peerId !== '' && view.peerId === peerId
 
+      /** 工作区行右侧「⋯」菜单与「重命名 / 删除」对话框：照原生 `WorkspaceBrowser` 的那一套局部状态。 */
+      const [wsMenu, setWsMenu] = useState(null)
+      const [renameAsk, setRenameAsk] = useState(null)
+      const [renameDraft, setRenameDraft] = useState('')
+      const [renaming, setRenaming] = useState(false)
+      const [renameError, setRenameError] = useState('')
+      const [deleteAsk, setDeleteAsk] = useState(null)
+      const [deleting, setDeleting] = useState(false)
+      const [deleteError, setDeleteError] = useState('')
+      /** 已提交删除的工作区 id：等对端投影里真的没了才关对话框（原生 `deleteCommittedId` 同一做法）。 */
+      const [deleteCommittedId, setDeleteCommittedId] = useState('')
+      useDismissOutside(wsMenu !== null, () => setWsMenu(null), '[data-rp-ws-anchor]')
+      useEffect(() => {
+        if (deleteCommittedId === '') return
+        const present = (Array.isArray(view.workspaces) ? view.workspaces : [])
+          .some((workspace) => String(workspace.workspaceId) === deleteCommittedId)
+        if (present) return
+        setDeleting(false)
+        setDeleteCommittedId('')
+        setDeleteAsk(null)
+      }, [deleteCommittedId, view.workspaces])
+
+      /** 「⋯」菜单的落点：贴行下方，放不下就翻到上方（与原生 `clampMenuTop/clampMenuLeft` 同一口径）。 */
+      const menuPlacement = (rect) => {
+        const height = 44
+        const below = rect.bottom + 4
+        return {
+          top: below + height + 8 <= globalThis.innerHeight ? below : Math.max(8, rect.top - 4 - height),
+          left: Math.max(8, Math.min(rect.left, globalThis.innerWidth - 144 - 8)),
+        }
+      }
+
+      /** 工作区行「新会话」：和点一条会话一样先切到该端，再把意图递给主面板去建（它建完会刷新清单再打开）。 */
+      const newSessionIn = (workspaceId) => {
+        const key = panelKeyOf(peerId)
+        if (layout !== null) {
+          try { layout.selectPanel(key) } catch { /* 这个端的主面板还没注册 */ }
+        }
+        /** 投影里没带 id 的组按对端的默认工作区走（原生 `default-workspace` 同一口径）。 */
+        requestCreateSession(key, workspaceId === '' ? 'default-workspace' : workspaceId)
+      }
+
+      /** 重命名工作区：请求发出后由对端广播回完整清单，侧栏和主面板一起更新。 */
+      const renameWorkspace = async () => {
+        if (renameAsk === null || renaming) return
+        const title = renameDraft.trim()
+        if (title === '') {
+          setRenameError('名字不能为空')
+          return
+        }
+        setRenaming(true)
+        setRenameError('')
+        try {
+          const result = await api.call('proxy', {
+            id: peerId,
+            method: 'workspace/rename',
+            payload: { args: { request: { workspaceId: renameAsk.workspaceId, title } } },
+          })
+          envelopeOf(result, '节点没能重命名工作区')
+          setRenameAsk(null)
+          setRenameDraft('')
+        } catch (failure) {
+          setRenameError(errorText(failure))
+        } finally {
+          setRenaming(false)
+        }
+      }
+
+      /**
+       * 删除对端的工作区：只移出工作区列表，文件夹与会话记录留在对端，会话落到「未分组」。
+       * 请求成功不代表投影已更新，所以先记下 id，等 `workspaces` 里真的没有它再关对话框。
+       */
+      const deleteWorkspace = async () => {
+        if (deleteAsk === null || deleting) return
+        setDeleting(true)
+        setDeleteError('')
+        try {
+          const result = await api.call('proxy', {
+            id: peerId,
+            method: 'workspace/delete',
+            payload: { args: { request: { workspaceId: deleteAsk.workspaceId } } },
+          })
+          envelopeOf(result, '节点没能删除工作区')
+          setDeleteCommittedId(deleteAsk.workspaceId)
+        } catch (failure) {
+          setDeleting(false)
+          setDeleteError(errorText(failure))
+        }
+      }
+
       /** 置顶/归档：对端回完整集合并广播，主面板与这里都靠广播更新，所以只需把请求发出去。 */
       const setFlag = (method, sessionId) => {
         if (api === undefined || peerId === '') return
@@ -9414,6 +9611,7 @@ const markdownLabels = {
         const path = String(workspace.path ?? '')
         return {
           key: `ws:${workspace.workspaceId}`,
+          workspaceId: String(workspace.workspaceId ?? ''),
           title: sidebarWorkspaceTitle(workspace),
           path: sidebarFolderPath(path),
           rows,
@@ -9444,7 +9642,7 @@ const markdownLabels = {
         else siblings.push(node)
       }
       for (const node of workspaces) adopt(node)
-      if (orphans.length > 0) adopt({ key: 'orphans', title: '未分组', path: '', rows: orphans })
+      if (orphans.length > 0) adopt({ key: 'orphans', workspaceId: '', title: '未分组', path: '', rows: orphans })
 
       /** 行外壳：原生 `.projectRow` / `.sessionRow` 的左边距，按层累进 12px。 */
       const rowButton = (key, depth, body, onClick, extra, lead = 0) => h('button', {
@@ -9468,22 +9666,56 @@ const markdownLabels = {
         return (childrenOf.get(group.key) ?? []).some((child) => containsOpenSession(child))
       }
 
-      /** 工作区行：folder 图标与实心三角在 hover 时互换（与主内容区同一条 CSS 规则）。 */
+      /** 工作区行：folder 图标与实心三角在 hover 时互换（与主内容区同一条 CSS 规则）；
+       *  右侧照原生 `.projectRow` 挂「⋯」与「新会话」两枚钮，只在 hover / 菜单打开时常显。
+       *  行外壳是 `div[role=button]`：`<button>` 里塞不下子按钮，原生同款也是这个做法。 */
       const folderRow = (group, depth) => {
         const open = closed[group.key] !== true
         const active = containsOpenSession(group)
-        return rowButton(group.key, depth,
-          [
-            h('span', {
-              key: 'lead',
-              style: { ...styles.treeLeadSlot, marginRight: 6, color: active ? T.biz : undefined },
-            },
-              h('span', { key: 'folder', 'data-rp-folder-icon': '' }, navFolderGlyph(open)),
-              h('span', { key: 'chevron', 'data-rp-chevron': '' }, triangleFillGlyph(open))),
-            h('span', { key: 'label', style: styles.sessionTreeLabel }, group.title),
-          ],
-          () => setClosed((previous) => ({ ...previous, [group.key]: previous[group.key] !== true })),
-          { 'data-rp-row': 'folder' })
+        /** 「未分组」不是真工作区（对端没有可建会话的落点），其余组都挂原生那两枚钮。 */
+        const hasWorkspace = group.key !== 'orphans'
+        const menuOpen = wsMenu !== null && wsMenu.key === group.key
+        const iconButton = (name, label, glyph, run, extra) => h('button', {
+          key: name,
+          type: 'button',
+          'aria-label': label,
+          style: styles.sessionTreeAction,
+          onMouseEnter: (event) => { event.currentTarget.style.color = T.pri },
+          onMouseLeave: (event) => { event.currentTarget.style.color = '' },
+          onClick: (event) => { event.stopPropagation(); run(event) },
+          ...extra,
+        }, glyph)
+        const toggle = () => setClosed((previous) => ({ ...previous, [group.key]: previous[group.key] !== true }))
+        return h('div', {
+          key: group.key,
+          role: 'button',
+          tabIndex: 0,
+          style: { ...styles.sideRow, paddingLeft: SIDE_ROW_PAD + depth * SIDE_INDENT },
+          onClick: toggle,
+          onKeyDown: (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            toggle()
+          },
+          'data-rp-row': 'folder',
+          'data-rp-open': menuOpen ? 'true' : undefined,
+        },
+        h('span', {
+          key: 'lead',
+          style: { ...styles.treeLeadSlot, marginRight: 6, color: active ? T.biz : undefined },
+        },
+          h('span', { key: 'folder', 'data-rp-folder-icon': '' }, navFolderGlyph(open)),
+          h('span', { key: 'chevron', 'data-rp-chevron': '' }, triangleFillGlyph(open))),
+        /* 原生 `.projectRow .title { margin: 0 6px }`：右侧 6px 把标题与动作列隔开 */
+        h('span', { key: 'label', style: { ...styles.sessionTreeLabel, marginRight: 6 } }, group.title),
+        hasWorkspace
+          ? h('span', { key: 'actions', style: styles.sessionTreeActions, 'data-rp-actions': '' },
+            iconButton('menu', '工作区菜单', h('span', { style: styles.sessionTreeEllipsis }, '⋯'), (event) => {
+              const { top, left } = menuPlacement(event.currentTarget.getBoundingClientRect())
+              setWsMenu({ key: group.key, workspaceId: group.workspaceId, title: group.title, top, left })
+            }, { 'data-rp-ws-anchor': '' }),
+            iconButton('new', '新会话', newChatGlyph(14), () => newSessionIn(group.workspaceId)))
+          : null)
       }
 
       /** 会话行：常态是「时间 +（置顶时）图钉」，hover 换成「归档 + 置顶」两枚图标钮。 */
@@ -9625,6 +9857,136 @@ const markdownLabels = {
         },
       }, viewOptionsGlyph(14))
 
+      /** 工作区「⋯」菜单：原生 Menu `.list` —— 重命名在上，分隔线之后是危险色的「删除工作区」。 */
+      const workspaceMenu = () => wsMenu === null ? null : h('div', {
+        key: 'ws-menu',
+        role: 'menu',
+        style: { ...styles.wsMenu, top: wsMenu.top, left: wsMenu.left },
+        'data-dsh-popup': '',
+        onClick: (event) => event.stopPropagation(),
+      },
+      h('div', {
+        role: 'menuitem',
+        style: styles.pathMenuItem,
+        ...hoverBackdrop(T.hover),
+        onClick: () => {
+          setRenameAsk({ workspaceId: wsMenu.workspaceId, title: wsMenu.title })
+          setRenameDraft(wsMenu.title)
+          setRenameError('')
+          setWsMenu(null)
+        },
+      },
+      h('span', { style: styles.menuIconSlot }, renameGlyph(14)),
+      h('span', { style: { flex: '1 1 auto', textAlign: 'left' } }, '重命名')),
+      h('div', { key: 'sep', role: 'separator', style: styles.wsMenuSeparator }),
+      h('div', {
+        role: 'menuitem',
+        'data-rp-danger': '',
+        style: { ...styles.pathMenuItem, color: 'var(--dsw-alias-state-error-primary, #d92d20)' },
+        onMouseEnter: (event) => { event.currentTarget.style.background = 'var(--dsw-alias-interactive-bg-hover-danger, rgba(217,45,32,0.08))' },
+        onMouseLeave: (event) => { event.currentTarget.style.background = 'transparent' },
+        onClick: () => {
+          setDeleteAsk({ workspaceId: wsMenu.workspaceId, title: wsMenu.title })
+          setDeleteError('')
+          setWsMenu(null)
+        },
+      },
+      h('span', {
+        key: 'icon',
+        style: { ...styles.menuIconSlot, color: 'var(--dsw-alias-state-error-primary, #d92d20)' },
+      }, trashGlyph(14)),
+      h('span', { style: { flex: '1 1 auto', textAlign: 'left' } }, '删除工作区')))
+
+      /** 重命名对话框：照原生 Modal —— 标题、一个输入框、取消 / 保存。 */
+      const renameDialog = () => renameAsk === null ? null : h('div', {
+        key: 'rename',
+        style: styles.permDialogOverlay,
+        onClick: () => { if (!renaming) setRenameAsk(null) },
+      },
+      h('div', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '重命名工作区',
+        style: styles.renameDialog,
+        onClick: (event) => event.stopPropagation(),
+      },
+      h('div', { style: styles.permDialogHead }, '重命名工作区'),
+      h('div', { style: { ...styles.permDialogBody, gap: 8 } },
+        h('input', {
+          type: 'text',
+          autoFocus: true,
+          value: renameDraft,
+          'aria-label': '工作区名称',
+          style: styles.renameInput,
+          onChange: (event) => { setRenameDraft(event.target.value); setRenameError('') },
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void renameWorkspace()
+            }
+            if (event.key === 'Escape' && !renaming) setRenameAsk(null)
+          },
+        }),
+        renameError === '' ? null : h('span', { style: styles.renameErrorText }, renameError)),
+      h('div', { style: styles.permDialogFooter },
+        h('button', {
+          type: 'button',
+          style: styles.permCancel,
+          disabled: renaming,
+          onClick: () => setRenameAsk(null),
+        }, '取消'),
+        h('button', {
+          type: 'button',
+          style: renaming || renameDraft.trim() === ''
+            ? { ...styles.permConfirm, ...styles.permConfirmDisabled }
+            : styles.permConfirm,
+          disabled: renaming || renameDraft.trim() === '',
+          onClick: () => void renameWorkspace(),
+        }, renaming ? '保存中' : '保存'))))
+
+      /**
+       * 删除对话框：照原生 Modal —— 标题、一句后果说明（只移出列表，文件夹与会话保留、
+       * 会话落到「未分组」）、删除中状态、取消 / 红色「删除工作区」。
+       */
+      const closeDelete = () => {
+        if (deleting) return
+        setDeleteAsk(null)
+        setDeleteError('')
+      }
+      const deleteDialog = () => deleteAsk === null ? null : h('div', {
+        key: 'delete',
+        style: styles.permDialogOverlay,
+        onClick: closeDelete,
+      },
+      h('div', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '删除工作区',
+        style: styles.renameDialog,
+        onClick: (event) => event.stopPropagation(),
+      },
+      h('div', { style: styles.permDialogHead }, '删除工作区'),
+      h('div', { style: styles.permDialogBody },
+        h('div', { key: 'desc', style: { fontSize: 14, lineHeight: '22px', color: T.sec } },
+          `将把“${deleteAsk.title}”从工作区列表中移除。文件夹与会话记录会保留，其会话将显示在“未分组”下。`),
+        deleting
+          ? h('div', { key: 'status', role: 'status', style: { marginTop: 8, fontSize: 12, lineHeight: '18px', color: T.sec } }, '正在删除工作区…')
+          : null,
+        deleteError === '' ? null : h('span', { key: 'error', role: 'alert', style: styles.renameErrorText }, deleteError)),
+      h('div', { style: styles.permDialogFooter },
+        h('button', {
+          type: 'button',
+          style: styles.permCancel,
+          disabled: deleting,
+          onClick: closeDelete,
+        }, '取消'),
+        h('button', {
+          type: 'button',
+          style: { ...styles.permCancel, color: 'var(--dsw-alias-state-error-primary, #d92d20)' },
+          disabled: deleting,
+          onClick: () => void deleteWorkspace(),
+        }, '删除工作区'))))
+
       const header = searching
         ? h('div', { key: 'search', style: { ...styles.sideHeader, paddingLeft: 8 } },
           h('div', { key: 'field', style: styles.sideSearch },
@@ -9668,7 +10030,10 @@ const markdownLabels = {
 
       return h('div', { style: styles.sidePane, 'data-rp-tree': '', 'data-remote-peers-scroll': '' },
         header,
-        h('div', { key: 'scroll', style: styles.sideScroll }, body))
+        h('div', { key: 'scroll', style: styles.sideScroll }, body),
+        workspaceMenu(),
+        renameDialog(),
+        deleteDialog())
     }
 
     /**
@@ -10160,6 +10525,34 @@ const markdownLabels = {
       PANEL_WATCH_STOP = watchPanel(syncWorkspaces)
       syncWorkspaces()
       ctx.slots.inject('sidebar.workspaces', () => syncWorkspaces())
+      /** 输入框节点入口：工具行胶囊 + `@` 里的「远程节点」组，热更新重跑前先收掉上一份。 */
+      if (typeof globalThis.__rpPeerComposerDispose === 'function') {
+        try { globalThis.__rpPeerComposerDispose() } catch { /* 上一份已经失效 */ }
+        globalThis.__rpPeerComposerDispose = null
+      }
+      globalThis.__rpPeerComposerDispose = registerPeerComposer(ctx, {
+        snapshot: () => ({ ...PeerCatalog.state }),
+        subscribe: (listener) => PeerCatalog.subscribe(listener),
+        displayName: peerHeaderLabel,
+        modeName: peerModeLabelOf,
+        machineOf: peerEndpointTextOf,
+      })
+      /** 发出去的消息里那颗节点 chip：解析规则 + 转录区渲染，热更新前先收掉上一份。 */
+      if (typeof globalThis.__rpPeerTextDispose === 'function') {
+        try { globalThis.__rpPeerTextDispose() } catch { /* 上一份已经失效 */ }
+        globalThis.__rpPeerTextDispose = null
+      }
+      globalThis.__rpPeerTextDispose = registerPeerText(ctx)
+      ctx.slots.inject('conversation.user.text.node', function* () {
+        const chip = hostPrimitives?.ReferenceChip ?? null
+        yield ctx.slots.register({ name: 'conversation.user.text.node', key: PEER_RULE_ID, priority: 100 }, (props) => {
+          const data = props?.node?.data ?? {}
+          const label = String(data.label ?? '')
+          const ref = String(data.ref ?? '')
+          if (chip === null) return h('span', { style: { color: 'var(--dsw-alias-state-primary, #4a6cf7)' } }, `@${label}`)
+          return h(chip, { appearance: 'session', label, title: ref === '' ? `@node:[${label}]` : `节点 ${ref}` })
+        })
+      })
 
       // 启动时先取一次「固定名单 + 连接方式 + 清单」，左栏入口不必等用户打开管理页；只放固定过的节点。
       Promise.all([
@@ -10183,3 +10576,4 @@ const markdownLabels = {
     exports.requestPeerEntry = requestPeerEntry
     exports.requestOpenSession = requestOpenSession
     exports.handlePeerRowClick = handlePeerRowClick
+    exports.peerEndpointText = peerEndpointTextOf

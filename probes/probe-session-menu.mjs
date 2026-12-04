@@ -261,7 +261,10 @@ if (overflow !== undefined) {
 }
 
 // 会话行没有「⋯」菜单（重命名已整块删除），只在 hover 时给两枚图标钮：归档 / 置顶。
-check('行上不再挂「⋯」菜单', nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '⋯').length === 0)
+// 工作区行的「⋯」是另一回事（原生就有，见 probe-sidebar-switch），这里只看会话行。
+check('会话行上不再挂「⋯」菜单', nodesWhere(tree, (node) => node.props?.['data-rp-row'] === 'session')
+  .every((row) => nodesWhere(row, (child) => child.type === 'button'
+    && textOf(child.props?.children).join('').trim() === '⋯').length === 0))
 const ellipsisTexts = ['置顶会话', '重命名', '复制 Session ID', '归档会话'].filter((label) => texts.includes(label))
 equal('菜单项已随之删除', ellipsisTexts.length, 0)
 

@@ -3,7 +3,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createConnection, createServer as createTcpServer } from 'node:net'
 import { hostname, homedir, networkInterfaces } from 'node:os'
@@ -12,6 +12,9 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gunzipSync, inflateRawSync } from 'node:zlib'
+
+/** 两枚远程工具的注册实现：主会话与子 agent 预设共用同一份。 */
+import { registerRemoteTools } from './tools.mjs'
 
 /** 包根目录：`vendor/` 里的渲染库资源都按它定位（发布包里 `vendor/**` 随包一起走）。 */
 const packageRoot = dirname(fileURLToPath(import.meta.url))
@@ -151,6 +154,27 @@ export function sftpPathOf(raw) {
   }
   if (/^[A-Za-z]:\//u.test(text)) return normalizeSftpSegments(text)
   return normalizeSftpSegments(text.startsWith('/') ? text : `/${text}`)
+}
+
+/**
+ * 工具侧的路径口径：带盘符是 Windows 绝对路径，以 `/` 开头是 Unix 绝对路径，
+ * 两样都没有才算相对（挂在对端默认工作区上）。面板走 `sftpPathOf` 的虚拟根口径，两者不混。
+ * @param raw - 工具收到的路径
+ * @param home - 对端默认工作区的绝对路径（Windows 端形如 `C:\Users\x\ws`）
+ * @returns 能直接交给对端 SFTP 的路径
+ */
+export function toolSftpPath(raw, home) {
+  const text = String(raw ?? '').replace(/\\/gu, '/').trim()
+  if (text === '' || text.includes('\0')) {
+    throw Object.assign(new Error('需要文件路径'), { code: 'ssh/sftp-bad-path' })
+  }
+  if (/^[A-Za-z]:\//u.test(text)) return normalizeSftpSegments(text)
+  if (text.startsWith('/')) {
+    // 对端是 Windows 时 `/Users/x` 指的是盘根下的绝对路径，补上默认工作区所在的盘符。
+    const drive = /^[A-Za-z]:/u.exec(String(home ?? '').replace(/\\/gu, '/'))?.[0] ?? ''
+    return normalizeSftpSegments(drive === '' ? text : `${drive}${text}`)
+  }
+  return normalizeSftpSegments(`/${text}`)
 }
 
 /**
@@ -440,6 +464,13 @@ export function apply(ctx, config = {}) {
           return ok(await sshToggle(false))
         case 'ssh/access':
           return ok(sshSetAccess(payload?.mode))
+        case 'ssh/openPath': {
+          try {
+            return ok(await sshOpenPath(payload?.path))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/open-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
         case 'ssh/peerStatus':
           return ok(await sshPeerStatus(payload?.id))
         case 'ssh/peerProbe':
@@ -1658,6 +1689,46 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * 在本机文件管理器里打开一个工作区目录（卡片上「工作区」那行的「打开」按钮）。
+   * 渲染层传来的是显示用的字符串，这里仍按注册表校验一次：只放行已登记的工作区，
+   * 免得这个入口被当成「打开任意路径」用。
+   * @param raw - 目标目录
+   * @returns 实际打开的绝对目录
+   */
+  async function sshOpenPath(raw) {
+    const text = String(raw ?? '').trim()
+    if (text === '') throw sshError('ssh/open-bad-path', '需要目录路径')
+    const target = resolve(text)
+    const allowed = sshWorkspaceRoots().map((dir) => resolve(dir))
+    const within = allowed.some((dir) => {
+      const rel = relative(dir, target)
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+    })
+    if (!within) throw sshError('ssh/open-denied', '这个路径不在已登记的工作区内')
+    if (!existsSync(target)) throw sshError('ssh/open-missing', `目录不存在：${target}`)
+    if (!statSync(target).isDirectory()) throw sshError('ssh/open-not-dir', `不是目录：${target}`)
+    /* Windows 上 explorer.exe 必须给绝对路径：宿主进程的 PATH 未必带 System32，
+       裸名字会 spawn ENOENT。ENOENT 是异步 'error' 事件，吞掉就会变成「点了没反应」。 */
+    const opener = process.platform === 'win32'
+      ? join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'explorer.exe')
+      : (process.platform === 'darwin' ? 'open' : 'xdg-open')
+    try {
+      /* 交给系统的文件管理器后立即放手，插件不关心它什么时候退出。
+         `spawn` 与 `error` 等一个先到：ENOENT / EPERM 这类启动失败要变成可报的错，
+         否则异步事件被吞掉，界面上就只剩「点了没反应」。 */
+      const child = spawn(opener, [target], { detached: true, stdio: 'ignore' })
+      await new Promise((done) => {
+        child.once('error', (error) => done(error))
+        child.once('spawn', () => done(null))
+      })
+      child.unref()
+    } catch (error) {
+      throw sshError('ssh/open-failed', `打开文件管理器失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    return { path: target }
+  }
+
+  /**
    * 会话的当前工作目录：`workingDirectory` 服务折算出最后一个 `working-directory/change`；
    * header 的 `cwd` 永远是创建时那个项目目录，会话里 `cd` 过之后就不能再拿它当根。
    * @param session - 会话句柄（`sessions.get(id)` 的返回值）
@@ -2394,7 +2465,11 @@ export function apply(ctx, config = {}) {
         if (failure !== undefined) reject(failure)
         else resolve(value)
       }
-      timer = setTimeout(() => finish(undefined, sshError('ssh/exec-timeout', '命令 10 秒内没有返回')), 10000)
+      // 面板的保活命令只给 10 秒；工具跑长命令时由调用方把 `timeoutMs` 抬上去。
+      const timeoutMs = Number.isFinite(Number(payload?.timeoutMs))
+        ? Math.min(600000, Math.max(2000, Math.floor(Number(payload.timeoutMs))))
+        : 10000
+      timer = setTimeout(() => finish(undefined, sshError('ssh/exec-timeout', `命令 ${Math.round(timeoutMs / 1000)} 秒内没有返回`)), timeoutMs)
       session.client.exec(command, (error, stream) => {
         if (error !== undefined && error !== null) {
           finish(undefined, sshError('ssh/exec-failed', error.message))
@@ -2492,6 +2567,23 @@ export function apply(ctx, config = {}) {
         resolve(rest.length <= 1 ? rest[0] : rest)
       })
     })
+  }
+
+  /**
+   * 对端把虚拟路径解析成它自己的绝对路径，给调用方一个能直接引用的落点。
+   * 解不出来只当没有这个字段：写操作已经完成，不该因为展示信息失败而报错。
+   * @param sftp - 该会话的 SFTP 通道
+   * @param path - `sftpPathOf` 规范化后的路径
+   * @returns 对端绝对路径，拿不到时为 undefined
+   */
+  async function sftpRealPathOf(sftp, path) {
+    try {
+      const value = await sftpCall(sftp, 'realpath', [path], 8000)
+      return typeof value === 'string' && value !== '' ? value : undefined
+    } catch (error) {
+      mark(`sftp realpath ${path} 解析失败 ${error?.code ?? error?.message ?? error}`)
+      return undefined
+    }
   }
 
   /** 对端文件在「本机副本」里的稳定来源键：与 HTTP 下载共用一套落盘目录。 */
@@ -2963,6 +3055,192 @@ export function apply(ctx, config = {}) {
       }
     }
     return { closed: true }
+  }
+
+  // ── 给子 agent 用的执行面：`remote_ssh` / `remote_sftp` 两个工具的全部落点 ──────
+  // 工具侧只拿到一个节点名字，会话复用、权限档、路径形态校验都走面板同一套实现，
+  // 免得两处各写一份、对端行为还不一致。
+  /** 节点在工具里的称呼：与左栏显示名同一口径（备注优先，其次机器名，最后 host:port）。 */
+  function nodeLabelOf(peer) {
+    if (typeof peer?.note === 'string' && peer.note !== '') return peer.note
+    if (typeof peer?.name === 'string' && peer.name !== '') return peer.name
+    return `${peer?.host ?? ''}:${peer?.port ?? ''}`
+  }
+
+  /** 工具只递过来一个名字：id、备注、机器名、「备注(机器名)」都认。 */
+  function nodeOf(key) {
+    const text = String(key ?? '').trim()
+    if (text === '') throw new Error('需要指定节点：写节点名、机器名或节点 id 都可以')
+    const byId = peers.find((item) => item.id === text)
+    if (byId !== undefined) return byId
+    const rows = peers.filter((item) => {
+      const label = nodeLabelOf(item)
+      return label === text || String(item?.name ?? '') === text || `${label}(${String(item?.name ?? '')})` === text
+    })
+    if (rows.length === 1) return rows[0]
+    if (rows.length === 0) throw new Error(`没有节点叫「${text}」；现在能看到：${peers.map(nodeLabelOf).join('、') || '（空）'}`)
+    throw new Error(`「${text}」匹配到多个节点，请改用机器名或节点 id：${rows.map(nodeLabelOf).join('、')}`)
+  }
+
+  /** 一条到某节点的 SSH 会话：已经连着就复用，没连就现建（对端没开开关时这里会报出来）。 */
+  async function nodeSessionOf(key) {
+    const peer = nodeOf(key)
+    const existing = [...sshSessions.entries()].find(([, item]) => item.peerId === peer.id)
+    if (existing !== undefined) return { peer, sessionId: existing[0] }
+    const created = await sshConnect({ id: peer.id })
+    return { peer, sessionId: created.sessionId }
+  }
+
+  /** SFTP 通道挂在同一条 SSH 连接上，拿到它就能直接读写对端文件。 */
+  async function nodeSftpOf(key) {
+    const { peer, sessionId } = await nodeSessionOf(key)
+    return { peer, sessionId, sftp: await sftpOf(sshSessionOf(sessionId)) }
+  }
+
+  /** 每个会话的对端默认工作区：工具每 5 秒最多问一次，连发几个写操作不会各问一遍。 */
+  const nodeHomes = new Map()
+
+  /** 对端默认工作区的绝对路径：工具拼相对路径、判断盘符都靠它；同一会话 5 秒内复用。 */
+  async function nodeHomeOf(sessionId) {
+    const cached = nodeHomes.get(sessionId)
+    if (cached !== undefined && Date.now() - cached.at < 5000) return cached.home
+    const { home } = await sshSftpRoots({ sessionId })
+    nodeHomes.set(sessionId, { at: Date.now(), home })
+    return home
+  }
+
+  const remoteNodeApi = {
+    list: () => peers.map((item) => ({ id: item.id, name: nodeLabelOf(item), machine: String(item?.name ?? '') })),
+    /** 一条命令；`timeoutMs` 缺省 10 秒，和面板的保活命令一致。 */
+    async execute(key, command, timeoutMs) {
+      const { peer, sessionId } = await nodeSessionOf(key)
+      const result = await sshExec({ sessionId, command, timeoutMs })
+      return { node: nodeLabelOf(peer), ...result }
+    },
+    async listDir(key, path) {
+      const { peer, sessionId } = await nodeSessionOf(key)
+      // 不给路径就列对端的根（虚拟根＝主目录或各工作区的公共父目录），和面板首屏一致。
+      const target = path === undefined || String(path).trim() === ''
+        ? '/'
+        : toolSftpPath(path, await nodeHomeOf(sessionId))
+      const result = await sshSftpList({ sessionId, path: target })
+      return { node: nodeLabelOf(peer), ...result }
+    },
+    /** 本机 → 对端。整文件流式传，范围由对端的权限档说了算。 */
+    async upload(key, localPath, remotePath) {
+      const source = resolve(String(localPath ?? ''))
+      if (!existsSync(source)) throw new Error(`本机没有这个文件：${source}`)
+      const stats = statSync(source)
+      if (stats.isDirectory()) throw new Error('上传只收单个文件；目录请先在远端建好、再逐个传')
+      const { peer, sessionId, sftp } = await nodeSftpOf(key)
+      const target = toolSftpPath(remotePath, await nodeHomeOf(sessionId))
+      try {
+        await pipeline(createReadStream(source), sftp.createWriteStream(target))
+      } catch (error) {
+        // 失败多半是越出权限档或目录不存在：把对端根目录一并报出来，模型下一次就能直接改路径。
+        const root = await sftpRealPathOf(sftp, '/')
+        throw Object.assign(new Error(`上传到 ${target} 失败：${error?.message ?? error}`
+          + `。对端默认工作区是 ${root ?? '（拿不到）'}：不写盘符也不写开头斜杠的相对写法（如 x.exe、out/a.exe）会落在它下面；`
+          + '写开头斜杠或盘符按绝对路径算，权限档「仅工作区」时必须是它登记的工作区目录。'), {
+          code: 'ssh/sftp-upload-failed',
+        })
+      }
+      invalidateSftpDir(sessionId, sftpParentOf(target))
+      return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, target), bytes: stats.size }
+    },
+    /** 对端 → 本机。目录会在本机先建好。 */
+    async download(key, remotePath, localPath) {
+      const target = resolve(String(localPath ?? ''))
+      const { peer, sessionId, sftp } = await nodeSftpOf(key)
+      const source = toolSftpPath(remotePath, await nodeHomeOf(sessionId))
+      const stats = await sftpCall(sftp, 'lstat', [source])
+      if (isDirMode(stats?.mode)) throw new Error('这是目录，不能当文件下载')
+      mkdirSync(dirname(target), { recursive: true })
+      await pipeline(sftp.createReadStream(source, { highWaterMark: 64 * 1024 }), createWriteStream(target))
+      return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, source), bytes: statSync(target).size }
+    },
+    async mkdir(key, path) {
+      const { peer, sessionId, sftp } = await nodeSftpOf(key)
+      const target = toolSftpPath(path, await nodeHomeOf(sessionId))
+      await sftpCall(sftp, 'mkdir', [target])
+      invalidateSftpDir(sessionId, sftpParentOf(target))
+      return { node: nodeLabelOf(peer), path: target, realPath: await sftpRealPathOf(sftp, target), done: true }
+    },
+    async rename(key, from, to) {
+      const { peer, sessionId, sftp } = await nodeSftpOf(key)
+      const home = await nodeHomeOf(sessionId)
+      const source = toolSftpPath(from, home)
+      const target = toolSftpPath(to, home)
+      await sftpCall(sftp, 'rename', [source, target])
+      invalidateSftpDir(sessionId, sftpParentOf(source))
+      invalidateSftpDir(sessionId, sftpParentOf(target))
+      return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, target), done: true }
+    },
+    async remove(key, path, directory) {
+      const { peer, sessionId, sftp } = await nodeSftpOf(key)
+      const target = toolSftpPath(path, await nodeHomeOf(sessionId))
+      // 先记下真实路径再删：删完 REALPATH 就解不出来了。
+      const realPath = await sftpRealPathOf(sftp, target)
+      await sftpCall(sftp, directory === true ? 'rmdir' : 'unlink', [target])
+      invalidateSftpDir(sessionId, sftpParentOf(target))
+      return { node: nodeLabelOf(peer), path: target, realPath, done: true }
+    },
+  }
+
+  try {
+    ctx.provide('remoteNodes', remoteNodeApi)
+  } catch (error) {
+    mark(`remoteNodes provide throw ${error?.stack ?? error}`)
+  }
+
+  // 普通会话里也放这两枚工具：用户 `@node:[nvidia] 跑 echo hi` 时，当前 agent 自己就能做，
+  // 不必显式说「用 subagent 选某个预设」。子 agent 那份由预设里的 `dsh-remote-peers/tools` 另注册。
+  try {
+    ctx.inject(['tools'], (scope) => {
+      registerRemoteTools(scope, remoteNodeApi)
+    })
+  } catch (error) {
+    mark(`remoteNodes tools inject throw ${error?.stack ?? error}`)
+  }
+
+  /**
+   * 「远程节点操作员」的 Agent Preset：只带这两枚远端工具，本地 bash / fs 一个都不给 ——
+   * 子 agent 能动的就只有对端那台机器（否则它会在本机乱跑）。
+   */
+  try {
+    ctx.inject(['agentPresets'], (scope) => {
+      const presets = scope.get('agentPresets')
+      if (presets === undefined || typeof presets.register !== 'function') {
+        mark('agentPresets 服务不可用，跳过远程节点操作员预设')
+        return
+      }
+      void presets.register({
+        id: 'remote-node-operator',
+        name: '远程节点操作员',
+        description: '只带节点 SSH / SFTP 两个工具的远程执行预设',
+        order: 200,
+        plugins: [
+          {
+            id: 'persona',
+            name: '@deepseek-ai/dsh-persona',
+            config: {
+              prefix: '你在一台远程节点上干活：命令只用 remote_ssh 执行，文件只用 remote_sftp 传输。'
+                + '你访问不到调用方的本机磁盘，也不要假设本地工具可用。'
+                + '拿不准对端平台时，先 remote_ssh 跑一条探路命令再看输出。'
+                + '任务里出现 `@node:[显示名][节点id]` 时，第一个方括号是节点名、第二个是节点 id，'
+                + '作为 node 参数传进来即可；不要整串照抄。',
+              complete: true,
+              includeRuntimeContext: false,
+            },
+          },
+          { id: 'remote-peers-tools', name: 'dsh-remote-peers/tools' },
+        ],
+      }).catch((error) => {
+        mark(`远程节点操作员预设注册失败 ${error?.stack ?? error}`)
+      })
+    })
+  } catch (error) {
+    mark(`agentPresets inject throw ${error?.stack ?? error}`)
   }
 
   try {

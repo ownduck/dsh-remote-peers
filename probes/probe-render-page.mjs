@@ -173,9 +173,28 @@ const listedPaths = []
 const fetchedUrls = []
 /** 记录主面板选中变化（回到节点列表时应选中回「远程端」）。 */
 const selectedPanels = []
+/** 输入框两处入口的捕获：`@` 来源、工具行槽渲染函数、以及插进草稿的 reference。 */
+const triggerSources = []
+const composerSlots = []
+const insertedReferences = []
+/** 转录区还原 chip 的两件东西：user-text 规则与节点 chip 的 slot 渲染函数。 */
+const userTextRules = []
+const nodeChipSlots = []
+const shellStub = {
+  snapshot: { draft: 'abc', draftRev: 1, occurrences: [] },
+  actions: { captureInsertion: () => ({ start: 3, end: 3, draftRev: 1 }) },
+  insertReference: (ref, span) => { insertedReferences.push({ ref, span }); return true },
+  focus: () => {},
+}
+const composerCtx = { get: (name) => (name === 'conversation' ? { input: { for: () => shellStub } } : undefined) }
+const sessionsStub = { list: { getSnapshot: () => ({ current: 'sess-1' }) }, scope: () => composerCtx }
+const triggerStub = { registerSource: (source) => { triggerSources.push(source); return () => {} } }
 const ctx = {
   get: (name) => {
     if (name === 'layout') return { selectPanel: (id) => { selectedPanels.push(id) } }
+    if (name === 'inputTriggers') return triggerStub
+    if (name === 'sessions') return sessionsStub
+    if (name === 'uiConversation') return { userText: { register: (rule) => { userTextRules.push(rule); return () => {} } } }
     return name === 'connection'
     ? {
         rpc: {
@@ -257,6 +276,8 @@ const ctx = {
     register: (descriptor, renderFn) => {
       if (descriptor.name === 'main' && descriptor.key === exportsObject.PANEL_ID) capturedMain = renderFn
       if (descriptor.name === 'main' && typeof descriptor.key === 'string' && descriptor.key.startsWith(`${exportsObject.PANEL_ID}:`)) capturedPeerMain = renderFn
+      if (descriptor.name === 'conversation.input.left') composerSlots.push({ descriptor, renderFn })
+      if (descriptor.name === 'conversation.user.text.node') nodeChipSlots.push({ descriptor, renderFn })
       return () => {}
     },
   },
@@ -667,5 +688,74 @@ selectedPanels.length = 0
 check('点左栏行被认出来', exportsObject.handlePeerRowClick(rowClickOf('peer-1')) === true)
 check('点左栏节点会选中该端主面板', selectedPanels.includes(`${exportsObject.PANEL_ID}:peer-1`))
 check('点空白/别的行不误触发', exportsObject.handlePeerRowClick(rowClickOf('')) === false)
+// 会话输入框的两处节点入口：`@` 里多一组「远程节点」，工具行多一颗节点胶囊，选完都落成同一个原子 chip。
+/* 迷你 React 的 hook 槽是全局的：主面板刚用完，单独渲染输入框组件前先清空，免得两边序号错位。 */
+for (const key of Object.keys(cells)) delete cells[key]
+const peerSource = triggerSources.find((source) => source.trigger === '@' && source.name === 'remote-peers')
+check('注册了 @ 的远程节点来源', peerSource !== undefined)
+const peerCandidates = peerSource === undefined ? [] : await peerSource.candidates(null, { query: '' })
+check('@ 里列节点并标「远程节点」组', peerCandidates.length === 1 && peerCandidates[0].section === '远程节点')
+check('候选名字就是节点显示名', peerCandidates[0]?.name === 'tudou-doubao')
+/* 备注优先：会话框里的 @ 名字写成「备注(机器名)」，没有备注才只有机器名。 */
+peers[0].note = '机房A'
+const notedCandidates = await peerSource.candidates(null, { query: '' })
+check('有备注时 @ 名字写成「备注(机器名)」', notedCandidates[0]?.name === '机房A(tudou-doubao)')
+check('chip 文本跟着用同一个名字', peerSource.codec.clipboardText('peer-1') === '@node:[机房A(tudou-doubao)][peer-1]\u00A0')
+peers[0].note = ''
+check('候选描述写连接方式与地址', String(peerCandidates[0]?.description ?? '').includes('局域网节点')
+  && String(peerCandidates[0]?.description ?? '').includes('192.168.130.24:62907'))
+/* 网关节点不露本机转发口（127.0.0.1:37xxx），给的是网中虚拟 IP 与对端端口。 */
+check('网关节点地址取网中 IP 与对端端口', exportsObject.peerEndpointText({
+  id: 'gateway-10.0.0.7', host: '127.0.0.1', port: 37579, via: 'gateway', gateway: { vip: '10.144.7.7', port: 37200 },
+}) === '10.144.7.7:37200')
+check('局域网节点地址是对端 host:port', exportsObject.peerEndpointText({ id: 'peer-1', host: '192.168.130.24', port: 62907 }) === '192.168.130.24:62907')
+const pickedPeer = peerSource === undefined ? undefined : peerSource.onPick({ candidate: peerCandidates[0] })
+check('选节点给出可插入的 chip', pickedPeer?.insert?.source === 'remote-peers' && pickedPeer?.insert?.label === 'tudou-doubao')
+check('chip 文本是 `@node:[名字][id]` + NBSP', pickedPeer?.insert?.clipboardText === '@node:[tudou-doubao][peer-1]\u00A0')
+check('发给模型的也是同一串（带节点 id）', (await peerSource?.codec?.serialize('peer-1')) === '@node:[tudou-doubao][peer-1]\u00A0')
+check('剪贴板按节点 id 还原文本', peerSource?.codec?.clipboardText('peer-1') === '@node:[tudou-doubao][peer-1]\u00A0')
+/* 转录区：发出去的消息靠这条规则还原成 chip，不在正文里露 `@node:[…][…]`。 */
+const nodeRule = userTextRules.find((rule) => rule.id === 'remote-node')
+check('注册了节点提及的解析规则', nodeRule !== undefined)
+const nodeText = '把这个软件传到 @node:[doubao(CHINAMI-GMLCIL5)][gateway-10.126.126.166]\u00A0 上'
+const wireHit = nodeRule?.match(nodeText, 0) ?? {}
+check('带 id 的方括号写法被认成节点提及', wireHit.start === nodeText.indexOf('@node:[')
+  && nodeText.slice(wireHit.start, wireHit.end) === '@node:[doubao(CHINAMI-GMLCIL5)][gateway-10.126.126.166]'
+  && wireHit.data?.label === 'doubao(CHINAMI-GMLCIL5)' && wireHit.data?.ref === 'gateway-10.126.126.166')
+check('只有名字的方括号写法也认', (nodeRule?.match('传到 @node:[tudou-doubao] 上', 0) ?? {}).data?.ref === '')
+check('普通 @ 不误命中', nodeRule?.match('邮件发给 a@b.com', 0) === undefined)
+check('注册了节点 chip 的渲染槽', nodeChipSlots.length === 1)
+const chipView = nodeChipSlots.length === 0 ? null : nodeChipSlots[0].renderFn({ node: wireHit, raw: nodeText })
+const chipText = textOf(chipView).join('')
+check('chip 只显示名字，不露 id 原文', chipText.includes('doubao(CHINAMI-GMLCIL5)') && !chipText.includes('gateway-10.126.126.166'))
+
+check('工具行注册了节点选择控件', composerSlots.length === 1)
+/* 槽会通过 `inject(sessionId)` 给会话 id：组件据此定位该会话的输入壳。 */
+const composerProps = composerSlots.length === 0 ? {} : (composerSlots[0].descriptor.inject?.('sess-1') ?? {})
+check('槽把会话 id 注给组件', composerProps.sessionId === 'sess-1')
+const renderComposer = () => (composerSlots.length === 0 ? null : composerSlots[0].renderFn(composerProps))
+let composerView = await settle(renderComposer)
+check('按钮文案是「节点」', textOf(composerView).includes('节点'))
+const nodeButton = findIconButton(composerView, '节点')
+check('节点按钮可点且带下拉标记', nodeButton !== undefined && nodeButton.props['aria-haspopup'] === 'listbox'
+  && nodeButton.props['aria-expanded'] === false)
+nodeButton.props.onClick()
+composerView = await settle(renderComposer)
+check('点开先收起，再点列出节点', textOf(composerView).includes('tudou-doubao'))
+/* 同一口径也管面板行：有备注就「备注(机器名)」。 */
+peers[0].note = '机房A'
+composerView = await settle(renderComposer)
+check('面板行也用「备注(机器名)」', textOf(composerView).includes('机房A(tudou-doubao)'))
+peers[0].note = ''
+composerView = await settle(renderComposer)
+const nodeRow = nodesWhere(composerView, (node) => node.type === 'button' && node.props?.role === 'option')[0]
+check('节点行标出连接方式与地址', nodeRow !== undefined && textOf(nodeRow).join('').includes('局域网节点 · 192.168.130.24:62907'))
+nodeRow.props.onClick()
+composerView = await settle(renderComposer)
+check('选完插进草稿的是节点 chip', insertedReferences.length === 1
+  && insertedReferences[0].ref.source === 'remote-peers' && insertedReferences[0].ref.ref === 'peer-1')
+check('chip 落在光标处（第 3 位、非草稿开头）', insertedReferences[0].span.start === 3 && insertedReferences[0].span.end === 3)
+check('选完收起菜单', textOf(composerView).includes('tudou-doubao') === false)
+
 // 下载进度轮询是常驻的（真实环境也这么跑），检查点跑完直接汇总退出。
 finish()

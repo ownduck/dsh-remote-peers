@@ -30,6 +30,7 @@ const selfContained = [
   'probe-session-menu.mjs',
   'probe-sidebar-switch.mjs',
   'probe-ssh-sftp-client.mjs',
+  'probe-remote-tools.mjs',
 ]
 
 if (!existsSync(join(root, 'lib', 'client.js'))) {

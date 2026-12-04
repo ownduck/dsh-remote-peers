@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { joinSftpPath, normalizeSftpSegments, sftpEntryOf, sftpParentOf, sftpPathOf } from '../index.mjs'
+import { joinSftpPath, normalizeSftpSegments, sftpEntryOf, sftpParentOf, sftpPathOf, toolSftpPath } from '../index.mjs'
 
 describe('normalizeSftpSegments', () => {
   it('折叠重复分隔符与当前目录', () => {
@@ -53,6 +53,41 @@ describe('sftpPathOf', () => {
   it('空路径与含 NUL 的路径直接拒绝，并带上可分辨的错误码', () => {
     for (const bad of ['', '   ', '/a\u0000b']) {
       assert.throws(() => sftpPathOf(bad), (error) => error.code === 'ssh/sftp-bad-path')
+    }
+  })
+})
+
+describe('toolSftpPath', () => {
+  const winHome = 'C:\\Users\\me\\Documents\\vertax-work\\default-workspace'
+  const posixHome = '/home/me/work'
+
+  it('带盘符的当 Windows 绝对路径，原样保留', () => {
+    assert.equal(toolSftpPath('C:\\Windows\\Temp\\a.exe', winHome), 'C:/Windows/Temp/a.exe')
+    assert.equal(toolSftpPath('D:/data/x', posixHome), 'D:/data/x')
+  })
+
+  it('开头斜杠在 Unix 端就是绝对路径', () => {
+    assert.equal(toolSftpPath('/var/log/a.log', posixHome), '/var/log/a.log')
+    assert.equal(toolSftpPath('/', posixHome), '/')
+  })
+
+  it('开头斜杠在 Windows 端按默认工作区所在盘补盘符', () => {
+    assert.equal(toolSftpPath('/Users/Administrator/Desktop/a.exe', winHome), 'C:/Users/Administrator/Desktop/a.exe')
+    assert.equal(toolSftpPath('/', winHome), 'C:/')
+  })
+
+  it('既没盘符也没开头斜杠才是相对，落在默认工作区下', () => {
+    assert.equal(toolSftpPath('a.exe', winHome), '/a.exe')
+    assert.equal(toolSftpPath('out\\a.txt', posixHome), '/out/a.txt')
+  })
+
+  it('`..` 在相对写法里退不出默认工作区这一层', () => {
+    assert.equal(toolSftpPath('../a.exe', winHome), '/a.exe')
+  })
+
+  it('空路径与含 NUL 的路径照样拒绝', () => {
+    for (const bad of ['', '  ', '/a\u0000b']) {
+      assert.throws(() => toolSftpPath(bad, winHome), (error) => error.code === 'ssh/sftp-bad-path')
     }
   })
 })
