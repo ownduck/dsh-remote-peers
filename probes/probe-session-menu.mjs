@@ -1,4 +1,4 @@
-// 冒烟：会话行的「⋯ → 菜单 → 重命名对话框」与工作区会话水位（展开其余 N 个会话 / 收起）。
+// 冒烟：左栏会话树的水位（展开其余 N 个会话 / 收起）与行上的归档 / 置顶图标钮。
 // 用与 probe-render-page.mjs 相同的最小 React 驱动 lib/client.js，只换数据与断言。
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
@@ -74,7 +74,14 @@ const reactStub = {
     cells[`deps-${index}`] = deps
     pendingEffects.push(fn)
   },
-  useCallback: (fn) => fn,
+  // 和 React 一样按依赖比较：引用稳定，effect 才不会每轮重跑（`loadSessions` 型回调依赖这一点）。
+  useCallback: (fn, deps) => {
+    const index = cursor++
+    const previous = cells[`cb-${index}`]
+    if (Array.isArray(deps) && previous !== undefined && sameDeps(previous.deps, deps)) return previous.fn
+    cells[`cb-${index}`] = { fn, deps }
+    return fn
+  },
   useRef: (value) => {
     const index = cursor++
     if (!(index in cells)) cells[index] = { current: value }
@@ -120,6 +127,8 @@ const sseFetch = async () => {
 }
 
 const diagCalls = []
+/** 走代理的 RPC（置顶 / 归档这类对端请求都从这里出）。 */
+const proxyCalls = []
 const sandbox = {
   window: { __ModuleLoader__: { load: (entry) => { captured = entry } }, addEventListener: () => {}, removeEventListener: () => {}, innerWidth: 1200, innerHeight: 800 },
   console,
@@ -134,6 +143,7 @@ const sandbox = {
   requestAnimationFrame: (fn) => setTimeout(fn, 0),
   cancelAnimationFrame: (id) => clearTimeout(id),
   getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  AbortController: class { constructor() { this.signal = { aborted: false, addEventListener: () => {}, removeEventListener: () => {} } } abort() { this.signal.aborted = true } },
   require: (name) => (name === 'react' ? reactStub : undefined),
 }
 vm.createContext(sandbox)
@@ -145,27 +155,50 @@ const exportsObject = captured.factory((name) => {
 })
 
 let capturedMain = null
+let capturedPeerMain = null
+let capturedSidebar = null
+const selectedPanels = []
 const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '192.168.130.24', port: 62907 }]
+/** 主体的 `layout` 服务：当前面板就是这个端，插件才会接管左栏工作区块。 */
+const layoutStub = {
+  panelInfo: { getSnapshot: () => ({ activePanelId: `${exportsObject.PANEL_ID}:peer-1` }), subscribe: () => () => {} },
+  selectPanel: (key) => selectedPanels.push(key),
+}
 const ctx = {
-  get: (name) => (name === 'connection'
-    ? {
-        rpc: {
-          call: async (_scope, endpoint, payload) => {
-            if (endpoint === 'peers/list') return { ok: true, value: { peers } }
-            if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45'], token: 't'.repeat(43), allowedCidrs: [] } }
-            if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
-            // api.call 返回 Host 的 value；client 侧再从 value.result 里解对端信封（envelopeOf）。
-            if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
-            if (endpoint === 'diag') { diagCalls.push(payload); return { ok: true, value: {} } }
-            return { ok: true, value: {} }
+  get: (name) => (name === 'layout'
+    ? layoutStub
+    : (name === 'connection'
+      ? {
+          rpc: {
+            call: async (_scope, endpoint, payload) => {
+              if (endpoint === 'peers/list') return { ok: true, value: { peers } }
+              // 左栏行只有钉住的端才注册：固定这一个，才拿得到该端自己的 main 面板。
+              if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
+              if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45'], token: 't'.repeat(43), allowedCidrs: [] } }
+              if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
+              // api.call 返回 Host 的 value；client 侧再从 value.result 里解对端信封（envelopeOf）。
+              if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
+              if (endpoint === 'proxy') { proxyCalls.push(payload); return { ok: true, value: { result: { ok: true, value: {} } } } }
+              if (endpoint === 'diag') { diagCalls.push(payload); return { ok: true, value: {} } }
+              return { ok: true, value: {} }
+            },
           },
-        },
-      }
-    : undefined),
+        }
+      : undefined)),
   slots: {
-    inject: (name, fn) => { fn(); return () => {} },
+    /* 注入的可能是 generator：那种情况下 `fn()` 只返回没跑过的迭代器，这里一路驱动到结束。 */
+    inject: (name, fn) => {
+      const result = typeof fn === 'function' ? fn() : null
+      if (typeof result?.next === 'function') {
+        let step = result.next()
+        while (step.done !== true) step = result.next(step.value)
+      }
+      return () => {}
+    },
     register: (descriptor, renderFn) => {
       if (descriptor.name === 'main' && descriptor.key === exportsObject.PANEL_ID) capturedMain = renderFn
+      if (descriptor.name === 'main' && typeof descriptor.key === 'string' && descriptor.key.startsWith(`${exportsObject.PANEL_ID}:`)) capturedPeerMain = renderFn
+      if (descriptor.name === 'sidebar.workspaces') capturedSidebar = renderFn
       return () => {}
     },
   },
@@ -190,17 +223,23 @@ async function settle(renderFn, passes = 16) {
   return tree
 }
 
-const rectOf = () => ({ left: 40, right: 66, top: 300, bottom: 324, width: 26, height: 24 })
-
+// 文件头注释：会话树已从端页搬到左栏（`sidebar.workspaces` 槽位），这里只差这一步驱动。
 await settle(() => (capturedMain === null ? null : capturedMain()))
 if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函数')
+if (capturedPeerMain === null) throw new Error('没有捕获到端主面板渲染函数')
+if (capturedSidebar === null) throw new Error('插件没有接管左栏工作区块')
 
-let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
-enterButton.props.onClick()
-tree = await settle(capturedMain)
+/* 端面板与侧栏共用同一套 hook 槽位：先让端面板把会话镜像喂给侧栏，再把它清空，单独渲染侧栏。 */
+const settlePeer = (passes = 16) => settle(() => capturedPeerMain({ focusPeer: peers[0] }), passes)
+await settlePeer()
+await settlePeer()
+await new Promise((resolve) => setTimeout(resolve, 20))
+cells = []
 
+/** 侧栏只读端面板发布的镜像（`SidebarMirror`），所以上面两步是它拿到数据的前提。 */
+const settleSidebar = (passes = 16) => settle(() => capturedSidebar({ wide: true }), passes)
+
+let tree = await settleSidebar()
 let texts = textOf(tree)
 equal('会话行被水位截断（只露 5 条）', texts.filter((text) => /^会话\d+$/u.test(text)).length, 5)
 const overflowText = texts.find((text) => text.includes('展开其余')) ?? '缺失'
@@ -215,27 +254,39 @@ if (overflow !== undefined) {
 check('找到了溢出钮', overflow !== undefined)
 if (overflow !== undefined) {
   overflow.props.onClick()
-  tree = await settle(capturedMain)
+  tree = await settleSidebar()
   texts = textOf(tree)
   equal('展开后七条全在', texts.filter((text) => /^会话\d+$/u.test(text)).length, 7)
   check('出现「收起」', texts.includes('收起'))
 }
 
-const ellipsis = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '⋯')[0]
-if (ellipsis === undefined) throw new Error('会话行没有「⋯」按钮')
-ellipsis.props.onClick({ stopPropagation: () => {}, currentTarget: { getBoundingClientRect: rectOf } })
-tree = await settle(capturedMain)
-texts = textOf(tree)
-check('菜单四项都在', ['置顶会话', '重命名', '复制 Session ID', '归档会话'].every((label) => texts.includes(label)))
-equal('菜单开着时该行标记 data-rp-open', nodesWhere(tree, (node) => node.props?.['data-rp-open'] === 'true').length, 1)
+// 会话行没有「⋯」菜单（重命名已整块删除），只在 hover 时给两枚图标钮：归档 / 置顶。
+check('行上不再挂「⋯」菜单', nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '⋯').length === 0)
+const ellipsisTexts = ['置顶会话', '重命名', '复制 Session ID', '归档会话'].filter((label) => texts.includes(label))
+equal('菜单项已随之删除', ellipsisTexts.length, 0)
 
-const renameItem = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').includes('重命名')).pop()
-renameItem?.props.onClick()
-tree = await settle(capturedMain)
-texts = textOf(tree)
-check('重命名对话框', texts.includes('重命名会话'))
-equal('字段名是「会话名称」', nodesWhere(tree, (node) => node.type === 'input' && node.props?.['aria-label'] === '会话名称').length, 1)
-equal('对话框输入框已预填标题', nodesWhere(tree, (node) => node.type === 'input' && typeof node.props?.value === 'string' && node.props.value !== '').length, 1)
+const archiveButtons = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '归档会话')
+const pinButtons = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '置顶会话')
+equal('每条会话行各有一枚归档钮', archiveButtons.length, 7)
+equal('每条会话行各有一枚置顶钮', pinButtons.length, 7)
+
+proxyCalls.length = 0
+archiveButtons[0].props.onClick({ stopPropagation: () => {} })
+tree = await settleSidebar()
+equal('点归档真的请求对端', proxyCalls.filter((payload) => payload?.method === 'workspace/archiveSession').length, 1)
+equal('归档带的是这条会话 id', proxyCalls[0]?.payload?.args?.request?.sessionId, 's1')
+proxyCalls.length = 0
+pinButtons[0].props.onClick({ stopPropagation: () => {} })
+tree = await settleSidebar()
+equal('点置顶真的请求对端', proxyCalls.filter((payload) => payload?.method === 'workspace/pinSession').length, 1)
+
+// 点会话行：把这个端的面板选成当前面板，再让主面板打开这条会话（`requestOpenSession`）。
+selectedPanels.length = 0
+const rowButtons = nodesWhere(tree, (node) => node.props?.['data-rp-row'] === 'session')
+rowButtons[0].props.onClick()
+tree = await settleSidebar()
+equal('点会话行会选中该端的面板', selectedPanels[0], `${exportsObject.PANEL_ID}:peer-1`)
+
 equal('正常路径不触发排查上报', diagCalls.length, 0)
 
 finish()

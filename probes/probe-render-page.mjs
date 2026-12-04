@@ -118,7 +118,17 @@ const sandbox = {
   // 事件流：给一个立刻结束的空流，`loadSessions` 里挂流那一步就不会把已取到的会话清单丢掉。
   // 同时记下请求过的地址：文件面板预览取文本时走 `/api/remote-peers/sftp`。
   fetch: async (url) => {
-    fetchedUrls.push(String(url))
+    const target = String(url)
+    fetchedUrls.push(target)
+    /* 本机观看组件：给「ffmpeg 就绪、缺 go2rtc」这一档，让补装钮露出来、就绪的不催装。 */
+    if (target.includes('/api/remote-peers/screenLocal')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ platform: 'win32', available: true, asset: 'ffmpeg.zip', go2rtc: { available: false, asset: 'go2rtc_win64.zip' } }),
+        text: async () => '',
+      }
+    }
     return {
       ok: true,
       status: 200,
@@ -128,6 +138,15 @@ const sandbox = {
     }
   },
   document: domStub,
+  /* 「观看」标签要建 WebRTC：这里只给一个能创建、能关掉的桩，断言只看页面结构。 */
+  RTCPeerConnection: class {
+    constructor() { this.connectionState = 'new' }
+    addTransceiver() {}
+    async createOffer() { return { type: 'offer', sdp: 'v=0' } }
+    async setLocalDescription() {}
+    async setRemoteDescription() {}
+    close() { this.connectionState = 'closed' }
+  },
   requestAnimationFrame: (fn) => setTimeout(fn, 0),
   cancelAnimationFrame: (id) => clearTimeout(id),
   getComputedStyle: () => ({ getPropertyValue: () => '' }),
@@ -144,7 +163,7 @@ const exportsObject = captured.factory((name) => {
 let capturedMain = null
 let capturedPeerMain = null
 /** 文件管理面板的权限档与目录内容：由测试用例切换，模拟对端改权限/换目录。 */
-const fm = { writable: true, access: 'workspace', path: '/' }
+const fm = { writable: true, access: 'workspace', path: '/', home: 'C:\\Users\\tester' }
 
 /** 记录每次 RPC 端点，用来断言「确认前没有真的动手」。 */
 const rpcCalls = []
@@ -205,16 +224,17 @@ const ctx = {
               return { ok: true, value: { sessionId: 'ssh-probe', access: fm.access, platform: 'win32', writable: fm.writable, home: 'C:\\Users\\tester', layout: 'list', roots: [{ path: '/', label: 'C:\\Users\\tester' }], initial: '/' } }
             }
             if (endpoint === 'ssh/sftpList') {
-              const path = String(payload?.path ?? '/')
+              const path = String(payload?.path ?? '')
               listedPaths.push(path)
-              const entries = path === '/'
+              /* 首屏落在 Host 算出来的访问根（`home`），不再是一个虚空根 `/`。 */
+              const entries = path === fm.home
                 ? [
-                    { name: 'sub', path: '/sub', directory: true, size: 0, mtime: 1764000000000, mode: 0o040755 },
-                    { name: 'readme.txt', path: '/readme.txt', directory: false, size: 17, mtime: 1764000000000, mode: 0o100644 },
-                    { name: 'blob.bin', path: '/blob.bin', directory: false, size: 32768, mtime: 1764000000000, mode: 0o100644 },
+                    { name: 'sub', path: `${fm.home}\\sub`, directory: true, size: 0, mtime: 1764000000000, mode: 0o040755 },
+                    { name: 'readme.txt', path: `${fm.home}\\readme.txt`, directory: false, size: 17, mtime: 1764000000000, mode: 0o100644 },
+                    { name: 'blob.bin', path: `${fm.home}\\blob.bin`, directory: false, size: 32768, mtime: 1764000000000, mode: 0o100644 },
                   ]
-                : [{ name: 'note.txt', path: `${path}/note.txt`, directory: false, size: 6, mtime: 1764000000000, mode: 0o100644 }]
-              return { ok: true, value: { sessionId: 'ssh-probe', path, parent: '/', access: fm.access, total: entries.length, offset: 0, entries, truncated: false } }
+                : [{ name: 'note.txt', path: `${path}\\note.txt`, directory: false, size: 6, mtime: 1764000000000, mode: 0o100644 }]
+              return { ok: true, value: { sessionId: 'ssh-probe', path, parent: fm.home, access: fm.access, total: entries.length, offset: 0, entries, truncated: false } }
             }
             if (endpoint === 'ssh/close') return { ok: true, value: { closed: true } }
             return { ok: true, value: {} }
@@ -224,7 +244,16 @@ const ctx = {
     : undefined
   },
   slots: {
-    inject: (name, fn) => { fn(); return () => {} },
+    /* 注入的可能是 generator（`slots.inject('sidebar.panellist', function* () {…})`）：
+       那种情况下 `fn()` 只返回一个没跑过的迭代器，这里一路驱动到结束；普通函数照常调用。 */
+    inject: (name, fn) => {
+      const result = typeof fn === 'function' ? fn() : null
+      if (typeof result?.next === 'function') {
+        let step = result.next()
+        while (step.done !== true) step = result.next(step.value)
+      }
+      return () => {}
+    },
     register: (descriptor, renderFn) => {
       if (descriptor.name === 'main' && descriptor.key === exportsObject.PANEL_ID) capturedMain = renderFn
       if (descriptor.name === 'main' && typeof descriptor.key === 'string' && descriptor.key.startsWith(`${exportsObject.PANEL_ID}:`)) capturedPeerMain = renderFn
@@ -253,7 +282,12 @@ async function settle(renderFn, passes = 12) {
   return tree
 }
 
+/** 端主面板要拿到 `focusPeer` 才会消费「打开会话」的意图，所以渲染时喂注入的 props。 */
+const settlePeer = (passes = 12) => settle(() => capturedPeerMain({ focusPeer: peers[0] }), passes)
+
 const findButton = (tree, label) => nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === label)[0]
+/** 工具条上的图标钮：只有 `aria-label` 与悬停文案，没有文字节点。 */
+const findIconButton = (tree, label) => nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === label)[0]
 
 await settle(() => (capturedMain === null ? null : capturedMain()))
 if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函数')
@@ -266,6 +300,12 @@ check('底部不再残留旧会话工具条（分组：工作区）', texts.incl
 check('连接方式块（局域网 / 跨域网关 / 单开关说明）', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
 check('远程访问区域（远程访问 / 状态 / 地址）', hasText('远程访问') && hasText('已开启') && hasText('192.168.130.45:36400'))
 check('通道状态单独一行且各自显示 SSH 与 SFTP', hasText('通道') && hasText('SSH 可用') && hasText('SFTP 可用'))
+// 远程观看的两件外部组件挂在这张卡里：这台机器是被看的一方，缺什么就在自己这里补。
+check('远程访问卡片里有「远程观看」一节', hasText('远程观看'))
+check('缺 go2rtc 时给出安装钮', hasText('安装 go2rtc'))
+check('ffmpeg 就绪时不催着装', hasText('安装 ffmpeg') === false)
+check('组件标签与通道胶囊同一套文案', hasText('go2rtc 缺失') && hasText('ffmpeg 已就绪'))
+check('缺组件时给「重新检查」', hasText('重新检查'))
 // 正常状态不带绿：绿只留给原来那枚「已开启」，通道胶囊一律中性。
 // 悬停提示只在卡片给（短明细）；节点表那两条密排的 tag 不挂 title。
 const channelPills = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
@@ -286,10 +326,9 @@ if (probeButton !== undefined) {
   texts = textOf(tree)
   check('节点表不再画四步进度段', nodesWhere(tree, (node) => node.props?.style?.width === 14 && node.props?.style?.height === 3).length === 0)
   check('四步都通过时两条通道各自可用', hasText('SSH 可用') && hasText('SFTP 可用'))
-  // 节点表那一格的 tag 不挂 alt：表格密排，hover 气泡反而挡字。
-  const tablePills = nodesWhere(tree, (node) => node.props?.style?.height === 18
-    && node.props?.title === undefined && Array.isArray(node.props?.children)
-    && node.props.children.some((child) => typeof child === 'string' && child.startsWith('SSH ')))
+  // 节点表那一格的 tag 不挂悬停提示：表格密排，气泡反而挡字（卡片上的那条才带 detail）。
+  const tablePills = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
+    && node.props.children.includes('SSH 可用') && node.props.title === undefined)
   check('节点表的状态 tag 不挂 alt', tablePills.length >= 1)
 }
 check('监听行不再带 0.0.0.0', !hasText('0.0.0.0:36400') && !hasText('0.0.0.0:35776'))
@@ -304,33 +343,32 @@ tree = await settle(capturedMain)
 texts = textOf(tree)
 check('点「访问」落到节点页的访问标签', hasText('tudou-doubao')
   && nodesWhere(tree, (node) => node.props?.['data-rp-peer-tab'] === 'files' && String(node.props?.style?.background ?? '').includes('bg-base')).length === 1)
-check('会话标签与访问标签并排', findButton(tree, '会话') !== undefined)
+check('标签条只有访问与观看', nodesWhere(tree, (node) => node.props?.['data-rp-peer-tab'] !== undefined).length === 2)
 check('面板列出目录条目', hasText('readme.txt') && hasText('sub') && hasText('blob.bin'))
 // 面包屑：分隔是图形箭头而不是「›」字符；当前层加粗且不可点。
 check('面包屑不再用字符 ›', !texts.includes('›'))
-// 工具栏只留「刷新」，且贴右；写入口（新建 / 上传 / 断开）都已从这里撤掉。
+// 工具条只剩图标：写入口（新建 / 上传 / 断开）都已从这里撤掉。
 check('工具栏不再有写入口与断开', !hasText('上传文件') && !hasText('新建文件夹') && !hasText('断开'))
-check('根目录不显示「上一级」', findButton(tree, '上一级') === undefined)
-// 面包屑根显示对端绝对路径，而不是一个看不出位置的 `/`。
-check('面包屑根显示对端绝对路径', texts.some((line) => line.includes('C:\\Users\\tester')))
-// 超长路径靠省略号截断，悬停要有全文；宽度上限放到半行宽。
+// 首屏就是访问根：非完全权限下不越出这个根，所以「上一级」是置灰的。
+check('根目录「上一级」置灰', findIconButton(tree, '上一级')?.props?.disabled === true)
+// 面包屑每层的悬停文案是对端真实绝对路径，根只画箭头、不显示虚空根 `/`。
 const crumbNode = nodesWhere(tree, (node) => typeof node.props?.['title'] === 'string' && node.props.title.includes('C:\\Users\\tester'))[0]
 check('面包屑挂了完整路径的悬停提示', crumbNode !== undefined)
 check('面包屑宽度最多半行', String(crumbNode?.props?.style?.maxWidth) === '100%'
   && nodesWhere(tree, (node) => String(node.props?.style?.maxWidth) === '50%').length > 0)
-check('面包屑旁有复制路径入口', nodesWhere(tree, (node) => node.props?.['aria-label'] === '复制路径').length === 1)
+check('面包屑旁有复制路径入口', nodesWhere(tree, (node) => node.props?.['aria-label'] === '复制绝对路径').length === 1)
 // 复制图标要跟着路径，不能飘在行尾：它得是那串路径里最后一个元素。
 check('复制图标跟在路径后面', nodesWhere(tree, (node) => Array.isArray(node.props?.children)
-  && node.props.children[node.props.children.length - 1]?.props?.['aria-label'] === '复制路径').length === 1)
-const copyPathButton = nodesWhere(tree, (node) => node.props?.['aria-label'] === '复制路径')[0]
-check('复制图标的悬停文案就是「复制路径」', copyPathButton?.props?.title === '复制路径')
-const refreshButton = findButton(tree, '刷新')
+  && node.props.children[node.props.children.length - 1]?.props?.['aria-label'] === '复制绝对路径').length === 1)
+const copyPathButton = findIconButton(tree, '复制绝对路径')
+check('复制图标的悬停文案就是「复制绝对路径」', copyPathButton?.props?.title === '复制绝对路径')
+const refreshButton = findIconButton(tree, '刷新')
 const toolbarRow = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
-  && node.props.children.some((child) => child?.props?.children === '刷新'))[0]
+  && node.props.children.some((child) => child?.props?.['aria-label'] === '刷新'))[0]
 check('刷新贴右', refreshButton !== undefined && toolbarRow !== undefined
   && toolbarRow.props.children.findIndex((child) => child?.props?.style?.flex === 1)
-    < toolbarRow.props.children.findIndex((child) => child?.props?.children === '刷新'))
-check('底栏写清范围与权限', hasText('可读写 · 默认工作区'))
+    < toolbarRow.props.children.findIndex((child) => child?.props?.['aria-label'] === '刷新'))
+check('底栏写清条目数与权限', hasText('项') && hasText('可读写 · 工作区内'))
 check('行内不再挂操作钮', nodesWhere(tree, (node) => node.type === 'button' && ['下载', '位置', '改名', '删除'].includes(textOf(node.props?.children).join('').trim())).length === 0)
 check('打开面板走的是建连 + 初始位置 + 列目录', rpcCalls.includes('ssh/connect') && rpcCalls.includes('ssh/sftpRoots') && rpcCalls.includes('ssh/sftpList'))
 
@@ -344,7 +382,7 @@ if (dirButton !== undefined) {
   texts = textOf(tree)
   check('进入子目录后列的是子目录内容', hasText('note.txt'))
   check('进入子目录重新问了列表', rpcCalls.includes('ssh/sftpList'))
-  check('有上一层时「上一级」出现', findButton(tree, '上一级') !== undefined)
+  check('有上一层时「上一级」可用', findIconButton(tree, '上一级')?.props?.disabled === false)
   // 两层以上才有分隔：箭头是 12px SVG，当前层是加粗的静态文案而不是按钮。
   check('面包屑分隔是图形箭头', nodesWhere(tree, (node) => node.type === 'svg'
     && node.props?.width === 12 && node.props?.viewBox === '0 0 16 16').length > 0)
@@ -354,9 +392,9 @@ if (dirButton !== undefined) {
 
 // 刷新就地重读当前目录（工具栏没有断开入口后，连接由离开页面收掉）。
 rpcCalls.length = 0
-findButton(tree, '刷新').props.onClick()
+findIconButton(tree, '刷新').props.onClick()
 tree = await settle(capturedMain)
-check('刷新重新问了当前目录', rpcCalls.includes('ssh/sftpList') && listedPaths.includes('/sub'))
+check('刷新重新问了当前目录', rpcCalls.includes('ssh/sftpList') && listedPaths.includes(`${fm.home}\\sub`))
 
 // 点文件：右侧出现预览侧栏，数据源是 SFTP 流，不是会话工作区那条 API。
 const fileRow = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === 'note.txt')[0]
@@ -430,23 +468,20 @@ if (fileRow !== undefined) {
   }
 }
 
-// 切回「会话」标签：内容换成会话树，访问那条连接不再被用。
-const sessionsTab = nodesWhere(tree, (node) => node.props?.['data-rp-peer-tab'] === 'sessions')[0]
-check('可以切回会话标签', sessionsTab !== undefined)
-sessionsTab.props.onClick()
-tree = await settle(capturedMain)
-texts = textOf(tree)
-check('切回会话不再显示文件面板', !hasText('断开') && !hasText('上传文件') && hasText('Chief'))
+// 分组头（标签 + 搜索/视图钮）属于侧栏 slot，不在这个 main 面板里，由 probe-sidebar-switch 覆盖。
 
-// 分组说明照主体 section header 排：13px、500、单行限宽；行高 36、动作贴右。
-const groupTitle = nodesWhere(tree, (node) => typeof node.props?.children === 'string' && node.props.children.includes('工作区 →'))[0]
-const sectionHeaderRow = nodesWhere(tree, (node) => node.props?.style?.minHeight === 36 && Array.isArray(node.props?.children)
-  && node.props.children.some((child) => child?.props?.['aria-label'] === '搜索'))[0]
-check('分组说明复刻主体 section header', groupTitle !== undefined
-  && Number(groupTitle.props?.style?.fontSize) === 14
-  && Number(groupTitle.props?.style?.fontWeight) === 500
-  && String(groupTitle.props?.style?.maxWidth) === '45%'
-  && sectionHeaderRow !== undefined)
+// 切到「观看」：内容换成只读屏幕面板，访问那条文件面板整个撤掉。
+const watchTab = nodesWhere(tree, (node) => node.props?.['data-rp-peer-tab'] === 'watch')[0]
+check('标签条里有观看入口', watchTab !== undefined)
+if (watchTab !== undefined) {
+  watchTab.props.onClick()
+  tree = await settle(capturedMain)
+  texts = textOf(tree)
+  check('观看标签不再显示文件面板', !hasText('上传文件') && nodesWhere(tree, (node) => node.props?.['data-rp-files'] === '').length === 0)
+  check('观看标签给出只读说明', hasText('只读') && hasText('观看不会向对端发送任何输入'))
+  // 组件补装在「远程访问」里（那是本机自己这一侧），看别人的页面上不再出现安装钮。
+  check('观看页不提供组件补装', !texts.includes('安装 go2rtc') && !texts.includes('安装 ffmpeg'))
+}
 
 // 对端设成「仅可查看」：从列表再进一次访问，写入口必须全部消失。
 findButton(tree, '返回节点列表').props.onClick()
@@ -518,78 +553,21 @@ tree = await settle(capturedMain)
 texts = textOf(tree)
 check('取消后回到原状', !hasText('关闭局域网连接？') && !hasText('关闭跨域网关？'))
 
-const enterButton = findButton(tree, '会话')
-if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
-enterButton.props.onClick()
+const accessEntry = findButton(tree, '访问')
+if (accessEntry === undefined) throw new Error('管理页没有找到「访问」按钮')
+accessEntry.props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
 check('进入后连接方式区收起', hasText('同一时间只启用一种连接方式') === false)
 check('主界面含「返回节点列表」', texts.includes('返回节点列表'))
-check('主界面含「会话」标题', texts.includes('会话'))
-check('节点行只剩图钉/会话/删除（连接与检测改为图标）', texts.includes('检测') === false && texts.includes('连接') === false)
+check('主界面标签条含「观看」', texts.includes('观看'))
+check('节点行只剩访问与观看（连接与检测改为图标）', texts.includes('检测') === false && texts.includes('连接') === false)
 
-const peerTree = capturedPeerMain === null ? tree : await settle(capturedPeerMain)
+const peerTree = capturedPeerMain === null ? tree : await settlePeer()
 check('focusPeer 主界面含「返回节点列表」', textOf(peerTree).includes('返回节点列表'))
 
-// 搜索：点开后就地出现输入框，且只有一个取消钮
-const searchButton = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '搜索')[0]
-check('找到搜索按钮', searchButton !== undefined)
-/** 会话卡首行：分组说明与搜索/视图选项之间有一个可伸缩空档，后者因此靠右。 */
-const headerRow = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
-  && node.props.children.some((child) => child?.props?.style?.flex === '1 1 auto')
-  && node.props.children.some((child) => child?.props?.['aria-label'] === '搜索'))[0]
-check('搜索与视图选项靠右', headerRow !== undefined
-  && headerRow.props.children.findIndex((child) => child?.props?.style?.flex === '1 1 auto')
-    < headerRow.props.children.findIndex((child) => child?.props?.['aria-label'] === '搜索'))
-if (searchButton !== undefined) {
-  // 先模拟 hover 出气泡，再点开输入框：气泡必须一起收掉
-  searchButton.props.onMouseEnter?.({ currentTarget: { getBoundingClientRect: () => ({ left: 900, right: 928, bottom: 300 }) } })
-  tree = await settle(capturedMain)
-  const searchButtonNow = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '搜索')[0]
-  searchButtonNow.props.onClick()
-  tree = await settle(capturedMain)
-  const inputs = nodesWhere(tree, (node) => node.type === 'input')
-  const clears = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '取消搜索')
-  const fieldWidth = nodesWhere(tree, (node) => typeof node.props?.style?.width === 'number' && node.props.style.width === 240)
-  equal('搜索框只有一个', inputs.length, 1)
-  equal('取消钮只有一个', clears.length, 1)
-  equal('搜索框宽 240px', fieldWidth.length, 1)
-  const hintAfterOpen = nodesWhere(tree, (node) => typeof node.props?.style?.background === 'string' && node.props.style.background.includes('tooltip'))
-  check('点开搜索后气泡已消失', hintAfterOpen.length === 0)
-  // 只按会话名称匹配（断言见 probe-search-title.mjs：搜 ch 只该出 Chief）
-  inputs[0].props.onChange({ target: { value: 'ch' } })
-  tree = await settle(capturedMain)
-  const clearsAfter = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '取消搜索')[0]
-  clearsAfter?.props.onClick()
-  tree = await settle(capturedMain)
-  clears[0]?.props.onClick()
-  tree = await settle(capturedMain)
-  equal('取消后搜索框消失', nodesWhere(tree, (node) => node.type === 'input').length, 0)
-}
-
-// tooltip：hover 图标钮出现原生深色气泡
-const hoverTarget = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '视图选项')[0]
-check('视图选项钮挂了 tooltip 的 hover 处理', hoverTarget !== undefined && typeof hoverTarget.props.onMouseEnter === 'function')
-if (hoverTarget !== undefined && typeof hoverTarget.props.onMouseEnter === 'function') {
-  hoverTarget.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ left: 900, right: 928, bottom: 300 }) } })
-  const hoverTree = await settle(capturedMain)
-  const hintBoxes = nodesWhere(hoverTree, (node) => typeof node.props?.style?.background === 'string' && node.props.style.background.includes('tooltip'))
-  equal('hover 后出现气泡节点', hintBoxes.length, 1)
-  check('气泡文案含「视图选项」', textOf(hoverTree).includes('视图选项'))
-}
-
-// 视图选项浮层
-const viewButton = nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === '视图选项')[0]
-check('找到「视图选项」按钮', viewButton !== undefined)
-if (viewButton !== undefined) {
-  viewButton.props.onClick({ stopPropagation: () => {}, currentTarget: { getBoundingClientRect: () => ({ bottom: 100, right: 400 }) } })
-  tree = await settle(capturedMain)
-  const menuText = textOf(tree)
-  check('浮层两段标题都在', ['分组方式', '筛选会话'].every((label) => menuText.includes(label)))
-  check('浮层已无排序段', !menuText.includes('排序方式'))
-  check('浮层六项都在', ['按工作区', '按工作区树', '单列表', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档'].every((label) => menuText.includes(label)))
-}
-
+// 会话卡的搜索与视图选项浮层后来整体撤掉了（会话在左栏树里），这里不再断言；
+// 侧栏那一套由 probe-sidebar-switch.mjs 覆盖。
 // 返回节点列表
 const backButton = findButton(tree, '返回节点列表')
 check('找到「返回节点列表」按钮', backButton !== undefined)
@@ -604,7 +582,7 @@ if (backButton !== undefined) {
 // 左栏图标：再点一下这个端的入口 = 回到会话列表（图标自己发请求，主体对同一面板不发信号）。
 cells = []
 cursor = 0
-let focusTree = capturedPeerMain === null ? null : await settle(capturedPeerMain)
+let focusTree = capturedPeerMain === null ? null : await settlePeer()
 if (focusTree === null) {
   check('拿不到焦点端主界面', false)
 } else {
@@ -625,108 +603,69 @@ if (focusTree === null) {
   const titleRow = nodesWhere(focusTree, (node) => kidsOf(node).includes(tabsBox))[0]
   check('未预览时标签与端名同一行', titleRow !== undefined
     && kidsOf(titleRow).some((kid) => textOf(kid?.props?.children).join('').includes('tudou-doubao')))
-  check('会话卡不再重复端名与「会话」标题', !headerTexts.some((item) => /tudou-doubao · 工作区/u.test(String(item)))
-    && headerTexts.filter((item) => String(item).trim() === '会话').length === 1)
+  check('页头不重复端名', !headerTexts.some((item) => /tudou-doubao · 工作区/u.test(String(item)))
+    && bothTabs.length === 2)
   const filesTab = nodesWhere(focusTree, (node) => node.props?.['data-rp-peer-tab'] === 'files')[0]
   check('焦点端有访问标签', filesTab !== undefined)
   if (filesTab !== undefined) {
+    // 端页默认就停在「访问」上，先切到「观看」再点回来，才算重新进入这个标签。
+    nodesWhere(focusTree, (node) => node.props?.['data-rp-peer-tab'] === 'watch')[0]?.props.onClick()
+    focusTree = await settlePeer()
     rpcCalls.length = 0
-    filesTab.props.onClick()
-    focusTree = await settle(capturedPeerMain)
+    nodesWhere(focusTree, (node) => node.props?.['data-rp-peer-tab'] === 'files')[0]?.props.onClick()
+    focusTree = await settlePeer()
     check('点访问标签后才建连', rpcCalls.includes('ssh/connect'))
-    rpcCalls.length = 0
-    exportsObject.requestSessionList(`${exportsObject.PANEL_ID}:peer-1`)
-    focusTree = await settle(capturedPeerMain)
-    const resetTexts = textOf(focusTree)
-    const sessionTabNow = nodesWhere(focusTree, (node) => node.props?.['data-rp-peer-tab'] === 'sessions')[0]
-    check('左栏入口把面板退回会话列表', !resetTexts.some((item) => String(item).includes('断开'))
-      && !resetTexts.some((item) => String(item).includes('上传文件'))
-      && String(sessionTabNow?.props?.style?.background ?? '').includes('bg-base'))
-    check('退回时断开访问会话', rpcCalls.includes('ssh/close'))
-
   }
 }
 
-// 会话正文页自己的「访问」：复用同一个文件面板，首屏落在这个会话的工作空间。
-/** 把管理页推回「节点页 + 会话标签」：先退出访问页，再从节点表重新点进来。 */
-async function backToSessionList() {
-  let view = await settle(capturedMain)
-  const back = findButton(view, '返回节点列表')
-  if (back !== undefined) {
-    back.props.onClick()
-    view = await settle(capturedMain)
-  }
-  const enter = findButton(view, '访问')
-  if (enter !== undefined) {
-    enter.props.onClick()
-    view = await settle(capturedMain)
-  }
-  const sessionsPill = nodesWhere(view, (node) => node.props?.['data-rp-peer-tab'] === 'sessions')[0]
-  if (sessionsPill !== undefined) {
-    sessionsPill.props.onClick()
-    view = await settle(capturedMain)
-  }
-  return view
-}
-
-tree = await backToSessionList()
-const rowS1 = nodesWhere(tree, (node) => node.props?.role === 'button' && String(node.props?.['aria-label'] ?? '').includes('· s1 ·'))[0]
-check('会话行可点进正文', rowS1 !== undefined)
-if (rowS1 !== undefined) {
-  rowS1.props.onClick()
-  tree = await settle(capturedMain)
-  const chatTab = nodesWhere(tree, (node) => node.props?.['data-rp-session-tab'] === 'chat')[0]
-  const sessionFilesTab = nodesWhere(tree, (node) => node.props?.['data-rp-session-tab'] === 'files')[0]
-  check('会话页有「对话」与「访问」两枚标签', chatTab !== undefined && sessionFilesTab !== undefined)
-  check('默认停在「对话」',
-    String(chatTab?.props?.style?.borderBottom ?? '').includes('business-primary')
-    && String(sessionFilesTab?.props?.style?.borderBottom ?? '').includes('transparent'))
-  if (sessionFilesTab !== undefined) {
-    rpcCalls.length = 0
-    listedPaths.length = 0
-    sessionFilesTab.props.onClick()
-    tree = await settle(capturedMain)
-    const filesTexts = textOf(tree)
-    check('会话页的访问拿这个会话的 cwd 当首屏', listedPaths.includes('C:\\work\\vertax\\a'))
-    check('会话页的访问复用文件面板', filesTexts.includes('note.txt'))
-    // 会话页同样走那块右栏：点一个文件，预览落在页面级侧栏里，正文取自 SFTP。
-    const sessionFileRow = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === 'note.txt')[0]
-    fetchedUrls.length = 0
-    if (sessionFileRow !== undefined) sessionFileRow.props.onClick()
-    tree = await settle(capturedMain)
-    check('会话页点文件也开右栏预览', nodesWhere(tree, (node) => node.props?.['data-rp-preview'] === '').length === 1)
-    check('会话页预览正文也取自 sftp', fetchedUrls.some((url) => String(url).includes('/api/remote-peers/sftp')))
-    const chatBack = nodesWhere(tree, (node) => node.props?.['data-rp-session-tab'] === 'chat')[0]
-    check('切回「对话」有入口', chatBack !== undefined)
-    if (chatBack !== undefined) {
-      chatBack.props.onClick()
-      tree = await settle(capturedMain)
-      const backTexts = textOf(tree)
-      check('切回「对话」收掉文件面板', findButton(tree, '上一级') === undefined && !backTexts.includes('上传文件'))
-    }
-  }
-}
-
-// 左栏那一行：点整行（图标、名字、空白都算）也要退回该端的会话列表。
 /** 造一个「点在行按钮里」的点击事件：`closest` 给出行按钮，按钮里能查到本端的图标 id。 */
 const rowClickOf = (glyphId) => ({ target: { closest: () => ({ querySelector: (selector) => (selector === '[data-rp-peer-row]' ? { getAttribute: () => glyphId } : null) }) } })
 
-let peerView = await settle(capturedPeerMain)
-const peerSessionRow = nodesWhere(peerView, (node) => node.props?.role === 'button' && String(node.props?.['aria-label'] ?? '').includes('· s1 ·'))[0]
-check('焦点端也能点进会话正文', peerSessionRow !== undefined)
-if (peerSessionRow !== undefined) {
-  peerSessionRow.props.onClick()
-  peerView = await settle(capturedPeerMain)
-  equal('进到正文后不再有会话树行', nodesWhere(peerView, (node) => node.props?.['data-rp-row'] === 'session').length, 0)
-  // 工作区名只做展示：探针里没有工作区流，可能压根不渲染；一旦渲染就必须不是按钮、也没有点击。
-  const crumbWorkspace = nodesWhere(peerView, (node) => String(node.props?.['aria-label'] ?? '').startsWith('工作区 '))
-  check('工作区名只展示、点不出下拉', crumbWorkspace.every((node) => node.type !== 'button' && node.props?.onClick === undefined))
-  check('点左栏行被认出来', exportsObject.handlePeerRowClick(rowClickOf('peer-1')) === true)
-  check('点左栏节点会选中该端主面板', selectedPanels.includes(`${exportsObject.PANEL_ID}:peer-1`))
-  peerView = await settle(capturedPeerMain)
-  check('点左栏行回到该端的会话列表', nodesWhere(peerView, (node) => node.props?.['data-rp-row'] === 'session').length >= 1)
-  check('点空白/别的行不误触发', exportsObject.handlePeerRowClick(rowClickOf('')) === false)
+// 会话正文页自己的「访问」：复用同一个文件面板，首屏落在这个会话的工作空间。
+// 侧栏点会话行等价于 `requestOpenSession`（点行本身由 probe-sidebar-switch 覆盖），这里直接打公开入口。
+tree = await settlePeer()
+exportsObject.requestOpenSession(`${exportsObject.PANEL_ID}:peer-1`, 's1')
+let peerView = capturedPeerMain === null ? null : await settlePeer()
+if (peerView === null) throw new Error('没有拿到端主面板')
+check('会话行可点进正文', nodesWhere(peerView, (node) => node.props?.['data-rp-session-tab'] === 'chat').length === 1)
+const chatTab = nodesWhere(peerView, (node) => node.props?.['data-rp-session-tab'] === 'chat')[0]
+const sessionFilesTab = nodesWhere(peerView, (node) => node.props?.['data-rp-session-tab'] === 'files')[0]
+check('会话页标签条是对话 / 访问 / 观看', chatTab !== undefined && sessionFilesTab !== undefined
+  && nodesWhere(peerView, (node) => node.props?.['data-rp-session-tab'] !== undefined).length === 3)
+check('默认停在「对话」',
+  String(chatTab?.props?.style?.borderBottom ?? '').includes('business-primary')
+  && String(sessionFilesTab?.props?.style?.borderBottom ?? '').includes('transparent'))
+if (sessionFilesTab !== undefined) {
+  rpcCalls.length = 0
+  listedPaths.length = 0
+  sessionFilesTab.props.onClick()
+  peerView = await settlePeer()
+  const filesTexts = textOf(peerView)
+  /* 会话页的访问根由 Host 按会话算（`ssh/sftpRoots` 带 `dshSessionId`），不在客户端猜 cwd。 */
+  check('会话页的访问按会话向 Host 要访问根', rpcCalls.includes('ssh/sftpRoots') && listedPaths.includes(fm.home))
+  check('会话页的访问复用文件面板', filesTexts.includes('readme.txt'))
+  // 会话页同样走那块右栏：点一个文件，预览落在页面级侧栏里，正文取自 SFTP。
+  const sessionFileRow = nodesWhere(peerView, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === 'readme.txt')[0]
+  fetchedUrls.length = 0
+  if (sessionFileRow !== undefined) sessionFileRow.props.onClick()
+  peerView = await settlePeer()
+  check('会话页点文件也开右栏预览', nodesWhere(peerView, (node) => node.props?.['data-rp-preview'] === '').length === 1)
+  check('会话页预览正文也取自 sftp', fetchedUrls.some((url) => String(url).includes('/api/remote-peers/sftp')))
+  const chatBack = nodesWhere(peerView, (node) => node.props?.['data-rp-session-tab'] === 'chat')[0]
+  check('切回「对话」有入口', chatBack !== undefined)
+  if (chatBack !== undefined) {
+    chatBack.props.onClick()
+    peerView = await settlePeer()
+    const backTexts = textOf(peerView)
+    check('切回「对话」收掉文件面板', findIconButton(peerView, '上一级') === undefined && !backTexts.includes('上传文件'))
+  }
 }
 
+// 左栏那一行：点整行（图标、名字、空白都算）也算点这个端，主体是该选中它的面板。
+/** 造一个「点在行按钮里」的点击事件：`closest` 给出行按钮，按钮里能查到本端的图标 id。 */
+selectedPanels.length = 0
+check('点左栏行被认出来', exportsObject.handlePeerRowClick(rowClickOf('peer-1')) === true)
+check('点左栏节点会选中该端主面板', selectedPanels.includes(`${exportsObject.PANEL_ID}:peer-1`))
+check('点空白/别的行不误触发', exportsObject.handlePeerRowClick(rowClickOf('')) === false)
 // 下载进度轮询是常驻的（真实环境也这么跑），检查点跑完直接汇总退出。
 finish()

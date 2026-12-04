@@ -69,7 +69,14 @@ const reactStub = {
     cells[`deps-${index}`] = deps
     pendingEffects.push(fn)
   },
-  useCallback: (fn) => fn,
+  // 和 React 一样按依赖比较：引用稳定，effect 才不会每轮重跑（`loadSessions` 型回调依赖这一点）。
+  useCallback: (fn, deps) => {
+    const index = cursor++
+    const previous = cells[`cb-${index}`]
+    if (Array.isArray(deps) && previous !== undefined && sameDeps(previous.deps, deps)) return previous.fn
+    cells[`cb-${index}`] = { fn, deps }
+    return fn
+  },
   useRef: (value) => {
     const index = cursor++
     if (!(index in cells)) cells[index] = { current: value }
@@ -155,6 +162,7 @@ const exportsObject = captured.factory((name) => {
 })
 
 let capturedMain = null
+let capturedPeerMain = null
 const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '192.168.130.24', port: 62907 }]
 const ctx = {
   get: (name) => (name === 'connection'
@@ -162,6 +170,8 @@ const ctx = {
         rpc: {
           call: async (_scope, endpoint, payload) => {
             if (endpoint === 'peers/list') return { ok: true, value: { peers } }
+            // 左栏行只有钉住的端才注册：固定这一个，才拿得到该端自己的 main 面板。
+            if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
             if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45'], token: 't'.repeat(43), allowedCidrs: [] } }
             if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
             if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
@@ -180,10 +190,18 @@ const ctx = {
       }
     : undefined),
   slots: {
-    inject: (name, fn) => { fn(); return () => {} },
+    /* 注入的可能是 generator：那种情况下 `fn()` 只返回没跑过的迭代器，这里一路驱动到结束。 */
+    inject: (name, fn) => {
+      const result = typeof fn === 'function' ? fn() : null
+      if (typeof result?.next === 'function') {
+        let step = result.next()
+        while (step.done !== true) step = result.next(step.value)
+      }
+      return () => {}
+    },
     register: (descriptor, renderFn) => {
-      // 「进入」后的端视图仍挂在 main 槽位（`PANEL_ID` 这一格），只抓这一格。
       if (descriptor.name === 'main' && descriptor.key === exportsObject.PANEL_ID) capturedMain = renderFn
+      if (descriptor.name === 'main' && typeof descriptor.key === 'string' && descriptor.key.startsWith(`${exportsObject.PANEL_ID}:`)) capturedPeerMain = renderFn
       return () => {}
     },
   },
@@ -208,29 +226,24 @@ async function settle(renderFn, passes = 16) {
   return tree
 }
 
+/* 端面板的 key 是渲染管理页时按固定名单注册出来的，所以先跑一轮管理页；之后只用端面板。
+   两处共用同一套 hook 槽位，跑完把它清空，免得端面板的状态与 effect 依赖被判成管理页的值。 */
 await settle(() => (capturedMain === null ? null : capturedMain()))
+cells = []
 if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函数')
+if (capturedPeerMain === null) throw new Error('没有捕获到端主面板渲染函数')
 
 const fail = (message) => { console.log('失败:', message); process.exitCode = 1 }
 
-let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
-enterButton.props.onClick()
+/** 端主面板靠注入的 `focusPeer` 认定自己展示哪个端。 */
+const settlePeer = (passes = 12) => settle(() => capturedPeerMain({ focusPeer: peers[0] }), passes)
 
-let peerTree = await settle(capturedMain)
-peerTree = await settle(capturedMain)
-// 会话行：最内层带 onClick 且子树含标题的那个节点。
-const rows = nodesWhere(peerTree, (node) => typeof node.props?.onClick === 'function' && textOf(node.props?.children).join('').includes('会话1'))
-const row = rows[rows.length - 1]
-if (row === undefined) {
-  console.log('对端主界面文本:', textOf(peerTree).slice(0, 30).join(' | '))
-  throw new Error('找不到会话行')
-}
-row.props.onClick()
-
-peerTree = await settle(capturedMain)
-peerTree = await settle(capturedMain)
+// 停止钮只在会话正文里：进会话等于侧栏点一条会话（公开入口 `requestOpenSession`）。
+await settlePeer()
+await new Promise((resolve) => setTimeout(resolve, 20))
+exportsObject.requestOpenSession(`${exportsObject.PANEL_ID}:peer-1`, 's1')
+let peerTree = await settlePeer()
+peerTree = await settlePeer()
 
 const stopButtons = () => nodesWhere(peerTree, (node) => node.type === 'button' && node.props?.title === '停止')
 const sendButtons = () => nodesWhere(peerTree, (node) => node.type === 'button' && node.props?.title === '发送')
@@ -244,7 +257,7 @@ if (squareGlyph !== 1) fail('停止图标不是原生的方块字形')
 
 const cancelCallsBefore = proxyCalls.filter((payload) => payload?.method === 'session/cancel').length
 stops[0]?.props.onClick()
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const cancelCalls = proxyCalls.filter((payload) => payload?.method === 'session/cancel')
 console.log('点击后发出 session/cancel:', cancelCalls.length === cancelCallsBefore + 1,
   '| sessionId =', cancelCalls[0]?.payload?.args?.request?.sessionId)
@@ -255,9 +268,10 @@ if (cancelCalls[0]?.payload?.args?.request?.sessionId !== 's1') fail('session/ca
 const editor = nodesWhere(peerTree, (node) => node.type === 'textarea' && node.props?.className === 'rp-composer-input')[0]
 if (editor === undefined) throw new Error('没有找到输入框')
 editor.props.onChange({ target: { value: '再来一段', style: {}, scrollHeight: 24 } })
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 console.log('有草稿时：停止钮数量 =', stopButtons().length, '| 发送钮数量 =', sendButtons().length)
 if (stopButtons().length !== 1 || sendButtons().length !== 1) fail('有草稿时应是「停止 + 发送」两钮')
 
 process.exit(process.exitCode ?? 0)
+
 

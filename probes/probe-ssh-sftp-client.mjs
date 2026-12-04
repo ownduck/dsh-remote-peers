@@ -95,12 +95,11 @@ check('stat 认得出这是文件', stat.directory === false)
 const escaped = await ok(a, 'ssh/sftpList', { sessionId: session.sessionId, path: '/../sub' })
 equal('`..` 被折叠成族内路径', escaped.path, '/sub')
 
-// 初始位置：工作区档只有虚拟根，不给盘符、不给整机。
+// 初始位置由 Host 按对端注册表算：给真实访问根，不再虚构一层「虚拟根」。
 const rootsWs = await ok(a, 'ssh/sftpRoots', { sessionId: session.sessionId })
-equal('工作区档从虚拟根开始', rootsWs.initial, '/')
-equal('工作区档只有一个根', rootsWs.roots.length, 1)
+equal('工作区档回带权限档', rootsWs.access, 'workspace')
+check('工作区档给出真实访问根', typeof rootsWs.home === 'string' && rootsWs.home !== '')
 equal('工作区档可写', rootsWs.writable, true)
-check('工作区档回带真实根路径（面包屑用绝对路径）', typeof rootsWs.home === 'string' && rootsWs.home !== '')
 
 // 写侧：建目录 → 分块上传 → 改名 → 删除，逐条对着真实盘验。
 const made = await ok(a, 'ssh/sftpMkdir', { sessionId: session.sessionId, path: '/made' })
@@ -214,16 +213,10 @@ equal('只读档拒绝删除', readonlyRemove?.error?.code, 'ssh/sftp-readonly')
 await ok(b, 'ssh/access', { mode: 'full' })
 const refreshed = await ok(a, 'ssh/sftp', { sessionId: session.sessionId })
 equal('重新打开面板刷到新权限档', refreshed.access, 'full')
-// 初始位置按平台给：Windows 列出真实存在的盘，其它平台从根目录开始。
+// 完全权限档：可写放开，访问根仍由对端注册表算（不再按平台列盘符或落 `/`）。
 const rootsFull = await ok(a, 'ssh/sftpRoots', { sessionId: session.sessionId })
 check('完全权限档标记为可写', rootsFull.writable === true)
-check('完全权限档至少给出一个根', rootsFull.roots.length >= 1)
-if (process.platform === 'win32') {
-  check('Windows 完全权限档列的是盘符', rootsFull.roots.every((root) => /^[A-Za-z]:\/$/u.test(root.path)))
-  check('多盘时初始停在选盘视图', rootsFull.roots.length < 2 || rootsFull.initial === '')
-} else {
-  equal('posix 完全权限档从根目录开始', rootsFull.initial, '/')
-}
+check('完全权限档给出真实访问根', typeof rootsFull.home === 'string' && rootsFull.home !== '')
 if (drivePath !== null) {
   const driveList = await ok(a, 'ssh/sftpList', { sessionId: session.sessionId, path: drivePath, limit: 3 })
   check('完全权限下盘符路径可列', driveList.path === drivePath)

@@ -1,57 +1,151 @@
 /**
- * 「观看」标签页：对端桌面的只读画面。
+ * 观看相关的两块界面。
  *
- * Host 把对端屏幕按 `multipart/x-mixed-replace` 一帧一帧推过来，这里只挂一个 `<img>`——
- * 浏览器原生支持这种响应：收到新的一段就把画面换掉，不需要解码器、不需要 WebSocket，
- * 协议本身也没有任何输入通道，所以「只读」是结构性的，不是靠禁用按钮实现的。
+ * 链路：对端 go2rtc 把 ffmpeg 抓的 H.264 原样转给浏览器，媒体是 UDP 直连（ICE 由浏览器和
+ * go2rtc 自己协商），SDP 交换借网关转发 —— 令牌不出 Host，也不存在跨域。
+ * WebRTC 没有输入通道，所以「只读」是结构性的，不是靠禁用按钮实现的。
  *
- * 省带宽靠「撤掉 src 即断开」：离开页签（组件卸载）、窗口切到后台（`visibilitychange`）
- * 或手动暂停时都不再持有连接，对端最后一个观看者离开就立即杀掉采集进程。
- *
- * 采集依赖对端机器上的 ffmpeg，查找顺序是「系统 PATH 优先，PATH 没有才用内置副本」。
- * 两处都没有时这里提供「一键安装」：对端把静态构建下到它自己的 stateDir，进度由
- * `/api/remote-peers/screenStatus` 轮询回来，装完自动接着出画面。
+ * 分工：{@link ScreenPanel} 是「看别人」的画面页，只反映对端的状态，不在别人的机器上装东西；
+ * {@link ScreenLocalCard} 是「我这边能不能被人看」的组件状态与补装入口，挂在「远程访问」卡片里。
  */
-import { createElement, useEffect, useState } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
 import { styles } from './theme.js'
 
 const h = createElement
 
-/** 三档规格：看字、看流程、省流量。 */
-const SCREEN_TIERS = [
-  { label: '流畅', width: 640, fps: 2, quality: 6 },
-  { label: '标准', width: 960, fps: 3, quality: 5 },
-  { label: '清晰', width: 1280, fps: 5, quality: 4 },
-]
+/** 等画面超过这个时间就判超时：够慢的网络也能连上，又不至于让人一直盯着黑屏。 */
+const SCREEN_TIMEOUT_MS = 5 * 60 * 1000
 
-/** 平台各一句兜底说明：一键安装不可用时（平台没产物）才用得上。 */
-const INSTALL_HINT = {
-  win32: 'Windows 也可以在对端执行 winget install Gyan.FFmpeg，让 ffmpeg 进 PATH 后点「重新检查」。',
-  darwin: 'macOS 也可以在对端执行 brew install ffmpeg 后点「重新检查」，并确保已授予「屏幕录制」权限。',
-  linux: 'Linux 也可以在对端执行 sudo apt install ffmpeg（X11 会话），Wayland 暂不支持抓屏。',
-}
+/** 与通道胶囊同一个告警色：`SSH 异常` 那枚用的就是它。 */
+const CHANNEL_ALARM_COLOR = '#c0392b'
 
 /** 下载量按 MB 显示，一位小数。 */
 const mb = (bytes) => `${((Number(bytes) || 0) / 1024 / 1024).toFixed(1)} MB`
 
+/** 单个组件的下载进度一句话；不是下载中就给空串。 */
+const downloadNote = (state, name) => (state?.phase === 'downloading'
+  ? `正在下载${name}…${mb(state.received)}${Number(state.total) > 0 ? ` / ${mb(state.total)}` : ''}`
+  : '')
+
+/** 一个组件标签：与 SSH / SFTP 的胶囊同一套（正常灰、缺了红）。 */
+const toolPill = (label, ready) => h('span', {
+  key: label,
+  style: ready ? styles.sshBadge : { ...styles.sshBadge, color: CHANNEL_ALARM_COLOR },
+}, h('span', { style: styles.sshDot }), `${label} ${ready ? '已就绪' : '缺失'}`)
+
 /**
- * 只读屏幕面板。
+ * 本机观看组件的状态与补装：这台机器是被看的一方，缺什么就要在自己这里补上。
+ * @returns 「远程访问」卡片里的一节
+ */
+export function ScreenLocalCard() {
+  /** 本机组件的探测结果；`null` 表示还没问过。 */
+  const [tool, setTool] = useState(null)
+  /** 只用来刷新探测结果与下载进度。 */
+  const [tick, setTick] = useState(0)
+  const [starting, setStarting] = useState('')
+
+  useEffect(() => {
+    let dropped = false
+    fetch('/api/remote-peers/screenLocal', { headers: { accept: 'application/json' } })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`status ${response.status}`))))
+      .then((data) => { if (!dropped) setTool({ ...data, probeError: false }) })
+      .catch(() => { if (!dropped) setTool({ probeError: true }) })
+    return () => { dropped = true }
+  }, [tick])
+
+  /** 下载期间每秒刷新一次：Host 那边的安装状态是唯一权威。 */
+  const downloading = tool?.install?.phase === 'downloading' || tool?.installGo2rtc?.phase === 'downloading'
+  useEffect(() => {
+    if (!downloading) return undefined
+    const timer = setInterval(() => setTick((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [downloading])
+
+  const install = (kind) => {
+    if (starting !== '') return
+    setStarting(kind)
+    fetch(`/api/remote-peers/screenLocalInstall?kind=${kind}`, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (data === null) return
+        setTool((value) => ({ ...(value ?? {}), ...(kind === 'go2rtc' ? { installGo2rtc: data } : { install: data }) }))
+      })
+      .catch(() => { /* 下一轮状态会带上真实进度 */ })
+      .finally(() => setStarting(''))
+  }
+
+  const probed = tool !== null && tool.probeError !== true
+  const missingFfmpeg = probed && tool.available === false
+  const missingGo2rtc = probed && tool.go2rtc?.available === false
+  const missing = missingFfmpeg || missingGo2rtc
+  const busy = downloading
+  const note = downloadNote(tool?.install, ' ffmpeg') || downloadNote(tool?.installGo2rtc, ' go2rtc')
+
+  const installButton = (kind, visible, refuse) => (visible && !refuse
+    ? h('button', {
+        key: kind,
+        type: 'button',
+        style: styles.screenAction,
+        onClick: () => install(kind),
+        disabled: starting !== '' || busy,
+      }, kind === 'go2rtc' ? '安装 go2rtc' : '安装 ffmpeg')
+    : null)
+
+  const status = tool === null
+    ? '正在检查…'
+    : tool.probeError === true
+      ? '读不到本机组件状态'
+      : missing
+        ? (note === '' ? '缺组件，别人看不到这台机器' : note)
+        : '两个组件都就绪，别人可以观看到这台机器'
+
+  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+    h('div', { style: { ...styles.row, alignItems: 'center' } },
+      h('span', { style: styles.muted }, '远程观看'),
+      probed
+        ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            toolPill('go2rtc', tool.go2rtc?.available === true),
+            toolPill('ffmpeg', tool.available === true))
+        : null,
+    ),
+    // 状态与补装按钮同一行，按钮紧跟文案（不推到行尾）。
+    h('div', { style: { ...styles.row, alignItems: 'center', flexWrap: 'wrap' } },
+      h('span', { style: styles.muted }, status),
+      installButton('go2rtc', missingGo2rtc, tool !== null && tool.go2rtc?.asset === ''),
+      installButton('ffmpeg', missingFfmpeg, tool !== null && String(tool.asset ?? '') === ''),
+      // 两个都在就不用再检查了；只有缺组件或读不到状态时才给这枚钮。
+      missing || tool?.probeError === true
+        ? h('button', {
+            type: 'button',
+            style: styles.screenAction,
+            onClick: () => setTick((value) => value + 1),
+          }, '重新检查')
+        : null,
+    ),
+  )
+}
+
+/**
+ * 只读屏幕面板（看别人那台机器）。
  * @param props - `{ peerId, peerName }`：节点身份与显示名
  * @returns 面板节点
  */
 export function ScreenPanel({ peerId, peerName }) {
-  /** 默认「标准」档：960@3fps 能看清界面文字，带宽约 1 Mbps。 */
-  const [tier, setTier] = useState(1)
+  const videoRef = useRef(null)
   const [paused, setPaused] = useState(false)
-  /** `loading` 连接中、`live` 已在出帧、`failed` 失败、`idle` 主动停掉。 */
-  const [phase, setPhase] = useState('loading')
+  /** `loading` 协商中、`live` 已出画面、`failed` 失败、`idle` 主动停掉。 */
+  const [phase, setPhase] = useState('idle')
+  const [error, setError] = useState('')
   const [foreground, setForeground] = useState(true)
+  /** 换节点/点重连时加一，用来重建连接。 */
   const [attempt, setAttempt] = useState(0)
-  /** 对端采集能力与安装进度；`null` 表示还没问过。 */
+  /** 对端组件能力；`null` 表示还没问过。 */
   const [tool, setTool] = useState(null)
-  const [starting, setStarting] = useState(false)
 
-  // 窗口/页签不在前台就断开：隐藏的页面会继续收字节，白白占带宽。
+  // 窗口/页签不在前台就断开：后台页面继续收视频只是白烧 CPU 和流量。
   useEffect(() => {
     const sync = () => setForeground(document.visibilityState !== 'hidden')
     sync()
@@ -59,118 +153,130 @@ export function ScreenPanel({ peerId, peerName }) {
     return () => document.removeEventListener('visibilitychange', sync)
   }, [])
 
-  // 换节点、「重连」或安装推进时重问一次：装完 ffmpeg 不必退出面板。
   useEffect(() => {
     if (peerId === '') return undefined
     let dropped = false
     fetch(`/api/remote-peers/screenStatus?id=${encodeURIComponent(peerId)}`, { headers: { accept: 'application/json' } })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (dropped) return
-        if (data === null) setTool({ available: false, probeError: true, platform: '', asset: '', install: null })
-        else setTool({ ...data, probeError: false })
-      })
-      .catch(() => {
-        if (!dropped) setTool({ available: false, probeError: true, platform: '', asset: '', install: null })
-      })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`status ${response.status}`))))
+      .then((data) => { if (!dropped) setTool({ ...data, probeError: false }) })
+      .catch(() => { if (!dropped) setTool({ probeError: true }) })
     return () => { dropped = true }
   }, [peerId, attempt])
 
-  /** 下载期间每秒刷新一次进度：Host 那边的安装状态是唯一权威。 */
-  const installPhase = tool?.install?.phase ?? 'idle'
+  const running = peerId !== '' && paused === false && foreground
+
+  /* 迟迟不出画面就别无限等：一直在等（还没失败）超过 5 分钟，就在提示区说超时。 */
   useEffect(() => {
-    if (installPhase !== 'downloading') return undefined
-    const timer = setInterval(() => setAttempt((value) => value + 1), 1000)
-    return () => clearInterval(timer)
-  }, [installPhase])
-
-  const install = () => {
-    if (starting || peerId === '') return
-    setStarting(true)
-    fetch(`/api/remote-peers/screenInstall?id=${encodeURIComponent(peerId)}`, {
-      method: 'POST',
-      headers: { accept: 'application/json' },
-    })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (data !== null) setTool((value) => ({ ...(value ?? {}), install: data })) })
-      .catch(() => { /* 下一轮 status 会带上真实状态 */ })
-      .finally(() => setStarting(false))
-  }
-
-  const spec = SCREEN_TIERS[tier] ?? SCREEN_TIERS[1]
-  const missing = tool !== null && tool.available === false && tool.probeError !== true
-  const canInstall = missing && String(tool.asset ?? '') !== ''
-  const running = peerId !== '' && paused === false && foreground && missing === false && tool !== null && tool.probeError !== true
-  const src = running
-    ? `/api/remote-peers/screen?id=${encodeURIComponent(peerId)}&width=${spec.width}&fps=${spec.fps}&quality=${spec.quality}&n=${attempt}`
-    : ''
+    if (!running) return undefined
+    if (phase !== 'loading' && phase !== 'idle') return undefined
+    const timer = setTimeout(() => setPhase('timeout'), SCREEN_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [running, phase, attempt])
 
   useEffect(() => {
-    setPhase(src === '' ? 'idle' : 'loading')
-  }, [src])
+    if (!running) {
+      setPhase('idle')
+      return undefined
+    }
+    let stopped = false
+    const pc = new RTCPeerConnection({ iceServers: [] })
+    setPhase('loading')
+    setError('')
+    const fail = (message) => {
+      if (stopped) return
+      setError(message)
+      setPhase('failed')
+    }
+    pc.ontrack = (event) => {
+      if (videoRef.current !== null) videoRef.current.srcObject = event.streams[0]
+    }
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') setPhase('live')
+      if (pc.connectionState === 'failed') fail('媒体通道没连上：对端 8555 的 UDP 可能被挡了')
+    }
+    void (async () => {
+      const query = `id=${encodeURIComponent(peerId)}`
+      try {
+        // 先让对端把 go2rtc 按「本机这条路」的地址拉起来，拿到 200 才发 offer。
+        const info = await fetch(`/api/remote-peers/screenInfo?${query}`)
+        if (!info.ok) {
+          const body = await info.json()
+          fail(String(body?.message ?? `对端返回 ${info.status}`))
+          return
+        }
+        pc.addTransceiver('video', { direction: 'recvonly' })
+        const offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        const answer = await fetch(`/api/remote-peers/webrtc?${query}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/sdp' },
+          body: offer.sdp,
+        })
+        if (!answer.ok) {
+          fail(`SDP 交换失败（HTTP ${answer.status}）`)
+          return
+        }
+        await pc.setRemoteDescription({ type: 'answer', sdp: await answer.text() })
+      } catch (cause) {
+        fail(String(cause?.message ?? cause))
+      }
+    })()
+    return () => {
+      stopped = true
+      pc.close()
+      if (videoRef.current !== null) videoRef.current.srcObject = null
+    }
+  }, [running, peerId, attempt])
 
-  const installNote = installPhase === 'downloading'
-    ? `正在下载内置 ffmpeg…${mb(tool.install.received)}${Number(tool.install.total) > 0 ? ` / ${mb(tool.install.total)}` : ''}`
-    : installPhase === 'failed'
-      ? '内置 ffmpeg 没装上'
-      : installPhase === 'done'
-        ? '内置 ffmpeg 已就绪，正在连接…'
-        : ''
+  const probed = tool !== null && tool.probeError !== true
+  const missing = probed && (tool.available === false || tool.go2rtc?.available === false)
 
   const notice = tool === null
-    ? '正在检查对端采集能力…'
+    ? '正在检查对端组件…'
     : tool.probeError === true
-      ? '无法检查对端采集能力'
+      ? '无法检查对端组件'
       : paused
         ? '已暂停，对端采集已停止'
         : foreground === false
           ? '窗口不在前台，画面已停止'
           : missing
-            ? (installNote === '' ? '对端没有可用的 ffmpeg' : installNote)
-            : phase === 'failed'
-              ? '无法获取对端画面'
-              : '正在连接对端屏幕…'
+            ? '对端没有开启远程观看'
+            : phase === 'timeout'
+              ? '连接超时'
+              : phase === 'failed'
+                ? '无法获取对端画面'
+                : '正在建立 WebRTC 连接…'
 
   const detail = tool !== null && tool.probeError === true
-    ? h('div', { style: styles.screenNoticeText }, '本机连不上对端，点「重新检查」再试。')
+    ? h('div', { style: styles.screenNoticeText }, '本机连不上对端，点「重连」再试。')
     : missing
       ? h('div', { style: styles.screenNoticeText },
-          installPhase === 'failed'
-            ? `${String(tool.install?.error ?? '下载失败')}`
-            : '安装位置是对端 stateDir 下的 ffmpeg/ 版本目录，不占用 PATH。',
-          h('div', { style: { marginTop: 6 } }, `${INSTALL_HINT[tool.platform] ?? INSTALL_HINT.win32}`),
+          `${tool.available === false ? '对端缺 ffmpeg（抓屏编码）。' : ''}${tool.go2rtc?.available === false ? '对端缺 go2rtc（WebRTC 服务端）。' : ''}`,
+          h('div', { style: { marginTop: 6 } }, '装在对端自己的「远程访问」卡片里：那台机器是提供画面的一方，组件只在它本机生效。装完回到这里点「重连」。'),
         )
-      : phase === 'failed' && running
-        ? h('div', { style: styles.screenNoticeText }, '常见原因：锁屏、未登录，或当前会话没有可见桌面。处理好后点「重连」。')
-        : null
+      : phase === 'timeout'
+        ? h('div', { style: styles.screenNoticeText },
+            '5 分钟没有出画面。',
+            h('div', { style: { marginTop: 6 } }, '对端防火墙没放行 go2rtc 的 1984/8555，或者那台机器锁屏、没有可见桌面时，都会一直停在这里。处理好后点「重连」。'),
+          )
+        : phase === 'failed'
+          ? h('div', { style: styles.screenNoticeText },
+              `${error}。`,
+              h('div', { style: { marginTop: 6 } }, '锁屏、未登录或当前会话没有可见桌面时也抓不到画面，处理好后点「重连」。'),
+            )
+          : null
 
   return h('div', { style: styles.screenPane },
     h('div', { style: styles.screenBar },
       h('span', { style: styles.screenTag }, '只读'),
-      h('span', { style: styles.screenHint }, '观看看不到键鼠操作，也不会向对端发送任何输入'),
+      h('span', { style: styles.screenHint }, '观看不会向对端发送任何输入'),
       h('div', { style: { flex: 1 } }),
-      h('div', { style: styles.screenTiers },
-        SCREEN_TIERS.map((item, index) => h('button', {
-          key: item.label,
-          type: 'button',
-          style: index === tier ? styles.screenTierOn : styles.screenTierOff,
-          onClick: () => { if (index !== tier) setTier(index) },
-        }, item.label)),
-      ),
       h('button', {
         type: 'button',
         style: styles.screenAction,
         onClick: () => setPaused((value) => !value),
         disabled: missing || tool === null || tool.probeError === true,
       }, paused ? '继续观看' : '暂停'),
-      canInstall && installPhase !== 'downloading' && installPhase !== 'done'
-        ? h('button', {
-            type: 'button',
-            style: styles.screenAction,
-            onClick: install,
-            disabled: starting,
-          }, installPhase === 'failed' ? '重试安装' : '一键安装')
-        : null,
       h('button', {
         type: 'button',
         style: styles.screenAction,
@@ -178,17 +284,15 @@ export function ScreenPanel({ peerId, peerName }) {
       }, missing ? '重新检查' : '重连'),
     ),
     h('div', { style: styles.screenStage },
-      src === ''
-        ? null
-        : h('img', {
-            key: src,
-            src,
-            alt: `${peerName === '' ? '对端' : peerName} 屏幕（只读）`,
-            style: styles.screenImg,
-            onLoad: () => setPhase('live'),
-            onError: () => setPhase('failed'),
-          }),
-      phase === 'live' && running
+      h('video', {
+        ref: videoRef,
+        autoPlay: true,
+        playsInline: true,
+        muted: true,
+        style: styles.screenImg,
+        'aria-label': `${peerName === '' ? '对端' : peerName} 屏幕（只读）`,
+      }),
+      phase === 'live'
         ? null
         : h('div', { style: styles.screenNotice },
             h('div', { style: styles.screenNoticeTitle }, notice),

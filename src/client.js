@@ -4,7 +4,7 @@ import { SCROLL_SKIN, T, styles } from './theme.js'
 import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph, viewOptionsGlyph, groupByGlyph, orderByGlyph, archivedFilterGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
-import { ScreenPanel } from './screen.js'
+import { ScreenLocalCard, ScreenPanel } from './screen.js'
 import { modelNameOf, permissionLabel, permissionOf, presetNameOf, selectionOf, metricsOf, effortOf, processToolLabelOf, processToolKind, processKindLabelOf, processToolSummary, processLiveLabelOf, processLiveDetailOf, oneLine, speedText, cacheHitText, formatTokens, formatExactTokens, formatDurationCompact } from './conversation.js'
 
 /** 远程访问的文件权限：与 DSH 会话权限同三档、同措辞。 */
@@ -4085,12 +4085,12 @@ const markdownLabels = {
         return Array.isArray(reported?.steps) ? reported.steps : []
       }
 
-      /** 节点表里的「远程访问」格：每条通道一行状态 + 检测钮。 */
+      /** 节点表里的「远程访问」格：每条通道一行状态 + 检测钮。表格密排，tag 不挂悬停提示。 */
       function sshPeerCell(peer) {
         const probing = busy === `ssh:${peer.id}`
         return h('div', { style: styles.cellActions },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
-            channelListOfPeer(peer).map((entry) => channelPill(entry, true)),
+            channelListOfPeer(peer).map((entry) => channelPill(entry)),
           ),
           h('button', {
             style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
@@ -4204,6 +4204,9 @@ const markdownLabels = {
             h('span', { style: styles.muted }, '范围'),
             h('span', { style: styles.mono }, access === 'full' ? '整台机器' : (typeof local.root === 'string' && local.root !== '' ? local.root : '默认工作区')),
           ),
+          /* 远程观看的两件外部组件：这台机器是被看的一方，所以补装入口挂在自己的「远程访问」里，
+             不放在「观看」页（那一页看的是别人的机器，只在那边装才生效）。 */
+          h(ScreenLocalCard),
         )
       }
 

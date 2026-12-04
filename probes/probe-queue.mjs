@@ -70,7 +70,14 @@ const reactStub = {
     cells[`deps-${index}`] = deps
     pendingEffects.push(fn)
   },
-  useCallback: (fn) => fn,
+  // 和 React 一样按依赖比较：引用稳定，effect 才不会每轮重跑（`loadSessions` 型回调依赖这一点）。
+  useCallback: (fn, deps) => {
+    const index = cursor++
+    const previous = cells[`cb-${index}`]
+    if (Array.isArray(deps) && previous !== undefined && sameDeps(previous.deps, deps)) return previous.fn
+    cells[`cb-${index}`] = { fn, deps }
+    return fn
+  },
   useRef: (value) => {
     const index = cursor++
     if (!(index in cells)) cells[index] = { current: value }
@@ -168,6 +175,7 @@ const exportsObject = captured.factory((name) => {
 })
 
 let capturedMain = null
+let capturedPeerMain = null
 const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '192.168.130.24', port: 62907 }]
 const ctx = {
   get: (name) => (name === 'connection'
@@ -175,6 +183,8 @@ const ctx = {
         rpc: {
           call: async (_scope, endpoint, payload) => {
             if (endpoint === 'peers/list') return { ok: true, value: { peers } }
+            // 左栏行只有钉住的端才注册：固定这一个，才拿得到该端自己的 main 面板。
+            if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
             if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45'], token: 't'.repeat(43), allowedCidrs: [] } }
             if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
             if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
@@ -194,9 +204,18 @@ const ctx = {
       }
     : undefined),
   slots: {
-    inject: (name, fn) => { fn(); return () => {} },
+    /* 注入的可能是 generator：那种情况下 `fn()` 只返回没跑过的迭代器，这里一路驱动到结束。 */
+    inject: (name, fn) => {
+      const result = typeof fn === 'function' ? fn() : null
+      if (typeof result?.next === 'function') {
+        let step = result.next()
+        while (step.done !== true) step = result.next(step.value)
+      }
+      return () => {}
+    },
     register: (descriptor, renderFn) => {
       if (descriptor.name === 'main' && descriptor.key === exportsObject.PANEL_ID) capturedMain = renderFn
+      if (descriptor.name === 'main' && typeof descriptor.key === 'string' && descriptor.key.startsWith(`${exportsObject.PANEL_ID}:`)) capturedPeerMain = renderFn
       return () => {}
     },
   },
@@ -221,8 +240,12 @@ async function settle(renderFn, passes = 16) {
   return tree
 }
 
+/* 端面板的 key 是渲染管理页时按固定名单注册出来的，所以先跑一轮管理页；之后只用端面板。
+   两处共用同一套 hook 槽位，跑完把 effect 的依赖记录清掉，免得端面板的 effect 被误判为跑过。 */
 await settle(() => (capturedMain === null ? null : capturedMain()))
+cells = []
 if (capturedMain === null) throw new Error('没有捕获到 main 面板渲染函数')
+if (capturedPeerMain === null) throw new Error('没有捕获到端主面板渲染函数')
 
 const fail = (message) => { console.log('失败:', message); process.exitCode = 1 }
 const queueCalls = () => proxyCalls.filter((payload) => payload?.method === 'session/updateQueue')
@@ -230,20 +253,17 @@ const actionOf = (call) => call?.payload?.args?.request?.action?.kind
 const itemOf = (call) => call?.payload?.args?.request?.itemId
 const buttonOf = (tree, label) => nodesWhere(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === label)
 
-let tree = await settle(capturedMain)
-const enterButton = nodesWhere(tree, (node) => node.type === 'button' && textOf(node.props?.children).join('').trim() === '会话')[0]
-if (enterButton === undefined) throw new Error('管理页没有找到「会话」按钮')
-enterButton.props.onClick()
+/** 端主面板靠注入的 `focusPeer` 认定自己展示哪个端。 */
+const settlePeer = (passes = 12) => settle(() => capturedPeerMain({ focusPeer: peers[0] }), passes)
 
-let peerTree = await settle(capturedMain)
-peerTree = await settle(capturedMain)
-const rows = nodesWhere(peerTree, (node) => typeof node.props?.onClick === 'function' && textOf(node.props?.children).join('').includes('会话1'))
-const row = rows[rows.length - 1]
-if (row === undefined) throw new Error('找不到会话行')
-row.props.onClick()
-
-peerTree = await settle(capturedMain)
-peerTree = await settle(capturedMain)
+// 排队栏只在会话正文里：进会话等于侧栏点一条会话（公开入口 `requestOpenSession`）。
+// 先进这个端、等它的会话清单落地（`loadSessions` 会先清空当前会话），再打开会话。
+await settlePeer()
+await new Promise((resolve) => setTimeout(resolve, 200))
+exportsObject.handlePeerRowClick({ target: { closest: () => ({ querySelector: (selector) => (selector === '[data-rp-peer-row]' ? { getAttribute: () => 'peer-1' } : null) }) } })
+exportsObject.requestOpenSession(`${exportsObject.PANEL_ID}:peer-1`, 's1')
+let peerTree = await settlePeer()
+peerTree = await settlePeer()
 
 const panels = () => nodesWhere(peerTree, (node) => node.props?.['data-rp-queue-panel'] !== undefined)
 console.log('排队栏存在:', panels().length === 1)
@@ -259,7 +279,7 @@ console.log('多条折叠成计数 header:', header !== undefined, '| 文案 =',
 if (header === undefined) fail('多条排队消息应折叠成计数 header')
 
 header.props.onClick()
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const previews = nodesWhere(peerTree, (node) => node.props?.style?.whiteSpace === 'nowrap' && textOf(node.props?.children).join('').includes('再等'))
 console.log('展开后露出排队行:', previews.length === 1, '| 文案 =', previews.map((node) => textOf(node.props.children).join('')).join(','))
 if (previews.length !== 1) fail('展开后应露出每一条排队消息')
@@ -272,22 +292,22 @@ if (editButtons.length !== 2 || removeButtons.length !== 2 || steerButtons.lengt
 
 // 🗑：删第一条。
 removeButtons[0].props.onClick()
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const removes = queueCalls().filter((call) => actionOf(call) === 'remove')
 console.log('删除发出 session/updateQueue(remove):', removes.length === 1, '| itemId =', itemOf(removes[0]))
 if (removes.length !== 1 || itemOf(removes[0]) !== 'q1') fail('删除没有按行 id 请求对端')
 
 // ✎：改第一条，Enter 保存。
 buttonOf(peerTree, '编辑排队消息')[0].props.onClick()
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const editors = () => nodesWhere(peerTree, (node) => node.type === 'textarea' && node.props?.['data-rp-queue-editor'] !== undefined)
 console.log('进入编辑态：行内 textarea =', editors().length)
 if (editors().length !== 1) fail('点编辑应换成行内 textarea')
 
 editors()[0].props.onChange({ target: { value: '再等50秒', style: {}, scrollHeight: 24 } })
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 editors()[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault: () => {}, nativeEvent: { isComposing: false } })
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const edits = queueCalls().filter((call) => actionOf(call) === 'edit')
 const editContent = edits[0]?.payload?.args?.request?.action?.content
 console.log('Enter 保存发出 edit:', edits.length === 1, '| content =', JSON.stringify(editContent))
@@ -297,7 +317,7 @@ if (edits.length !== 1 || editContent?.[0]?.text !== '再等50秒') fail('编辑
 const steerNow = buttonOf(peerTree, '插话发送')
 console.log('运行中插话钮可用:', steerNow.every((node) => node.props?.disabled === false))
 steerNow[0].props.onClick()
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 console.log('插话发出 session/updateQueue(steer):', queueCalls().filter((call) => actionOf(call) === 'steer').length === 1)
 if (queueCalls().filter((call) => actionOf(call) === 'steer').length !== 1) fail('插话按钮没有请求对端')
 
@@ -308,7 +328,7 @@ if (composer?.props?.placeholder !== 'Cmd/Ctrl+Enter 插话发送全部排队消
 
 const before = queueCalls().filter((call) => actionOf(call) === 'steer').length
 composer.props.onKeyDown({ key: 'Enter', shiftKey: false, ctrlKey: true, preventDefault: () => {}, nativeEvent: { isComposing: false } })
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const steered = queueCalls().filter((call) => actionOf(call) === 'steer').length - before
 console.log('Ctrl+Enter 插话发送全部：新增 steer 请求 =', steered)
 if (steered !== 2) fail('chord 应按队列顺序逐条 steer')
@@ -317,10 +337,21 @@ if (steered !== 2) fail('chord 应按队列顺序逐条 steer')
 const plus = nodesWhere(peerTree, (node) => node.type === 'button' && node.props?.title === '添加文件，或执行指令')[0]
 if (plus === undefined) throw new Error('没有找到「+」按钮')
 plus.props.onClick({ stopPropagation: () => {} })
-peerTree = await settle(capturedMain)
+peerTree = await settlePeer()
 const menuText = textOf(peerTree).join('|')
 console.log('添加菜单仍含文件与指令:', ['文件', '压缩', '下载日志'].every((label) => menuText.includes(label)))
 console.log('目标 / 计划已隐藏:', !menuText.includes('目标') && !menuText.includes('计划'))
 if (menuText.includes('目标') || menuText.includes('计划')) fail('+ 菜单里仍露着目标/计划模式')
 
 process.exit(process.exitCode ?? 0)
+
+
+
+
+
+
+
+
+
+
+

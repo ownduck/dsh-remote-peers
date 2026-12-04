@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, inflateRawSync } from 'node:zlib'
 
 /** 包根目录：`vendor/` 里的渲染库资源都按它定位（发布包里 `vendor/**` 随包一起走）。 */
 const packageRoot = dirname(fileURLToPath(import.meta.url))
@@ -3235,25 +3235,10 @@ export function apply(ctx, config = {}) {
   // ── 观看：对端桌面的只读画面 ────────────────────────────────────────────
   // 插件 Host 是纯 Node 进程，拿不到 Electron 的采集接口，所以交给 ffmpeg：
   // `gdigrab` 按帧吐 JPEG，这里按 `multipart/x-mixed-replace` 直推浏览器 `<img>`。
-  // 一个规格（宽 × 帧率 × 画质）一条采集进程，多观看者共享同一个帧源；
-  // 最后一个观看者离开就立刻杀掉子进程，不在后台空转烧 CPU、吃带宽。
-  const SCREEN_BOUNDARY = 'rpframe'
-  const screenCollectors = new Map()
-  const SCREEN_SOI = Buffer.from([0xff, 0xd8])
-  const SCREEN_EOI = Buffer.from([0xff, 0xd9])
-
-  /** query 里的数字一律夹到安全区间：这些值直接进 ffmpeg 参数。 */
-  const screenNumber = (raw, fallback, min, max) => {
-    const value = Number.parseInt(String(raw ?? ''), 10)
-    return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
-  }
-
-  /** 缺省按「标准」档：960 宽 / 3 fps / q5，约 1 Mbps —— 界面文字看得清。 */
-  const screenSpecOf = (url) => ({
-    width: screenNumber(url.searchParams.get('width'), 960, 320, 1920),
-    fps: screenNumber(url.searchParams.get('fps'), 3, 1, 10),
-    quality: screenNumber(url.searchParams.get('quality'), 5, 1, 10),
-  })
+  // 观看走 WebRTC：go2rtc 负责信令与 ICE，H.264 原样透传给浏览器，中间不做解码。
+  // ffmpeg 是 go2rtc 的 exec 源 —— 有人看才由 go2rtc 拉起，最后一个观看者离开就被它停掉，
+  // 插件这边不维护采集进程池，也不缓存帧。
+  const SCREEN_PORTS = { api: 1984, rtsp: 8554, webrtc: 8555 }
 
   /**
    * 内置副本的来源：npmmirror 的 ffmpeg-static 镜像（国内直连，不走 GitHub）。
@@ -3278,12 +3263,12 @@ export function apply(ctx, config = {}) {
     'linux-ia32': 'ffmpeg-linux-ia32',
   })[`${process.platform}-${process.arch}`] ?? ''
 
-  /** 跑一次 `<binary> -version`：既验证能不能执行，也拿到版本行。 */
-  const screenProbe = (binary) => new Promise((resolve) => {
+  /** 跑一次 `<binary> <args>`：既验证能不能执行，也拿到第一行输出。 */
+  const screenProbe = (binary, args = ['-version']) => new Promise((resolve) => {
     let output = ''
     let child
     try {
-      child = spawn(binary, ['-version'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      child = spawn(binary, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     } catch {
       resolve({ ok: false, version: '' })
       return
@@ -3319,7 +3304,9 @@ export function apply(ctx, config = {}) {
   const screenToolStatus = async () => {
     const now = Date.now()
     // 安装进度在缓存里也要是活的：`install` 每次现读，其余探测结果才吃 60 秒的缓存。
-    if (screenToolCache.status !== null && now - screenToolCache.at < 60_000) return { ...screenToolCache.status, install: screenInstall }
+    if (screenToolCache.status !== null && now - screenToolCache.at < 60_000) {
+      return { ...screenToolCache.status, install: screenInstall, installGo2rtc: go2rtcInstall }
+    }
     const platform = process.platform
     const base = { platform, builtin: screenBuiltinExe(), asset: screenAssetName() }
     const status = await (async () => {
@@ -3339,7 +3326,7 @@ export function apply(ctx, config = {}) {
       screenResolved = { path: '', source: '' }
       return { ...base, available: false, path: '', version: '', source: 'none' }
     })()
-    const withInstall = { ...status, install: screenInstall }
+    const withInstall = { ...status, go2rtc: await go2rtcToolStatus(), install: screenInstall, installGo2rtc: go2rtcInstall }
     screenToolCache = { at: now, status: withInstall }
     return withInstall
   }
@@ -3398,160 +3385,318 @@ export function apply(ctx, config = {}) {
     return screenInstall
   }
 
-  /** 平台各自的抓屏输入：统一出 JPEG 到 stdout，后面一视同仁。 */
-  const screenArgsOf = (spec) => {
-    const head = ['-hide_banner', '-loglevel', 'error']
-    const tail = ['-vf', `scale=${spec.width}:-2`, '-q:v', String(spec.quality), '-f', 'mjpeg', 'pipe:1']
+  /**
+   * go2rtc：WebRTC 服务端。单文件二进制，`-c` 直接吃配置字符串，不落文件、不读磁盘配置。
+   * 只在本机回环开 api/rtsp；webrtc 开在所有网卡，但只对外宣告一个候选地址。
+   */
+  const GO2RTC = {
+    version: 'v1.10.0',
+    base: 'https://github.com/AlexxIT/go2rtc/releases/download',
+    /**
+     * 下载源按顺序试：两个国内镜像原样代理 release 资产，直连 GitHub 放最后。
+     * 对端一般没代理，直连经常拉到一半断掉。
+     */
+    sources: (asset) => {
+      const path = `${GO2RTC.base}/${GO2RTC.version}/${asset}`
+      return [`https://ghfast.top/${path}`, `https://gh-proxy.com/${path}`, path]
+    },
+  }
+  /** 各平台的发布包名；镜像里没有的组合回 `''`。 */
+  const go2rtcAsset = () => ({
+    'win32-x64': 'go2rtc_win64.zip',
+    'win32-arm64': 'go2rtc_win_arm64.zip',
+    'darwin-x64': 'go2rtc_mac_amd64.zip',
+    'darwin-arm64': 'go2rtc_mac_arm64.zip',
+    'linux-x64': 'go2rtc_linux_amd64.zip',
+    'linux-arm64': 'go2rtc_linux_arm64.zip',
+  })[`${process.platform}-${process.arch}`] ?? ''
+  const go2rtcBuiltinExe = () => join(
+    settings.stateDir, 'go2rtc', GO2RTC.version, process.platform === 'win32' ? 'go2rtc.exe' : 'go2rtc',
+  )
+  let go2rtcResolved = ''
+  const go2rtcBinary = () => (go2rtcResolved === '' ? 'go2rtc' : go2rtcResolved)
+  let go2rtcInstall = { phase: 'idle', received: 0, total: 0, error: '' }
+
+  /** 从 zip 里取一个条目：只认 stored / deflate 两种，够读发布包。 */
+  const unzipEntry = (buf, match) => {
+    let end = -1
+    for (let at = buf.length - 22; at >= 0; at--) {
+      if (buf.readUInt32LE(at) === 0x06054b50) { end = at; break }
+    }
+    if (end === -1) throw new Error('zip 结构不完整')
+    let pos = buf.readUInt32LE(end + 16)
+    for (let i = 0; i < buf.readUInt16LE(end + 10); i++) {
+      if (buf.readUInt32LE(pos) !== 0x02014b50) throw new Error('zip 目录损坏')
+      const method = buf.readUInt16LE(pos + 10)
+      const compressed = buf.readUInt32LE(pos + 20)
+      const nameLen = buf.readUInt16LE(pos + 28)
+      const extraLen = buf.readUInt16LE(pos + 30)
+      const commentLen = buf.readUInt16LE(pos + 32)
+      const localAt = buf.readUInt32LE(pos + 42)
+      const name = buf.toString('latin1', pos + 46, pos + 46 + nameLen)
+      if (match(name)) {
+        const dataAt = localAt + 30 + buf.readUInt16LE(localAt + 26) + buf.readUInt16LE(localAt + 28)
+        const raw = buf.subarray(dataAt, dataAt + compressed)
+        return method === 0 ? Buffer.from(raw) : inflateRawSync(raw)
+      }
+      pos += 46 + nameLen + extraLen + commentLen
+    }
+    throw new Error('zip 里没有可执行文件')
+  }
+
+  /** go2rtc 是否可用：PATH 优先，其次内置副本。`-v` 打一行版本。 */
+  const go2rtcToolStatus = async () => {
+    if (go2rtcResolved !== '') return { available: true, path: go2rtcResolved, version: '' }
+    const first = await screenProbe('go2rtc', ['-v'])
+    if (first.ok) {
+      go2rtcResolved = 'go2rtc'
+      return { available: true, path: 'go2rtc', version: first.version }
+    }
+    const builtin = go2rtcBuiltinExe()
+    if (existsSync(builtin)) {
+      const second = await screenProbe(builtin, ['-v'])
+      if (second.ok) {
+        go2rtcResolved = builtin
+        return { available: true, path: builtin, version: second.version }
+      }
+    }
+    return { available: false, path: '', version: '', asset: go2rtcAsset() }
+  }
+
+  /** 拉一个发布包到内存：进度写进安装状态，前端 1 秒一轮读得到。 */
+  const go2rtcDownload = async (url) => {
+    const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(180_000) })
+    if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`)
+    const total = Number(response.headers.get('content-length') ?? 0)
+    if (Number.isFinite(total) && total > 0) go2rtcInstall.total = total
+    const chunks = []
+    for await (const chunk of Readable.fromWeb(response.body)) {
+      chunks.push(Buffer.from(chunk))
+      go2rtcInstall.received += chunk.length
+    }
+    if (chunks.length === 0) throw new Error('响应是空的')
+    return Buffer.concat(chunks)
+  }
+
+  /** 一键安装 go2rtc：下 zip、取里面的可执行文件，落 `stateDir/go2rtc/<版本>/`。 */
+  const go2rtcInstallStart = async () => {
+    if (go2rtcInstall.phase === 'downloading') return go2rtcInstall
+    const asset = go2rtcAsset()
+    if (asset === '') {
+      go2rtcInstall = {
+        phase: 'failed', received: 0, total: 0,
+        error: `本平台（${process.platform}/${process.arch}）没有 go2rtc 发布包。`,
+      }
+      return go2rtcInstall
+    }
+    go2rtcInstall = { phase: 'downloading', received: 0, total: 0, error: '' }
+    screenToolCache = { at: 0, status: null }
+    mark(`go2rtc install start ${asset}`)
+    void (async () => {
+      try {
+        let zip = null
+        let failure = ''
+        for (const source of GO2RTC.sources(asset)) {
+          try {
+            zip = await go2rtcDownload(source)
+            break
+          } catch (error) {
+            failure = String(error?.message ?? error)
+            go2rtcInstall.received = 0
+            go2rtcInstall.total = 0
+            mark(`go2rtc source miss ${source}: ${failure}`)
+          }
+        }
+        if (zip === null) throw new Error(failure)
+        // 包里只有一个 `go2rtc_<平台>_<架构>.exe`（Linux/macOS 无扩展名），按扩展名挑。
+        const exe = unzipEntry(zip, (name) => /go2rtc/iu.test(name)
+          && (process.platform === 'win32' ? /\.exe$/iu.test(name) : !name.includes('.')))
+        const target = go2rtcBuiltinExe()
+        mkdirSync(dirname(target), { recursive: true })
+        const staging = `${target}.tmp`
+        writeFileSync(staging, exe, { mode: 0o755 })
+        renameSync(staging, target)
+        const probe = await screenProbe(target, ['-v'])
+        if (!probe.ok) throw new Error('go2rtc 已下载，但无法运行（可能被策略拦下）')
+        go2rtcResolved = target
+        go2rtcInstall = { phase: 'done', received: go2rtcInstall.received, total: go2rtcInstall.total, error: '' }
+        mark(`go2rtc install done ${probe.version}`)
+      } catch (error) {
+        go2rtcInstall = {
+          phase: 'failed', received: go2rtcInstall.received, total: go2rtcInstall.total,
+          error: String(error?.message ?? error),
+        }
+        mark(`go2rtc install failed: ${String(error?.message ?? error)}`)
+      } finally {
+        screenToolCache = { at: 0, status: null }
+      }
+    })()
+    return go2rtcInstall
+  }
+
+  const ipToInt = (ip) => {
+    const parts = String(ip).split('.')
+    if (parts.length !== 4) return null
+    let value = 0
+    for (const part of parts) {
+      const octet = Number(part)
+      if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null
+      value = value * 256 + octet
+    }
+    return value
+  }
+
+  /** 与访问方同网段的本机地址：跨域网关走 10.126.x，局域网走 192.168.x，谁访问就用谁那条路。 */
+  const localIpFor = (remoteIp) => {
+    const all = []
+    for (const list of Object.values(networkInterfaces())) {
+      for (const info of list ?? []) {
+        if (info.family === 'IPv4' && info.internal === false) all.push(info)
+      }
+    }
+    const target = ipToInt(remoteIp)
+    if (target !== null) {
+      for (const info of all) {
+        const bits = Number(String(info.cidr ?? '').split('/')[1])
+        const self = ipToInt(info.address)
+        if (self === null || !Number.isFinite(bits) || bits < 1 || bits > 32) continue
+        const shift = 32 - bits
+        if (shift <= 0 ? self === target : ((self >>> shift) === (target >>> shift))) return info.address
+      }
+    }
+    return all[0]?.address ?? '127.0.0.1'
+  }
+
+  const portOpen = (port) => new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port }, () => { socket.destroy(); resolve(true) })
+    socket.on('error', () => resolve(false))
+    socket.setTimeout(500, () => { socket.destroy(); resolve(false) })
+  })
+
+  /** Windows 上先试 ddagrab（GPU 直采），被别的程序占着就退 gdigrab。结果进程内缓存。 */
+  let screenGrab = ''
+  const detectGrab = async () => {
+    if (process.platform !== 'win32') return 'native'
+    if (screenGrab !== '') return screenGrab
+    const ok = await new Promise((resolve) => {
+      const child = spawn(screenBinary(), ['-hide_banner', '-f', 'lavfi', '-i', 'ddagrab=0:framerate=5', '-t', '0.4', '-f', 'null', '-'], { windowsHide: true, stdio: 'ignore' })
+      const timer = setTimeout(() => {
+        try { child.kill() } catch { /* 已退出 */ }
+        resolve(false)
+      }, 5000)
+      child.on('exit', (code) => { clearTimeout(timer); resolve(code === 0) })
+      child.on('error', () => { clearTimeout(timer); resolve(false) })
+    })
+    screenGrab = ok ? 'ddagrab' : 'gdigrab'
+    mark(`screen grab ${screenGrab}`)
+    return screenGrab
+  }
+
+  /**
+   * go2rtc 的 exec 源：25fps、原生分辨率、CRF 封顶码率。
+   * `{output}` 由 go2rtc 替换成它自己的 RTSP 输入地址 —— 采集进程的起停归它管。
+   */
+  const screenExec = async () => {
+    const ffmpeg = `"${screenBinary()}"`
+    const head = ['-hide_banner', '-loglevel', 'error', '-nostdin']
+    const enc = [
+      '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-profile:v', 'high', '-level', '4.0',
+      '-bf', '0', '-g', '50', '-keyint_min', '50', '-pix_fmt', 'yuv420p', '-crf', '20', '-maxrate', '8M', '-bufsize', '4M',
+      '-x264-params', 'repeat-headers=1',
+    ]
+    const tail = ['-muxdelay', '0', '-muxpreload', '0', '-flush_packets', '1', '-rtsp_transport', 'tcp', '-f', 'rtsp', '{output}']
+    const join = (parts) => `exec:${[ffmpeg, ...head, ...parts, ...enc, ...tail].join(' ')}`
     if (process.platform === 'win32') {
-      return [...head, '-f', 'gdigrab', '-draw_mouse', '1', '-framerate', String(spec.fps), '-i', 'desktop', ...tail]
+      const grab = await detectGrab()
+      return join(grab === 'ddagrab'
+        ? ['-f', 'lavfi', '-i', 'ddagrab=0:framerate=25:draw_mouse=1', '-vf', 'hwdownload,format=bgra']
+        : ['-f', 'gdigrab', '-framerate', '25', '-draw_mouse', '1', '-i', 'desktop'])
     }
     if (process.platform === 'darwin') {
-      return [...head, '-f', 'avfoundation', '-framerate', String(spec.fps), '-i', '1:none', ...tail]
+      return join(['-f', 'avfoundation', '-framerate', '25', '-i', '1:none'])
     }
-    return [...head, '-f', 'x11grab', '-framerate', String(spec.fps), '-i', String(process.env.DISPLAY ?? ':0.0'), ...tail]
+    return join(['-f', 'x11grab', '-framerate', '25', '-i', String(process.env.DISPLAY ?? ':0.0')])
   }
 
-  /** 失败原因单独给一句话：前端原样显示，不把 ffmpeg 的错误串扔给用户。 */
-  const screenFailureText = (code) => (code === 'screen/no-ffmpeg'
-    ? '对端没有找到 ffmpeg，无法采集屏幕。点「一键安装」把内置副本装到对端（约 28 MB），或在对端自行安装并确保 ffmpeg 在 PATH 里。'
-    : code === 'screen/timeout'
-      ? '对端 6 秒内没有产出画面，采集可能卡住了。'
-      : '对端抓屏失败：可能没有可见的桌面会话（锁屏、未登录或纯无头环境）。')
-
-  /** 一个 MJPEG 帧包成浏览器认的分段块。 */
-  const screenPart = (frame) => Buffer.concat([
-    Buffer.from(`--${SCREEN_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`, 'latin1'),
-    frame,
-    Buffer.from('\r\n', 'latin1'),
-  ])
-
-  const stopScreenCollector = (collector) => {
-    if (collector.stopped) return
-    collector.stopped = true
-    screenCollectors.delete(collector.key)
-    if (collector.child !== null) {
-      try { collector.child.kill() } catch { /* 已经自己退出了 */ }
+  let go2rtcProc = null
+  let screenCandidate = ''
+  /** 确保 go2rtc 在跑，且对外宣告的候选就是「访问方这条路」上的本机地址。 */
+  const screenEnsure = async (remoteIp) => {
+    const candidate = localIpFor(remoteIp)
+    if (go2rtcProc !== null && candidate === screenCandidate) return
+    if (go2rtcProc !== null) {
+      try { go2rtcProc.kill() } catch { /* 已退出 */ }
+      go2rtcProc = null
     }
-    for (const res of collector.subs) {
-      if (!res.writableEnded) res.end()
-    }
-    collector.subs.clear()
-    collector.buffer = Buffer.alloc(0)
-  }
-
-  /** 起一条采集：阻塞到第一帧到达才算「连上」，前端才不会看到一个空白的转圈。 */
-  const startScreenCollector = (spec, key) => {
-    const collector = {
-      key,
-      spec,
-      child: null,
-      subs: new Set(),
-      last: null,
-      buffer: Buffer.alloc(0),
-      stopped: false,
-      failure: '',
-      ready: null,
-    }
-    let readyResolve = () => {}
-    let readyReject = () => {}
-    collector.ready = new Promise((resolve, reject) => {
-      readyResolve = resolve
-      readyReject = reject
+    // `-c` 吃的是 JSON（合法 YAML 的超集）：写成一行传参，避免多行 YAML 被折成一行后解析失败。
+    const config = JSON.stringify({
+      api: { listen: `127.0.0.1:${SCREEN_PORTS.api}` },
+      rtsp: { listen: `127.0.0.1:${SCREEN_PORTS.rtsp}` },
+      webrtc: { listen: `:${SCREEN_PORTS.webrtc}`, candidates: [`${candidate}:${SCREEN_PORTS.webrtc}`] },
+      streams: { screen: await screenExec() },
     })
-    // 没有人等待时也要有个承接者，否则 reject 会变成 unhandled rejection。
-    collector.ready.catch(() => {})
-
-    const fail = (reason) => {
-      if (collector.stopped) return
-      collector.failure = reason
-      readyReject(new Error(reason))
-      stopScreenCollector(collector)
+    const child = spawn(go2rtcBinary(), ['-c', config], { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] })
+    go2rtcProc = child
+    screenCandidate = candidate
+    child.on('exit', () => { if (go2rtcProc === child) go2rtcProc = null })
+    // 端口起来再回：前端拿到 info 就发 offer，这里慢半拍它要白等一轮。
+    for (let i = 0; i < 40; i++) {
+      if (await portOpen(SCREEN_PORTS.api)) return
+      await new Promise((resolve) => setTimeout(resolve, 100))
     }
-
-    const child = spawn(screenBinary(), screenArgsOf(spec), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    collector.child = child
-    child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'screen/no-ffmpeg' : 'screen/capture-failed'))
-    child.on('exit', () => { if (!collector.stopped) fail('screen/capture-failed') })
-    child.stdout.on('data', (chunk) => {
-      collector.buffer = Buffer.concat([collector.buffer, chunk])
-      if (collector.buffer.length > 8 * 1024 * 1024) collector.buffer = Buffer.alloc(0)
-      while (true) {
-        const soi = collector.buffer.indexOf(SCREEN_SOI)
-        if (soi === -1) {
-          collector.buffer = Buffer.alloc(0)
-          return
-        }
-        const eoi = collector.buffer.indexOf(SCREEN_EOI, soi + 2)
-        if (eoi === -1) {
-          collector.buffer = collector.buffer.subarray(soi)
-          return
-        }
-        const frame = collector.buffer.subarray(soi, eoi + 2)
-        collector.buffer = collector.buffer.subarray(eoi + 2)
-        const first = collector.last === null
-        collector.last = frame
-        if (first) readyResolve()
-        for (const res of collector.subs) {
-          if (res.destroyed || res.writableEnded) {
-            collector.subs.delete(res)
-            continue
-          }
-          // 慢连接（中继、弱 Wi-Fi）直接丢帧，不把内存堆成山。
-          if (res.writableLength > 4 * 1024 * 1024) continue
-          res.write(screenPart(frame))
-        }
-      }
-    })
-    screenCollectors.set(key, collector)
-    return collector
+    throw new Error('go2rtc 没有在 4 秒内起来')
   }
 
-  const screenCollectorFor = (spec) => {
-    const key = `${spec.width}@${spec.fps}q${spec.quality}`
-    const live = screenCollectors.get(key)
-    return live ?? startScreenCollector(spec, key)
-  }
+  const screenToolMissing = (status) => [
+    status.available === false ? 'ffmpeg' : '',
+    status.go2rtc?.available === false ? 'go2rtc' : '',
+  ].filter((item) => item !== '')
 
-  /** 观看通道：`GET /remote-peers/screen?width=&fps=&quality=`，一帧一帧往外写。 */
-  async function screenOut(req, res, url) {
-    const collector = screenCollectorFor(screenSpecOf(url))
-    // 订阅之前就断开的请求也要收尾：没有观看者了，采集不该继续跑。
-    let joined = false
-    res.on('close', () => {
-      if (joined) collector.subs.delete(res)
-      if (collector.subs.size === 0) stopScreenCollector(collector)
-    })
-    try {
-      await Promise.race([
-        collector.ready,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('screen/timeout')), 6000)),
-      ])
-    } catch (error) {
-      const code = collector.failure !== '' ? collector.failure : String(error?.message ?? 'screen/timeout')
+  /** 观看入口：告诉前端「可以发 offer 了」，并保证 go2rtc 已按当前来源地址就绪。 */
+  const screenInfo = async (req, res) => {
+    const status = await screenToolStatus()
+    const missing = screenToolMissing(status)
+    if (missing.length > 0) {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/screen-error', code, message: screenFailureText(code) }))
+      res.end(JSON.stringify({ type: 'remote-peers/screen-error', code: 'screen/tool', message: `对端缺少 ${missing.join(' / ')}` }))
       return
     }
-    // 等第一帧的几秒钟里浏览器可能已经走掉了，这时候再写头只会撞上已关闭的 socket。
-    if (res.destroyed || res.writableEnded) return
-    res.writeHead(200, {
-      'content-type': `multipart/x-mixed-replace; boundary=${SCREEN_BOUNDARY}`,
-      'cache-control': 'no-store, no-transform',
-      pragma: 'no-cache',
-      connection: 'close',
-      'x-accel-buffering': 'no',
-    })
-    try { res.socket?.setTimeout(0) } catch { /* 套接字已经断开 */ }
-    if (collector.last !== null) res.write(screenPart(collector.last))
-    collector.subs.add(res)
-    joined = true
+    try {
+      await screenEnsure(remoteAddressOf(req))
+    } catch (error) {
+      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/screen-error', code: 'screen/webrtc', message: String(error?.message ?? error) }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ type: 'remote-peers/screen-info', ok: true, candidate: screenCandidate }))
   }
 
-  // 插件卸载时把还在跑的采集一起收掉。
+  const readBody = async (req) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    return Buffer.concat(chunks)
+  }
+
+  /** SDP 交换走网关转发（令牌不出对端），媒体本身是浏览器直连对端的 UDP。 */
+  const screenWebrtc = async (req, res) => {
+    const sdp = await readBody(req)
+    const upstream = await fetch(`http://127.0.0.1:${SCREEN_PORTS.api}/api/webrtc?src=screen`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/sdp' },
+      body: sdp,
+    })
+    const answer = await upstream.text()
+    res.writeHead(upstream.ok ? 200 : 502, { 'content-type': 'application/sdp', 'cache-control': 'no-store' })
+    res.end(answer)
+  }
+
+  // 插件卸载时把 go2rtc 一起收掉（它自己会带走按需拉起的 ffmpeg）。
   try {
     ctx.effect(() => () => {
-      for (const collector of [...screenCollectors.values()]) stopScreenCollector(collector)
-    }, 'remote-peers: screen collectors')
+      if (go2rtcProc !== null) { try { go2rtcProc.kill() } catch { /* 已退出 */ } }
+      go2rtcProc = null
+    }, 'remote-peers: screen webrtc')
   } catch (error) {
     mark(`screen effect throw ${error?.stack ?? error}`)
   }
@@ -3643,23 +3788,41 @@ export function apply(ctx, config = {}) {
       return { endpoint, payload }
     },
     () => ({ 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform' }))
-  // 观看：把对端的分段 JPEG 流原样转给浏览器 `<img>`；令牌不出 Host，断开时上游随之关闭。
-  const screenRoute = peerPassRoute('/api/remote-peers/screen', '/remote-peers/screen',
+  // 观看入口：先让对端把 go2rtc 按「访问方这条路」的地址拉起来，拿到 200 才发 offer。
+  const screenInfoRoute = peerPassRoute('/api/remote-peers/screenInfo', '/remote-peers/screen/info',
     (url) => {
       const id = url.searchParams.get('id')
       if (id === null || id === '') return 'missing id'
-      return {
-        width: url.searchParams.get('width') ?? '960',
-        fps: url.searchParams.get('fps') ?? '3',
-        quality: url.searchParams.get('quality') ?? '5',
-      }
+      return {}
     },
     (response) => ({
-      'content-type': response.headers.get('content-type') ?? `multipart/x-mixed-replace; boundary=${SCREEN_BOUNDARY}`,
-      'cache-control': 'no-store, no-transform',
-      pragma: 'no-cache',
+      'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
     }))
-  // 观看前置检查：先问对端「ffmpeg 在不在」，缺组件时前端直接给安装指引，而不是只显示黑屏。
+  // SDP 交换：POST 原样转给对端网关，再由它交给本机回环上的 go2rtc。
+  const screenWebrtcRoute = {
+    path: '/api/remote-peers/webrtc',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      const peerEntry = peerById(url.searchParams.get('id'))
+      if (peerEntry === undefined) return new Response('unknown peer', { status: 404 })
+      const upstream = upstreamUrl(peerEntry, '/remote-peers/webrtc')
+      const response = await fetch(upstream, {
+        method: 'POST',
+        headers: { ...peerHeaders(peerEntry), 'content-type': 'application/sdp' },
+        body: await request.text(),
+        signal: request.signal,
+      })
+      if (!response.ok) return new Response(`upstream ${response.status}`, { status: 502 })
+      return new Response(response.body, {
+        status: 200,
+        headers: { 'content-type': 'application/sdp', 'cache-control': 'no-store' },
+      })
+    },
+  }
+  // 观看前置检查：先问对端「组件齐不齐」，不齐时前端只说「对端没开远程观看」，装组件由对端自己去做。
   const screenStatusRoute = peerPassRoute('/api/remote-peers/screenStatus', '/remote-peers/screen/status',
     (url) => {
       const id = url.searchParams.get('id')
@@ -3670,27 +3833,32 @@ export function apply(ctx, config = {}) {
       'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
       'cache-control': 'no-store',
     }))
-  // 缺组件的补装：让对端把内置副本下到它自己的 stateDir，浏览器只发一次 POST。
-  const screenInstallRoute = {
-    path: '/api/remote-peers/screenInstall',
+  // 本机自己的观看组件：这台机器是「被看」的那一方，装好的东西只由它自己用。
+  // 浏览器只与本机通信，不带 `?id=` —— 带 id 的那条是「看别人」，走网关到对端。
+  const screenLocalRoute = {
+    path: '/api/remote-peers/screenLocal',
+    methods: ['GET'],
+    // 必须声明：网关按这条决定怎么读请求体，缺了会把无体 GET 当成流式带体请求，直接 500。
+    requestBody: 'buffered',
+    fetch: async () => new Response(JSON.stringify({
+      type: 'remote-peers/screen-local',
+      ...(await screenToolStatus()),
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    }),
+  }
+  // 本机补装：`kind=go2rtc` 装 WebRTC 服务端，缺省装 ffmpeg。装进本机 stateDir 的版本目录。
+  const screenLocalInstallRoute = {
+    path: '/api/remote-peers/screenLocalInstall',
     methods: ['POST'],
     requestBody: 'buffered',
     fetch: async (request) => {
-      const url = new URL(request.url)
-      const peerEntry = peerById(url.searchParams.get('id'))
-      if (peerEntry === undefined) return new Response('unknown peer', { status: 404 })
-      const upstream = upstreamUrl(peerEntry, '/remote-peers/screen/install')
-      const response = await fetch(upstream, {
-        method: 'POST',
-        headers: peerHeaders(peerEntry),
-        signal: request.signal,
-      })
-      return new Response(response.body, {
-        status: response.status,
-        headers: {
-          'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-        },
+      const kind = new URL(request.url).searchParams.get('kind')
+      const install = kind === 'go2rtc' ? await go2rtcInstallStart() : await screenInstallStart()
+      return new Response(JSON.stringify({ type: 'remote-peers/screen-install', ...install }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
       })
     },
   }
@@ -4317,7 +4485,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   }
 
   // 与通道注册同理：重载瞬间旧实例可能还没释放这条精确路由。
-  const fetchRoutes = [streamRoute, screenRoute, screenStatusRoute, screenInstallRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, sftpRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
+  const fetchRoutes = [streamRoute, screenInfoRoute, screenWebrtcRoute, screenStatusRoute, screenLocalRoute, screenLocalInstallRoute, exportRoute, markdownRoute, fileRoute, downloadRoute, sftpRoute, vendorRoute, diagRoute, officeRoute, presentOpenRoute, changesRoute, uploadRoute, callRoute]
   const registerFetchRoute = (attempt = 0) => {
     try {
       for (const route of fetchRoutes) connection.fetch.register(route)
@@ -4414,8 +4582,20 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       return
     }
 
-    if (url.pathname === '/remote-peers/screen' && method === 'GET') {
-      await screenOut(req, res, url)
+    if (url.pathname === '/remote-peers/screen/install-go2rtc' && method === 'POST') {
+      const install = await go2rtcInstallStart()
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/screen-install', ...install }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/screen/info' && method === 'GET') {
+      await screenInfo(req, res)
+      return
+    }
+
+    if (url.pathname === '/remote-peers/webrtc' && method === 'POST') {
+      await screenWebrtc(req, res)
       return
     }
 
