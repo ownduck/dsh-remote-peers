@@ -3079,9 +3079,12 @@ export function apply(ctx, config = {}) {
   /** 本端机器在对端的身份：机器名(跨域VIP/局域网IP)，同时用作专属工作区目录名。 */
   function selfWorkspaceLabel() {
     const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
-    const lan = lanAddresses()[0] ?? ''
+    // 只取真实网段的地址：容器与隧道网卡（172.17/172.18、xray_tun 之类）写进对端目录名没有意义。
+    const lan = lanAddresses()
+      .map((item) => item.split(' ')[0])
+      .find((address) => address.startsWith('192.168.') || address.startsWith('10.')) ?? ''
     const where = [vip, lan].filter((item) => item !== '').join('/')
-    return where === '' ? hostname() : `${hostname()}(${where})`
+    return where === '' ? hostname() ?? 'remote' : `${hostname()}(${where})`
   }
 
   /** 目录名要跨 Windows/Linux 都能落地。 */
@@ -3249,6 +3252,8 @@ export function apply(ctx, config = {}) {
   async function peerTaskCancel(taskId) {
     const task = remoteTasks.get(taskId)
     if (task === undefined) return { cancelled: false, reason: 'unknown-task' }
+    // 已经跑完的任务没有可掐的轮次：如实回 already-finished，别让本端以为是自己叫停的。
+    if (task.done === true) return { cancelled: false, reason: 'already-finished' }
     const entry = remoteAgents.get(task.sessionId)
     if (entry !== undefined) await entry.handle.agent.cancel({})
     taskEnd(task, 'cancelled')
