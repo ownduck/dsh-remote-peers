@@ -409,6 +409,67 @@ export function apply(ctx, config = {}) {
             }))
           return ok({ tasks })
         }
+        case 'sync/status':
+          return ok(syncStatusOf())
+        case 'sync/enable': {
+          // 区块总开关：按节点记。开了才起实例，关了就先停掉这条 folder 再收实例（没有别的节点开着时）。
+          const peerId = typeof payload?.peerId === 'string' ? payload.peerId : ''
+          const peer = peerById(peerId)
+          if (peer === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
+          const state = syncLoad()
+          state.enabled = { ...state.enabled, [peerId]: payload?.on === true }
+          if (payload?.on !== true) delete state.enabled[peerId]
+          syncSave()
+          if (payload?.on === true) {
+            await startSyncDaemon()
+            await syncReconcileAll()
+          } else if (Object.keys(state.enabled).length === 0) {
+            await syncReconcileAll()
+            await stopSyncDaemon()
+          }
+          return ok(syncStatusOf())
+        }
+        case 'sync/record/upsert': {
+          const record = syncNormalizeRecord(payload?.record)
+          const peer = peerById(record.peerId)
+          if (peer === undefined) return fail('remote-peers/bad-peer', '先指定一个在清单里的同步节点')
+          const state = syncLoad()
+          const existing = state.records.find((item) => item.uuid === record.uuid)
+          // 记录本身也按更新时间后写胜：两端谁最后改谁说了算。
+          if (existing !== undefined && existing.updatedAt > record.updatedAt) return ok(syncStatusOf())
+          record.updatedAt = Date.now()
+          state.records = state.records.filter((item) => item.uuid !== record.uuid)
+          state.records.push(record)
+          delete state.tombstones[record.uuid]
+          syncSave()
+          await startSyncDaemon()
+          await syncApplyRecord(record).catch((error) => hostDiag(`sync apply ${record.uuid}: ${String(error?.message ?? error)}`))
+          await syncPushRecords(peer).catch(() => { /* 对端离线：等下一次重建时补发 */ })
+          return ok(syncStatusOf())
+        }
+        case 'sync/record/delete': {
+          const uuid = typeof payload?.uuid === 'string' ? payload.uuid : ''
+          if (uuid === '') return fail('remote-peers/bad-request', '需要 uuid')
+          const state = syncLoad()
+          const record = state.records.find((item) => item.uuid === uuid)
+          state.records = state.records.filter((item) => item.uuid !== uuid)
+          state.tombstones[uuid] = Date.now()
+          syncSave()
+          if (record !== undefined) {
+            await pauseSyncFolder(syncFolderIdOf(record), true)
+            const peer = peerById(record.peerId)
+            if (peer !== undefined) await syncPushRecords(peer).catch(() => { /* 离线就攒着 */ })
+          }
+          return ok(syncStatusOf())
+        }
+        case 'sync/probe': {
+          // 建记录前看一眼两边目录：都非空才需要让用户选「合并 / 以哪端为准」。
+          const peer = peerById(typeof payload?.peerId === 'string' ? payload.peerId : '')
+          if (peer === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
+          const answer = await peerJson(peer, '/remote-peers/sync/probe', { path: String(payload?.path ?? '') }, AbortSignal.timeout(8000))
+          if (typeof answer?.error === 'string') return fail('remote-peers/sync-probe', answer.error)
+          return ok(answer)
+        }
         case 'pin/set': {
           const id = typeof payload?.id === 'string' ? payload.id : ''
           if (id === '') return fail('remote-peers/bad-request', '需要 id')
@@ -3341,6 +3402,522 @@ export function apply(ctx, config = {}) {
     return home
   }
 
+  /* ───────────────── 远端同步（Syncthing sidecar） ─────────────────
+   * 两端各起一个 Syncthing 实例，插件负责二进制、身份、配对、folder 与状态聚合；
+   * 同步记录（uuid + 两端绝对路径 + 启用态 + 忽略列表）由插件自己双向镜像，只有
+   * 「两端都启用」时才真的建 folder。端口沿用插件口径：37200 + 本机渠道地址末段。
+   */
+
+  const SYNC = Object.freeze({
+    version: '2.1.7',
+    /** 同步口 = 37200 + 本机渠道地址末段；与插件口（37000 段）错开一段。 */
+    portBase: 37200,
+    /** 各平台发布物的 sha256，只有这里列出的平台会被自动下载。 */
+    sha256: {
+      'windows-amd64': '3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1',
+      'windows-arm64': 'd535ffd611b3af223de64bc5dfc60c378881eb13d5c8ecb1431b7407094c15ff',
+      'macos-amd64': 'b8be90176d0f24daebae7b5aaddac52ebfae395df6d99f5e0e54656db00868cb',
+      'macos-arm64': '2df075b463231a307c91da657157beaed06383a941ba7ea04d33d536e3c4af38',
+      'linux-amd64': '2edc416e7ed136b7c858ed5f3f02a3b8316589605e54c380228ceea7acbf0142',
+    },
+    downloadBase: 'https://github.com/syncthing/syncthing/releases/download',
+    /** 国内直连 GitHub 常常卡住：下载失败就按顺序换这些镜像前缀重试（都指同一个文件）。 */
+    downloadMirrors: ['', 'https://ghfast.top/', 'https://gh-proxy.com/'],
+    /** 默认忽略：代码仓里没必要跨机搬的东西。面板里一行一条可改，也能重置回这一份。 */
+    ignores: [
+      'node_modules', '.git', 'dist', 'build', 'out', 'target', '__pycache__', 'vendor/bundle',
+      '*.log', '*.tmp', '*.pyc', '.DS_Store', 'Thumbs.db',
+      '.idea', '.vscode', '.vs', '*.suo', '*.user',
+      'coverage', '.next', '.cache', '.gradle', '.venv', 'venv',
+    ],
+  })
+
+  const syncRootDir = join(settings.stateDir, 'syncthing')
+  const syncHomeDir = join(syncRootDir, 'home')
+  const syncBinDir = join(syncRootDir, 'bin')
+  const syncStateFile = join(syncRootDir, 'state.json')
+  const syncLogName = join(syncRootDir, 'syncthing.log')
+
+  /** 同步侧的持久状态：身份、端口、块开关（按节点）、记录与墓碑。 */
+  let syncState
+  function syncLoad() {
+    if (syncState !== undefined) return syncState
+    let raw = {}
+    try { raw = JSON.parse(readFileSync(syncStateFile, 'utf8')) } catch { /* 首次启用：下面给默认值 */ }
+    syncState = { apiKey: '', deviceId: '', guiPort: 0, listenPort: 0, enabled: {}, records: [], tombstones: {}, ...raw }
+    if (syncState.apiKey === '') syncState.apiKey = randomBytes(16).toString('hex')
+    return syncState
+  }
+  function syncSave() {
+    mkdirSync(syncRootDir, { recursive: true })
+    writeFileSync(syncStateFile, JSON.stringify(syncState, null, 2))
+  }
+
+  /** 平台键（发布物命名用）：windows-amd64 / macos-arm64 / linux-amd64。 */
+  function syncPlatformKey() {
+    const os = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform === 'linux' ? 'linux' : ''
+    const arch = process.arch === 'x64' ? 'amd64' : process.arch
+    return os === '' ? '' : `${os}-${arch}`
+  }
+  function syncExeName() {
+    return process.platform === 'win32' ? 'syncthing.exe' : 'syncthing'
+  }
+  function syncAssetName(key) {
+    return `syncthing-${key}-v${SYNC.version}.${key.startsWith('linux') ? 'tar.gz' : 'zip'}`
+  }
+  function syncExePath() {
+    const exe = join(syncBinDir, syncExeName())
+    return existsSync(exe) ? exe : undefined
+  }
+
+  /** 缺二进制时下载并按钉死的 sha256 校验，再用系统 tar 解压（Windows 自带 bsdtar）。 */
+  async function ensureSyncBinary() {
+    const ready = syncExePath()
+    if (ready !== undefined) return ready
+    const key = syncPlatformKey()
+    if (key === '' || SYNC.sha256[key] === undefined) throw new Error(`本平台（${process.platform}/${process.arch}）没有可自动下载的 Syncthing，请手动放一份到 ${syncBinDir}`)
+    const asset = syncAssetName(key)
+    const base = `${SYNC.downloadBase}/v${SYNC.version}/${asset}`
+    mkdirSync(syncBinDir, { recursive: true })
+    const archive = join(syncBinDir, asset)
+    let downloaded = false
+    for (const prefix of SYNC.downloadMirrors) {
+      const url = `${prefix}${base}`
+      logger.info('remote-peers: 首次启用远端同步，下载 Syncthing %s', url)
+      try {
+        const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(120000) })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        await pipeline(Readable.fromWeb(response.body), createWriteStream(archive))
+        downloaded = true
+        break
+      } catch (error) {
+        hostDiag(`syncthing download ${url}: ${String(error?.message ?? error)}`)
+      }
+    }
+    if (!downloaded) throw new Error('下载 Syncthing 失败（直连与镜像都没通），可手动放一份到 ' + syncBinDir)
+    const digest = createHash('sha256').update(readFileSync(archive)).digest('hex')
+    if (digest !== SYNC.sha256[key]) {
+      rmSync(archive, { force: true })
+      throw new Error(`Syncthing 校验和不对（期望 ${SYNC.sha256[key]}，实际 ${digest}）`)
+    }
+    const unpacked = join(syncBinDir, 'unpack')
+    rmSync(unpacked, { recursive: true, force: true })
+    mkdirSync(unpacked, { recursive: true })
+    const untar = await runCommand('tar', ['-xf', archive, '-C', unpacked], 180000)
+    if (untar.code !== 0) throw new Error(`解压 Syncthing 失败：${untar.stderr.trim() === '' ? untar.code : untar.stderr.trim()}`)
+    for (const name of safeReaddir(unpacked)) {
+      const inner = join(unpacked, name)
+      if (!statSync(inner).isDirectory()) continue
+      for (const file of safeReaddir(inner)) {
+        if (file === syncExeName()) renameSync(join(inner, file), join(syncBinDir, file))
+      }
+    }
+    rmSync(archive, { force: true })
+    rmSync(unpacked, { recursive: true, force: true })
+    const exe = syncExePath()
+    if (exe === undefined) throw new Error('解压后没有找到 syncthing 可执行文件')
+    if (process.platform !== 'win32') {
+      try { chmodSync(exe, 0o755) } catch { /* 手动 chmod 也能用 */ }
+    }
+    return exe
+  }
+
+  /** 首次启用时生成 config.xml 与证书（= deviceId 的来源）；已有配置直接跳过。 */
+  async function ensureSyncConfig(exe) {
+    if (existsSync(join(syncHomeDir, 'config.xml'))) return
+    mkdirSync(syncHomeDir, { recursive: true })
+    const answer = await runCommand(exe, ['generate', `--home=${syncHomeDir}`], 120000)
+    if (answer.code !== 0) throw new Error(`Syncthing 初始化失败：${answer.stderr.trim() === '' ? answer.code : answer.stderr.trim()}`)
+  }
+
+  /** 本机的同步监听地址：当前渠道的虚拟地址（网关取 VIP，局域网取本机局域网 IP）。 */
+  function syncAddressOf() {
+    return activeMode === 'gateway' ? String(gateway?.vip ?? '') : lanAddressOf()
+  }
+  /** 同步口 = 37200 + 地址末段；地址还没有时退回 37201。 */
+  function syncListenPortOf() {
+    const last = Number(syncAddressOf().split('.').at(-1))
+    return SYNC.portBase + (Number.isInteger(last) && last > 0 && last < 256 ? last : 1)
+  }
+
+  /** Syncthing 的 REST 调用：只打本机回环口，带我们生成的 api key。 */
+  async function syncApi(restPath, init) {
+    const state = syncLoad()
+    const response = await fetch(`http://127.0.0.1:${state.guiPort}${restPath}`, {
+      method: init?.method ?? 'GET',
+      headers: { 'x-api-key': state.apiKey, 'content-type': 'application/json' },
+      body: init?.body,
+      signal: AbortSignal.timeout(init?.timeoutMs ?? 5000),
+    })
+    const text = await response.text()
+    if (!response.ok) throw new Error(`Syncthing ${restPath} → ${response.status}${text === '' ? '' : `：${text.slice(0, 160)}`}`)
+    return text === '' ? null : JSON.parse(text)
+  }
+
+  /** 实例是否已经应答：REST 通就算就绪（config 可能还没硬化）。 */
+  async function syncReachable() {
+    try {
+      await syncApi('/rest/system/version', { timeoutMs: 1500 })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  let syncChild
+  let syncBoot
+  let syncEventsBusy = false
+
+  /** 起守护进程：接管上次留下的实例，否则 spawn 一个新的（stdio 落盘，无窗口）。 */
+  async function startSyncDaemon() {
+    const state = syncLoad()
+    if (syncChild !== undefined) return
+    if (syncBoot !== undefined) return syncBoot
+    syncBoot = (async () => {
+      const exe = await ensureSyncBinary()
+      await ensureSyncConfig(exe)
+      mkdirSync(syncRootDir, { recursive: true })
+      if (state.guiPort !== 0 && await syncReachable()) {
+        state.listenPort = syncListenPortOf()
+        syncSave()
+        void startSyncEvents()
+        return
+      }
+      // 上次客户端崩掉留下的实例（v2 的 monitor 树）：先整棵清掉，再挑空闲口起新的。
+      const stalePid = Number(state.pid ?? 0)
+      if (pidAlive(stalePid)) {
+        if (process.platform === 'win32') await runCommand('taskkill', ['/PID', String(stalePid), '/T', '/F'], 5000)
+        else { try { process.kill(-stalePid) } catch { try { process.kill(stalePid) } catch { /* 已退出 */ } } }
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+      state.listenPort = await freePort(syncListenPortOf(), 8, '0.0.0.0')
+      state.guiPort = await freePort(state.guiPort === 0 ? 8385 : state.guiPort, 60, '127.0.0.1')
+      syncSave()
+      const sink = createWriteStream(syncLogName, { flags: 'a' })
+      await new Promise((resolve) => { sink.once('open', resolve); sink.once('error', resolve) })
+      const child = spawn(exe, [
+        'serve',
+        `--home=${syncHomeDir}`,
+        '--no-browser',
+        '--no-console',
+        '--no-restart',
+        '--no-upgrade',
+        '--no-port-probing',
+        `--gui-address=127.0.0.1:${state.guiPort}`,
+        `--gui-apikey=${state.apiKey}`,
+      ], { windowsHide: true, stdio: ['ignore', sink, sink], detached: process.platform !== 'win32' })
+      syncChild = child
+      state.pid = child.pid ?? 0
+      syncSave()
+      child.on('exit', (code) => {
+        if (syncChild !== child) return
+        syncChild = undefined
+        hostDiag(`syncthing exit ${String(code)}`)
+      })
+      const deadline = Date.now() + 20000
+      while (Date.now() < deadline && !(await syncReachable())) await new Promise((resolve) => setTimeout(resolve, 400))
+      if (!(await syncReachable())) throw new Error('Syncthing 20 秒内没有就绪（详见 syncthing.log）')
+      await syncHarden()
+      const status = await syncApi('/rest/system/status')
+      state.deviceId = String(status?.myID ?? '')
+      syncSave()
+      void startSyncEvents()
+      void syncReconcileAll().catch((error) => hostDiag(`sync reconcile: ${String(error?.message ?? error)}`))
+    })().finally(() => { syncBoot = undefined })
+    return syncBoot
+  }
+
+  /** 关掉全局发现/中继/自动升级/统计，把监听地址钉成本机渠道地址。 */
+  async function syncHarden() {
+    const state = syncLoad()
+    const address = syncAddressOf()
+    await syncApi('/rest/config/options', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(address === '' ? {} : { listenAddress: `tcp://${address}:${state.listenPort}` }),
+        globalAnnounceEnabled: false,
+        localAnnounceEnabled: false,
+        relaysEnabled: false,
+        natEnabled: false,
+        urAccepted: -1,
+        autoUpgradeIntervalH: 0,
+        crashReportingEnabled: false,
+      }),
+    })
+  }
+
+  /** 优雅关闭：先 REST shutdown，等不到退出就整棵进程树杀掉（v2 的 monitor 会留子进程）。 */
+  async function stopSyncDaemon() {
+    const state = syncLoad()
+    const child = syncChild
+    syncChild = undefined
+    if (state.guiPort !== 0) {
+      try { await syncApi('/rest/system/shutdown', { method: 'POST', body: '{}', timeoutMs: 3000 }) } catch { /* 已经不在 */ }
+    }
+    const pid = child?.pid ?? 0
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && pidAlive(pid)) await new Promise((resolve) => setTimeout(resolve, 200))
+    if (pidAlive(pid)) {
+      if (process.platform === 'win32') await runCommand('taskkill', ['/PID', String(pid), '/T', '/F'], 5000)
+      else { try { process.kill(-pid) } catch { try { process.kill(pid) } catch { /* 已退出 */ } } }
+    }
+  }
+
+  /** 只看目录第一层的条目数：建记录前判断「两边是否都非空」，不必递归。 */
+  function syncDirProbe(target) {
+    const text = String(target ?? '').trim()
+    const rejection = syncPathRejection(text)
+    if (rejection !== '') return { error: rejection }
+    if (!existsSync(text)) return { path: text, exists: false, entries: 0, empty: true }
+    if (!statSync(text).isDirectory()) return { error: '不是目录' }
+    const entries = safeReaddir(text).length
+    return { path: text, exists: true, entries, empty: entries === 0 }
+  }
+
+  /** Folder ID 直接取记录的 uuid：两端必然同名，路径各写各的。 */
+  function syncFolderIdOf(record) {
+    return `sync-${record.uuid}`
+  }
+
+  /** 对端当前的同步身份：deviceId 与同步口都由它的 `hello` 报上来，不靠推算。 */
+  async function syncPeerInfo(peer) {
+    const response = await fetch(`http://${peer.host}:${peer.port}/remote-peers/hello`, {
+      headers: peerHeaders(peer),
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) throw new Error(`对端 hello ${response.status}`)
+    const body = await response.json()
+    const info = body?.syncthing
+    if (typeof info?.deviceId !== 'string' || info.deviceId === '') throw new Error('对端还没开启远端同步（或同步实例未就绪）')
+    return { deviceId: info.deviceId, syncPort: Number(info.syncPort ?? 0) }
+  }
+
+  /** 把对端设备加进信任列表：地址写静态 `tcp://<对端地址>:<对端同步口>`。 */
+  async function ensureSyncDevice(peer, info) {
+    const template = await syncApi('/rest/config/defaults/device')
+    const device = {
+      ...template,
+      deviceID: info.deviceId,
+      name: nodeLabelOf(peer),
+      addresses: info.syncPort > 0 ? [`tcp://${peer.host}:${info.syncPort}`] : [],
+      paused: false,
+      introducedBy: '',
+    }
+    await syncApi('/rest/config/devices', { method: 'POST', body: JSON.stringify(device) })
+  }
+
+  /** 首同步口径：`merge` 双向、`local` 本端覆盖对端（本端只发）、`remote` 对端覆盖本端（本端只收）。 */
+  const SYNC_FOLDER_TYPES = Object.freeze({ merge: 'sendreceive', local: 'sendonly', remote: 'receiveonly' })
+
+  /** 建（或刷新）一条 folder：冲突副本留 5 份、不要回收站版本。 */
+  async function ensureSyncFolder(record, info) {
+    const state = syncLoad()
+    const id = syncFolderIdOf(record)
+    const template = await syncApi('/rest/config/defaults/folder')
+    const folder = {
+      ...template,
+      id,
+      label: `同步 ${basename(record.localPath)}`,
+      path: record.localPath,
+      type: SYNC_FOLDER_TYPES[record.mode] ?? 'sendreceive',
+      devices: [{ deviceID: state.deviceId }, { deviceID: info.deviceId }],
+      paused: false,
+      versioning: {},
+      maxConflicts: 5,
+      fsWatcherEnabled: true,
+      rescanIntervalS: 3600,
+    }
+    await syncApi('/rest/config/folders', { method: 'POST', body: JSON.stringify(folder) })
+    await syncApi(`/rest/db/ignores?folder=${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ ignore: Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : SYNC.ignores }),
+    })
+  }
+
+  async function pauseSyncFolder(id, paused) {
+    try {
+      await syncApi(`/rest/config/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ paused }) })
+    } catch { /* 这条 folder 已经不存在 */ }
+  }
+
+  /** 一条记录是否该真的同步：两端各自启用 + 区块对这对节点启用。 */
+  function syncRecordActive(record) {
+    return record.enabledLocal === true && record.enabledRemote === true && syncLoad().enabled[record.peerId] === true
+  }
+
+  async function syncApplyRecord(record) {
+    const peer = peerById(record.peerId)
+    const id = syncFolderIdOf(record)
+    if (peer === undefined || !syncRecordActive(record)) {
+      await pauseSyncFolder(id, true)
+      return
+    }
+    const info = await syncPeerInfo(peer)
+    await ensureSyncDevice(peer, info)
+    await ensureSyncFolder(record, info)
+  }
+
+  async function syncReconcileAll() {
+    for (const record of syncLoad().records) {
+      await syncApplyRecord(record).catch((error) => hostDiag(`sync apply ${record.uuid}: ${String(error?.message ?? error)}`))
+    }
+  }
+
+  /** 同步记录里的绝对路径要挡住的系统位置：这是「整机权限」下唯一必须硬拦的地方。 */
+  function syncPathRejection(target) {
+    const text = String(target ?? '').trim()
+    if (text === '' || !isAbsolute(text)) return '需要绝对路径'
+    if (process.platform !== 'win32') return ''
+    const upper = text.replace(/\\/gu, '/').toUpperCase()
+    if (/^[A-Z]:$/u.test(upper)) return '不能是盘根'
+    const blocked = ['/WINDOWS', '/PROGRAM FILES', '/PROGRAM FILES (X86)', '/PROGRAMDATA', '/APPDATA', '/LOCALAPPDATA']
+    for (const part of blocked) if (upper.includes(part)) return `不能指向系统目录（${part}）`
+    return ''
+  }
+
+  /** 一条记录的本地形态；`peerPath` 是对端目录，随记录镜像到对端后互换。 */
+  function syncNormalizeRecord(input) {
+    const localPath = String(input?.localPath ?? '').trim()
+    const peerPath = String(input?.peerPath ?? '').trim()
+    const rejection = syncPathRejection(localPath) || syncPathRejection(peerPath)
+    if (rejection !== '') throw new Error(rejection)
+    const uuid = String(input?.uuid ?? '') === '' ? randomUUID() : String(input.uuid)
+    return {
+      uuid,
+      peerId: String(input?.peerId ?? ''),
+      localPath,
+      peerPath,
+      enabledLocal: input?.enabledLocal === true,
+      enabledRemote: input?.enabledRemote === true,
+      mode: input?.mode === 'local' || input?.mode === 'remote' ? input.mode : 'merge',
+      ignores: Array.isArray(input?.ignores) ? input.ignores.map((line) => String(line)) : [...SYNC.ignores],
+      updatedAt: Number(input?.updatedAt ?? Date.now()),
+    }
+  }
+
+  /** 发给对端时把两端视角互换：我的 local 就是它的 peer，反之亦然，「谁准」也一起换边。 */
+  function syncRecordForPeer(record) {
+    return {
+      uuid: record.uuid,
+      peerId: record.peerId,
+      localPath: record.peerPath,
+      peerPath: record.localPath,
+      enabledLocal: record.enabledRemote,
+      enabledRemote: record.enabledLocal,
+      mode: record.mode === 'local' ? 'remote' : record.mode === 'remote' ? 'local' : 'merge',
+      ignores: record.ignores,
+      updatedAt: record.updatedAt,
+    }
+  }
+
+  /** 把这一个节点相关的记录与墓碑推过去（对端离线就攒着，下次上线补发）。 */
+  async function syncPushRecords(peer) {
+    const state = syncLoad()
+    const deleted = Object.entries(state.tombstones)
+      .map(([uuid, updatedAt]) => ({ uuid, updatedAt }))
+    await peerJson(peer, '/remote-peers/sync/records', {
+      fromAddress: syncAddressOf(),
+      records: state.records.filter((record) => record.peerId === peer.id).map(syncRecordForPeer),
+      deleted,
+    }, AbortSignal.timeout(15000))
+  }
+
+  /** 收到对端镜像过来的记录：按 uuid 以 updatedAt 后写胜，然后就地重放。 */
+  async function syncReceiveRecords(payload) {
+    const state = syncLoad()
+    // 对端只会说「我是 10.126.126.166」这种地址：用地址反查本机清单里的节点，记录才能落到正确的 peerId 上。
+    const fromAddress = String(payload?.fromAddress ?? '')
+    const sender = peers.find((item) => fromAddress !== '' && item.host === fromAddress)
+    let touched = false
+    for (const incoming of Array.isArray(payload?.records) ? payload.records : []) {
+      const swapped = syncRecordForPeer(incoming)
+      if (sender !== undefined) swapped.peerId = sender.id
+      const existing = state.records.find((record) => record.uuid === swapped.uuid)
+      if (existing !== undefined && existing.updatedAt >= swapped.updatedAt) continue
+      state.records = state.records.filter((record) => record.uuid !== swapped.uuid)
+      state.records.push(swapped)
+      touched = true
+      await syncApplyRecord(swapped).catch((error) => hostDiag(`sync apply ${swapped.uuid}: ${String(error?.message ?? error)}`))
+    }
+    for (const gone of Array.isArray(payload?.deleted) ? payload.deleted : []) {
+      const uuid = String(gone?.uuid ?? '')
+      if (uuid === '') continue
+      const existing = state.records.find((record) => record.uuid === uuid)
+      state.records = state.records.filter((record) => record.uuid !== uuid)
+      if (state.tombstones[uuid] === undefined) { state.tombstones[uuid] = Number(gone?.updatedAt ?? Date.now()); touched = true }
+      if (existing !== undefined) await pauseSyncFolder(syncFolderIdOf(existing), true)
+    }
+    if (touched) syncSave()
+    return { records: state.records.length }
+  }
+
+  /** 事件长轮询：只留 folder 状态、最近完成的文件与错误，前端读聚合结果。 */
+  const syncFolderView = new Map()
+  const syncRecentItems = []
+  async function startSyncEvents() {
+    if (syncEventsBusy) return
+    syncEventsBusy = true
+    let since = 0
+    try {
+      while (syncChild !== undefined) {
+        let events
+        try {
+          events = await syncApi(`/rest/events?since=${since}&timeout=30&events=StateChanged,FolderErrors,ItemFinished,DeviceConnected,DeviceDisconnected`, { timeoutMs: 40000 })
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 2000))
+          continue
+        }
+        for (const event of Array.isArray(events) ? events : []) {
+          since = Math.max(since, Number(event?.id ?? 0))
+          const data = event?.data ?? {}
+          const folderId = String(data?.folder ?? data?.folderID ?? '')
+          if (event.type === 'StateChanged' && folderId !== '') {
+            const view = syncFolderView.get(folderId) ?? { id: folderId, state: 'unknown', errors: 0 }
+            view.state = String(data?.to ?? data?.state ?? view.state)
+            view.at = Date.now()
+            syncFolderView.set(folderId, view)
+          }
+          if (event.type === 'FolderErrors' && folderId !== '') {
+            const view = syncFolderView.get(folderId) ?? { id: folderId, state: 'error', errors: 0 }
+            const errors = Array.isArray(data?.errors) ? data.errors : []
+            view.errors = errors.length
+            view.lastError = String(errors[0]?.error ?? '')
+            syncFolderView.set(folderId, view)
+          }
+          if (event.type === 'ItemFinished') {
+            syncRecentItems.push({
+              folder: folderId,
+              path: String(data?.item ?? ''),
+              action: String(data?.action ?? ''),
+              error: data?.error === null || data?.error === undefined ? '' : String(data.error),
+              at: Date.now(),
+            })
+            if (syncRecentItems.length > 40) syncRecentItems.splice(0, syncRecentItems.length - 40)
+          }
+        }
+      }
+    } finally {
+      syncEventsBusy = false
+    }
+  }
+
+  /** 给面板与 hello 的一份聚合：身份、块开关、记录、folder 状态、最近事件。 */
+  function syncStatusOf() {
+    const state = syncLoad()
+    return {
+      version: SYNC.version,
+      ready: state.deviceId !== '' && syncChild !== undefined,
+      deviceId: state.deviceId,
+      syncPort: state.listenPort,
+      address: syncAddressOf(),
+      enabled: state.enabled,
+      records: state.records,
+      folders: [...syncFolderView.values()],
+      recent: syncRecentItems.slice(-10),
+      ignores: SYNC.ignores,
+    }
+  }
+
   /** 每个节点最近一次远端任务的实时状态：会话里那张任务卡按它渲染过程，任务一结束就地显示终稿。 */
   const liveTaskOfPeer = new Map()
 
@@ -3519,6 +4096,13 @@ export function apply(ctx, config = {}) {
   } catch (error) {
     mark(`remoteNodes provide throw ${error?.stack ?? error}`)
   }
+
+  // 上次开着远端同步：客户端启动就把实例带起来（先接管残留实例，再补配对），不必等用户点开面板。
+  if (Object.values(syncLoad().enabled).some((on) => on === true)) {
+    void startSyncDaemon().catch((error) => hostDiag(`sync boot: ${String(error?.message ?? error)}`))
+  }
+  // 客户端退出 / 插件热重载：实例跟着停，不留后台进程。
+  ctx.effect(() => () => { void stopSyncDaemon() })
 
   // 普通会话里也放这两枚工具：用户 `@node:[nvidia] 跑 echo hi` 时，当前 agent 自己就能做，
   // 不必显式说「用 subagent 选某个预设」。子 agent 那份由预设里的 `dsh-remote-peers/tools` 另注册。
@@ -5197,6 +5781,8 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         port: typeof server.address() === 'object' && server.address() !== null ? server.address().port : null,
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
+        /** 远端同步的身份与监听口：对端配对时读它，不靠推算。未启用时为空。 */
+        syncthing: { deviceId: syncLoad().deviceId, syncPort: syncLoad().listenPort },
       }))
       return
     }
@@ -5256,6 +5842,28 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       const result = await peerTaskCancel(String(payload?.taskId ?? ''))
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/task-cancel', ...result }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/sync/records' && method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch { /* 空体当作无事发生 */ }
+      const result = await syncReceiveRecords(payload)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/sync-records', ...result }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/sync/probe' && method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch { /* 空体就按空路径拒绝 */ }
+      const result = syncDirProbe(payload?.path)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/sync-probe', ...result }))
       return
     }
 
