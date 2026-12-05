@@ -109,10 +109,10 @@ check('task 不与同节点的其它任务并行', task.isConcurrencySafe({}) ==
 // 对端会话的两条语义（踩过真机坑，别再退回去）：create 只复用空白会话，续聊走 resolveAgent。
 const host = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8')
 const openRemote = host.slice(host.indexOf('async function openRemoteSession'), host.indexOf('/** 本端上送的文件'))
-check('先按记下的 id 续聊', openRemote.indexOf('resolveAgent(saved)') !== -1 && openRemote.indexOf('resolveAgent(saved)') < openRemote.indexOf('workspaces.create'))
-check('会话 id 落在工作区外的 .sessions', host.includes("'.sessions'"))
-check('会话身份以对端返回为准', openRemote.includes('writeFileSync(idFile, created.sessionId)'))
-check('会话 id 落在工作区内的隐藏目录', host.includes("join(dir, '.sessions'"))
-check('会话 id 文件按本端会话分开', host.includes('${safeDirName(sessionId)}.id'))
+check('对端按本端记的 id 先续聊', openRemote.includes('resolveAgent(wanted)'))
+check('对端自己不落会话映射文件', !openRemote.includes('writeFileSync'))
+check('映射落在本端 stateDir 下', host.includes("join(settings.stateDir, 'sessions', safeDirName(peerId)"))
+check('一个本端会话一个映射文件', host.includes('`${safeDirName(rpId)}.id`'))
+check('本端把对端返回的会话 id 记下来', host.includes('writePeerSessionId(peer.id, rpId, peerSessionId)'))
 
 finish()

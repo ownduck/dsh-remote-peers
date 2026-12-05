@@ -3145,25 +3145,24 @@ export function apply(ctx, config = {}) {
    * 再走 `create` 会被对端另起一条新的，上下文就断了。
    * @param sessionId - 本端算出的对端会话 id
    * @param dir - 专属工作区目录
-   * @param idFile - 记会话 id 的小文件（工作区里的 .sessions 下，隐藏目录，不碍眼）
+   * @param dir - 专属工作区目录
+   * @param wanted - 本端记住的对端真实会话 id，空串表示这条本端会话还没推过
    * @returns 手里这条对端会话的 id 与它的 agent
    */
-  async function openRemoteSession(sessionId, dir, idFile) {
+  async function openRemoteSession(dir, wanted) {
     const workspaces = ctx.get('workspaceController')
     const sessions = ctx.get('sessionController')
     if (workspaces === undefined || sessions === undefined) throw new Error('对端没有工作区 / 会话 API：remote_task 不可用')
-    let saved = ''
-    try {
-      saved = readFileSync(idFile, 'utf8').trim()
-    } catch { /* 头一轮还没记过 */ }
-    if (saved !== '') {
-      const existing = await sessions.resolveAgent(saved)
-      if ('agent' in existing) return { sessionId: saved, agent: existing.agent }
+    if (wanted !== '') {
+      const existing = await sessions.resolveAgent(wanted)
+      if ('agent' in existing) return { sessionId: wanted, agent: existing.agent }
     }
+    // 头一轮（或对端把这条删了）：建会话。id 交给对端自己发，侧栏里就是正常的 session-xxxx。
     const { workspace } = await workspaces.create({ path: dir })
-    const created = await sessions.create({ sessionId: saved === '' ? sessionId : saved, workspaceId: workspace.workspaceId })
-    mkdirSync(dirname(idFile), { recursive: true })
-    writeFileSync(idFile, created.sessionId)
+    const created = await sessions.create({
+      ...(wanted === '' ? {} : { sessionId: wanted }),
+      workspaceId: workspace.workspaceId,
+    })
     const resolved = await sessions.resolveAgent(created.sessionId)
     if ('error' in resolved) throw new Error(`对端会话解析失败：${resolved.error.message}`)
     return { sessionId: created.sessionId, agent: resolved.agent }
@@ -3197,8 +3196,6 @@ export function apply(ctx, config = {}) {
    * @returns 任务 id、对端会话 id、工作目录与落盘文件
    */
   async function peerTaskStart(payload) {
-    const sessionId = String(payload?.sessionId ?? '')
-    if (sessionId === '') throw new Error('task 需要 sessionId')
     if (ctx.get('workspaceController') === undefined) throw new Error('对端没有工作区 API：remote_task 不可用')
     const root = workspaceDirsLocal()[0] ?? ''
     if (root === '') throw new Error('对端没有已登记的工作区')
@@ -3214,9 +3211,9 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    // 一条本端会话一个 id 文件：本端不同会话不能挤进对端同一条会话。工作区目录本身
-    // 就是按本端机器分的，所以 id 文件直接放在工作区里的 .sessions 下，不再套一层机器名。
-    const opened = await openRemoteSession(sessionId, dir, join(dir, '.sessions', `${safeDirName(sessionId)}.id`))
+    // 对端真实会话 id 由本端记（会话与本机会话同生共死），对端自己不落任何插件文件。
+    const wanted = String(payload?.peerSessionId ?? '').trim()
+    const opened = await openRemoteSession(dir, wanted)
     const sid = opened.sessionId
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
@@ -3425,14 +3422,19 @@ export function apply(ctx, config = {}) {
       const abort = new AbortController()
       const timer = setTimeout(() => abort.abort(), timeoutMs)
       const startedAt = Date.now()
+      const rpId = remoteSessionIdOf(peer.id, localSessionId)
+      const known = readPeerSessionId(peer.id, rpId)
       try {
         const started = await peerJson(peer, '/remote-peers/task', {
-          sessionId: remoteSessionIdOf(peer.id, localSessionId),
+          sessionId: rpId,
+          ...(known === '' ? {} : { peerSessionId: known }),
           workspaceName: selfWorkspaceLabel(),
           prompt,
           files: taskFilesOf(options?.localFiles),
         }, abort.signal)
         if (typeof started?.error === 'string') throw new Error(started.error)
+        const peerSessionId = String(started?.sessionId ?? '')
+        if (peerSessionId !== '') writePeerSessionId(peer.id, rpId, peerSessionId)
         const text = await readTaskStream(peer, String(started.taskId ?? ''), abort.signal)
         return {
           node: nodeLabelOf(peer),
@@ -3464,6 +3466,31 @@ export function apply(ctx, config = {}) {
       files.push({ name: basename(source), base64: readFileSync(source).toString('base64') })
     }
     return files
+  }
+
+  /**
+   * 本端记的「本端会话 → 对端真实会话 id」映射，一个会话一个文件。
+   * 放在本端 stateDir 下：这条映射只对本机会话有意义，本机会话没了它就该一起没。
+   * @param peerId - 节点 id
+   * @param rpId - 由本端 peerId + 本端会话 id 算出的稳定 id
+   * @returns 映射文件路径
+   */
+  function peerSessionFile(peerId, rpId) {
+    return join(settings.stateDir, 'sessions', safeDirName(peerId), `${safeDirName(rpId)}.id`)
+  }
+
+  /** 读映射；没记过就空串，交给对端按 `rp-` id 现建。 */
+  function readPeerSessionId(peerId, rpId) {
+    try {
+      return readFileSync(peerSessionFile(peerId, rpId), 'utf8').trim()
+    } catch { return '' }
+  }
+
+  /** 记下对端实际给的会话 id（通常与 `rp-` 相同，被对端改判时才会不同）。 */
+  function writePeerSessionId(peerId, rpId, sessionId) {
+    const path = peerSessionFile(peerId, rpId)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, sessionId)
   }
 
   try {
