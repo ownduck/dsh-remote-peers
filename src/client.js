@@ -10253,22 +10253,14 @@ const markdownLabels = {
         },
       }
 
-      /* ── 会话里的「远端任务」卡：对端在跑时按 400ms 轮询宿主的 live 表，把过程正文一段段长出来；
-            跑完换成工具结果里的终稿。chrome 直接用原生 `DisclosureRow`，与原生 tool row 同源。 */
+      /* ── 会话里的「远端任务」卡：运行期按 400ms 轮询宿主的 live 表，正文一段段长出来；
+            跑完换成工具结果里的终稿。chrome 与正文都用原生组件（`DisclosureRow` / `MarkdownText`）。 */
       const HostDisclosureRow = hostPrimitives?.DisclosureRow ?? null
-      /** 任务卡正文与状态的字号取原生二级号（tool row 的 summary 同一档）。 */
+      /** 字号取原生二级号，与原生 tool row 的 summary 同一档。 */
       const RT_TEXT = { fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '1.65', color: 'var(--dsw-alias-label-primary, #1f2329)', wordBreak: 'break-word' }
-      const RT_META = { color: 'var(--dsw-alias-label-caption, #8a8f99)' }
-      const RT_FAILED = { color: 'var(--dsw-alias-state-error-primary, #d92d20)' }
-      const RT_SEP = { display: 'inline-block', width: 2, height: 2, margin: '0 8px', verticalAlign: 'middle', borderRadius: 1, background: 'var(--dsw-alias-label-caption, #8a8f99)' }
+      const RT_CAPTION = 'var(--dsw-alias-label-caption, #8a8f99)'
       const RT_BODY = { ...RT_TEXT, marginLeft: 22, marginTop: 2, marginBottom: 4, maxHeight: 360, overflowY: 'auto' }
-      const RT_HINT = { ...RT_BODY, color: 'var(--dsw-alias-label-caption, #8a8f99)' }
-      /** 卡片正文：原生 `MarkdownText`（围栏代码块、复制工具条都是同一套实现）。 */
-      const renderTaskMarkdown = (text, streaming) => {
-        if (text === '') return h('div', { style: RT_HINT }, streaming ? '等待对端开始输出…' : '（对端没有输出）')
-        if (hostMarkdown === null) return h('div', { style: { ...RT_TEXT, whiteSpace: 'pre-wrap' } }, text)
-        return h(hostMarkdown, { text, labels: markdownLabels, ...(streaming ? { streaming: true } : {}) })
-      }
+      const RT_SEP = { display: 'inline-block', width: 2, height: 2, margin: '0 8px', verticalAlign: 'middle', borderRadius: 1, background: RT_CAPTION }
       /** 工具结果里的正文块拼成一段：result 阶段不再依赖内存里的 live 表。 */
       const taskResultTextOf = (block) => (Array.isArray(block?.content) ? block.content : [])
         .filter((item) => item?.type === 'text')
@@ -10277,10 +10269,9 @@ const markdownLabels = {
 
       function RemoteTaskCard(props) {
         const disclosure = props.useDisclosure()
-        const block = props.block
         const finished = props.phase === 'result'
-        /** 模型传的节点名（`@node:` 后的那段），用来在对端任务表里认领自己这一条。 */
-        const nodeArg = String(block?.args?.text?.('node') ?? '')
+        /** 模型传的节点名（`@node:` 后的那段），用来在 live 表里认领自己这一条。 */
+        const nodeArg = String(props.block.args.text('node') ?? '')
         const [live, setLive] = useState(null)
 
         useEffect(() => {
@@ -10291,10 +10282,9 @@ const markdownLabels = {
             try {
               const value = await api.call('task/live', { node: nodeArg })
               if (!alive) return
-              const tasks = Array.isArray(value?.tasks) ? value.tasks : []
-              const hit = tasks.filter((item) => nodeArg === '' || item.node === nodeArg).pop() ?? null
+              const hit = (Array.isArray(value?.tasks) ? value.tasks : []).filter((item) => nodeArg === '' || item.node === nodeArg).pop() ?? null
               setLive(hit)
-              if (hit !== null && hit.done === true) {
+              if (hit?.done === true) {
                 alive = false
                 return
               }
@@ -10307,15 +10297,11 @@ const markdownLabels = {
           return () => { alive = false; clearTimeout(timer) }
         }, [props.phase, nodeArg])
 
-        const running = finished === false && (live === null || live.done !== true)
-        const failed = finished ? block?.isError === true : live?.done === true && live?.reason === 'error'
-        const text = finished ? taskResultTextOf(block) : String(live?.text ?? '')
-        const elapsed = finished ? 0 : Number(live?.elapsedMs ?? 0)
-        const badge = props.phase === 'preparing'
-          ? '准备中'
-          : running
-            ? `运行中 ${Math.max(0, Math.round(elapsed / 1000))}s`
-            : failed ? '失败' : '已完成'
+        const running = finished === false && live?.done !== true
+        const failed = finished ? props.block.isError === true : live?.done === true && live?.reason === 'error'
+        const text = finished ? taskResultTextOf(props.block) : String(live?.text ?? '')
+        const elapsed = Math.round(Number(live?.elapsedMs ?? 0) / 1000)
+        const badge = props.phase === 'preparing' ? '准备中' : running ? `运行中 ${elapsed}s` : failed ? '失败' : '已完成'
         const bodyRef = useRef(null)
         useEffect(() => {
           const node = bodyRef.current
@@ -10323,6 +10309,11 @@ const markdownLabels = {
         }, [text, running])
 
         if (HostDisclosureRow === null) return h('div', { style: RT_TEXT }, text)
+        const body = text === ''
+          ? h('div', { style: { ...RT_BODY, color: RT_CAPTION } }, running ? '等待对端开始输出…' : '（对端没有输出）')
+          : hostMarkdown === null
+            ? h('div', { style: { ...RT_BODY, whiteSpace: 'pre-wrap' } }, text)
+            : h(hostMarkdown, { text, labels: markdownLabels, ...(running ? { streaming: true } : {}) })
         return h(HostDisclosureRow, {
           icon: monitorGlyph(16),
           title: '远端任务',
@@ -10333,9 +10324,9 @@ const markdownLabels = {
           onToggle: disclosure.toggle,
           running,
           collapsedContent: h('span', null,
-            nodeArg === '' ? null : h('span', null, nodeArg, h('span', { style: RT_SEP, 'data-shimmer-decoration': true })),
-            h('span', { style: failed ? RT_FAILED : RT_META }, badge)),
-          children: h('div', { style: RT_BODY, ref: bodyRef }, renderTaskMarkdown(text, running)),
+            nodeArg === '' ? null : [nodeArg, h('span', { style: RT_SEP, 'data-shimmer-decoration': true })],
+            h('span', { style: failed ? { color: 'var(--dsw-alias-state-error-primary, #d92d20)' } : { color: RT_CAPTION } }, badge)),
+          children: h('div', { style: RT_BODY, ref: bodyRef }, body),
         })
       }
 

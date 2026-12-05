@@ -396,21 +396,16 @@ export function apply(ctx, config = {}) {
         case 'pin/list':
           return ok({ pinned })
         case 'task/live': {
-          // 会话里的任务卡按节点取最近一次任务的实时状态；任务表在内存里，进程重启就没了。
+          // 会话里的任务卡按节点取最近一次任务的过程；表在内存里，进程重启就没了。
           const node = typeof payload?.node === 'string' ? payload.node.trim() : ''
           const tasks = [...liveTaskOfPeer.values()]
             .filter((item) => node === '' || item.node === node)
             .map((item) => ({
               node: item.node,
-              peerId: item.peerId,
-              taskId: item.taskId ?? '',
-              workspace: item.workspace ?? '',
               text: item.text,
-              startedAt: item.startedAt,
               elapsedMs: Date.now() - item.startedAt,
               done: item.done,
               reason: item.reason,
-              ...(item.error === undefined ? {} : { error: item.error }),
             }))
           return ok({ tasks })
         }
@@ -3446,7 +3441,7 @@ export function apply(ctx, config = {}) {
       const startedAt = Date.now()
       const rpId = remoteSessionIdOf(peer.id, localSessionId)
       const known = readPeerSessionId(peer.id, rpId)
-      const live = { node: nodeLabelOf(peer), peerId: peer.id, text: '', startedAt, done: false, reason: '' }
+      const live = { node: nodeLabelOf(peer), text: '', startedAt, done: false, reason: '' }
       liveTaskOfPeer.set(peer.id, live)
       try {
         const started = await peerJson(peer, '/remote-peers/task', {
@@ -3457,12 +3452,9 @@ export function apply(ctx, config = {}) {
           files: taskFilesOf(options?.localFiles),
         }, abort.signal)
         if (typeof started?.error === 'string') throw new Error(started.error)
-        live.taskId = String(started?.taskId ?? '')
-        live.workspace = String(started?.dir ?? '')
         const peerSessionId = String(started?.sessionId ?? '')
         if (peerSessionId !== '') writePeerSessionId(peer.id, rpId, peerSessionId)
-        const text = await readTaskStream(peer, live.taskId, abort.signal, (delta) => { live.text += delta })
-        live.done = true
+        const text = await readTaskStream(peer, String(started.taskId ?? ''), abort.signal, (delta) => { live.text += delta })
         live.reason = 'completed'
         return {
           node: nodeLabelOf(peer),
@@ -3474,7 +3466,6 @@ export function apply(ctx, config = {}) {
         }
       } catch (error) {
         live.reason = 'error'
-        live.error = error instanceof Error ? error.message : String(error)
         throw error
       } finally {
         live.done = true

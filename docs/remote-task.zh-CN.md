@@ -53,8 +53,8 @@
 
 ## 五、阶段
 
-- **P1（本次）**：对端三条路由 + 会话复用 + 文件上送 + 本端 `remoteNodes.task` + `remote_task` 工具（阻塞式，返回终稿与耗时）。
-- **P2**：本端「对端任务卡」——工具发出即返回 taskId，卡片订阅 `/remote-peers/task/stream` 渲染实时文本与工具轨迹，结束时落最终结果。
+- **P1（已交付）**：对端三条路由 + 会话复用 + 文件上送 + 本端 `remoteNodes.task` + `remote_task` 工具（阻塞式，返回终稿与耗时）。
+- **P2（已交付，0.3.248）**：本端「对端任务卡」——`remoteNodes.task` 边收 SSE 边写一份内存 live 表（`text/startedAt/done/reason`），宿主加 `task/live` RPC 端点按节点取最近一条；会话里用 keyed `tool.call.toolview`（key `remote_task`）把那一行换成卡片，运行期 400ms 轮询长正文，结束落工具结果终稿。chrome 用原生 `DisclosureRow`、正文用原生 `MarkdownText`，与原生 tool row 同源。
 - **P3**：取消按钮、断线重连回放、并发上限 2、超时默认 10 分钟、失败态文案。
 
 ## 六、风险
