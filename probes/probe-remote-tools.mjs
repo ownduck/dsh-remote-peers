@@ -1,6 +1,7 @@
 // 冒烟：`tools.mjs` 这两枚工具的参数与新宿主 `remoteNodes` 服务的分派。
 // 不开宿主、不连节点：把 `tools` / `remoteNodes` 用替身塞进去，只看工具层的契约。
 import { apply, name, inject } from '../tools.mjs'
+import { readFileSync } from 'node:fs'
 import { check, equal, finish } from './_check.mjs'
 
 /** 每次调用都记一笔，最后按参数断言到底调到了哪个方法。 */
@@ -104,5 +105,12 @@ check('task 渲染写明对端事实', task.output.render({}, taskResult).map((p
 check('task 描述里写明小事该用 remote_ssh', String(task.description).includes('用 remote_ssh 更快'))
 check('task 描述里写明它是阻塞的', String(task.description).includes('它是阻塞的'))
 check('task 不与同节点的其它任务并行', task.isConcurrencySafe({}) === false)
+
+// 对端会话的两条语义（踩过真机坑，别再退回去）：create 只复用空白会话，续聊走 resolveAgent。
+const host = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8')
+const openRemote = host.slice(host.indexOf('async function openRemoteSession'), host.indexOf('/** 本端上送的文件'))
+check('先按记下的 id 续聊', openRemote.indexOf('resolveAgent(saved)') !== -1 && openRemote.indexOf('resolveAgent(saved)') < openRemote.indexOf('workspaces.create'))
+check('会话 id 落在工作区外的 .sessions', host.includes("'.sessions'"))
+check('会话身份以对端返回为准', openRemote.includes('writeFileSync(idFile, created.sessionId)'))
 
 finish()

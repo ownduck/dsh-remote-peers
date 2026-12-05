@@ -39,11 +39,16 @@
 
 ## 四、会话与工作区
 
-- 对端会话 id = `rp-` + `hash(peerId + 本端 sessionId)` 的 16 位 hex：同一本端会话永远命中对端同一会话。
-- 建会话走对端自己的 API：`workspaceController.create({ path })` 拿 workspaceId，再 `sessionController.create({ sessionId, workspaceId })`。
-  会话由对端挂进工作区（`attachSession`），所以对端侧栏能实时看到；`reusable` 判定让同 id 命中已有会话即复用，
-  模型路由取对端默认模型，不需要再显式透传 `agentOptions`。
+- 对端会话 id = `rp-` + `hash(peerId + 本端 sessionId)` 的 16 位 hex，只是**第一轮**要用的建议 id；真身记在
+  `remote-peers\.sessions\<label>.id` 里，会话身份以对端返回为准。
+- 第一轮：`workspaceController.create({ path })` 拿 `workspaceId`（字段名就是 `workspaceId`，不是 `id`），
+  再 `sessionController.create({ sessionId, workspaceId })`。会话由对端挂进工作区（`attachSession`），
+  所以对端侧栏能实时看到；返回值里的 `sessionId` 可能不同于请求的 id（同 id 被别的工作区占走时对端会另起一条）。
+- 后续轮次：**不再调 `create`**。`create` 的 `reusable` 判定带「没有 `turn/start`」条件，只复用**空白**会话，
+  聊过的会话再走它就会另起一条、上下文断掉。改为按记下的 id 走 `sessionController.resolveAgent(sessionId)` 续跑，
+  拿到的 agent 就是这一轮的终点句柄（轮次结束仍看 `whenIdle()`）。
 - 发消息用 `sessionController.prompt({ sessionId, requestId, mode: 'queue' })`，取消用 `sessionController.cancel({ sessionId })`。
+  模型路由取对端默认模型，不需要显式透传 `agentOptions`。
 - 对端专属工作区：`<对端默认工作区>\remote-peers\<本端机器名(当前渠道地址)>`，会话建在它下面。渠道地址取本端启用的那一档——跨域网关写 VIP，局域网写局域网 IP，同一时刻只有一个渠道，所以名字里只有一个地址。
 
 ## 五、阶段
