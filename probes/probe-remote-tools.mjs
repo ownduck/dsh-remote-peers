@@ -112,6 +112,7 @@ const openRemote = host.slice(host.indexOf('async function openRemoteSession'), 
 check('先按记下的 id 续聊', openRemote.indexOf('resolveAgent(saved)') !== -1 && openRemote.indexOf('resolveAgent(saved)') < openRemote.indexOf('workspaces.create'))
 check('会话 id 落在工作区外的 .sessions', host.includes("'.sessions'"))
 check('会话身份以对端返回为准', openRemote.includes('writeFileSync(idFile, created.sessionId)'))
-check('会话 id 文件按本端会话分开', host.includes("'.sessions', label, `${safeDirName(sessionId)}.id`"))
+check('会话 id 落在工作区内的隐藏目录', host.includes("join(dir, '.sessions'"))
+check('会话 id 文件按本端会话分开', host.includes('${safeDirName(sessionId)}.id'))
 
 finish()

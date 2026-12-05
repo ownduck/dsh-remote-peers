@@ -3145,7 +3145,7 @@ export function apply(ctx, config = {}) {
    * 再走 `create` 会被对端另起一条新的，上下文就断了。
    * @param sessionId - 本端算出的对端会话 id
    * @param dir - 专属工作区目录
-   * @param idFile - 记会话 id 的小文件（放在工作区外，免得混进工作区文件列表）
+   * @param idFile - 记会话 id 的小文件（工作区里的 .sessions 下，隐藏目录，不碍眼）
    * @returns 手里这条对端会话的 id 与它的 agent
    */
   async function openRemoteSession(sessionId, dir, idFile) {
@@ -3214,8 +3214,9 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    // 一条本端会话一个 id 文件：本端不同会话不能挤进对端同一条会话。
-    const opened = await openRemoteSession(sessionId, dir, join(root, 'remote-peers', '.sessions', label, `${safeDirName(sessionId)}.id`))
+    // 一条本端会话一个 id 文件：本端不同会话不能挤进对端同一条会话。工作区目录本身
+    // 就是按本端机器分的，所以 id 文件直接放在工作区里的 .sessions 下，不再套一层机器名。
+    const opened = await openRemoteSession(sessionId, dir, join(dir, '.sessions', `${safeDirName(sessionId)}.id`))
     const sid = opened.sessionId
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
