@@ -539,6 +539,11 @@ const accessOff = nodesWhere(tree, (node) => node.type === 'button' && node.prop
 check('非当前权限不置灰', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
 check('只给已启用的方式显示状态', hasText('已启用') && !hasText('未启用') && !hasText('内核已安装'))
 check('网关提示按已下载态给出', hasText('内核已就绪') && !hasText('内核是独立的一步'))
+// P1 远端同步区块：默认未开启，卡片与总开关都在，记录区先给空态提示。
+check('远程端有「远程同步」区块', hasText('远程同步'))
+check('同步区块默认未开启', hasText('未开启') && hasText('启用后本机开始跑同步实例'))
+check('没有记录时给添加提示', hasText('还没有同步目录'))
+check('同步总开关与添加按钮都在', hasText('启用') && hasText('添加目录'))
 
 // 破坏性动作先确认：点「完全权限」只弹窗，不落盘。
 rpcCalls.length = 0

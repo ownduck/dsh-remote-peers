@@ -3488,6 +3488,453 @@ const markdownLabels = {
 
       const peerIssues = peerFormIssues()
 
+      // ── 远端同步：节点与本端文件夹（两端各跑一个 Syncthing，记录由插件双向镜像） ──────
+      const [syncStatus, setSyncStatus] = useState(null)
+      const [syncBusy, setSyncBusy] = useState('')
+      /** 新建记录的表单：null 表示没开。 */
+      const [syncForm, setSyncForm] = useState(null)
+      /** 对端目录浏览弹窗：null 表示没开。 */
+      const [syncPicker, setSyncPicker] = useState(null)
+      /** 首同步口径确认：「两边都非空」时才需要用户挑。 */
+      const [syncFirst, setSyncFirst] = useState(null)
+      /** 忽略列表编辑弹窗：`{ record, lines }`。 */
+      const [syncIgnore, setSyncIgnore] = useState(null)
+
+      /** 读一次同步面板快照：总开关、记录、folder 状态、最近文件。 */
+      const loadSync = useCallback(async () => {
+        try { setSyncStatus(await call('sync/status')) } catch { /* 宿主没就绪：卡片按未启用画 */ }
+      }, [call])
+      useEffect(() => { void loadSync() }, [loadSync])
+      /** 总开关开着但实例还没就绪（首次启用要下载二进制）：边等边刷新，别让面板一直停在「正在启动」。 */
+      useEffect(() => {
+        if (syncStatus?.master !== true || syncStatus?.ready === true) return
+        const timer = setInterval(() => { void loadSync() }, 3000)
+        return () => clearInterval(timer)
+      }, [loadSync, syncStatus?.master, syncStatus?.ready])
+
+      /** 同步动作统一收口：一次只跑一件，回包本身就是新的面板快照。 */
+      async function syncAct(label, run) {
+        if (syncBusy !== '') return undefined
+        setSyncBusy(label)
+        try {
+          const next = await run()
+          if (next !== null && typeof next === 'object') setSyncStatus(next)
+          return next
+        } catch (failure) {
+          notice(`远端同步：${errorText(failure)}`, false)
+          return undefined
+        } finally {
+          setSyncBusy('')
+        }
+      }
+
+      /** 写一条记录：uuid 留空由本端生成，另一端照抄。 */
+      async function createSyncRecord(form, mode) {
+        const next = await syncAct('create', () => call('sync/record/upsert', {
+          record: {
+            uuid: '',
+            peerId: form.peerId,
+            localPath: form.localPath.trim(),
+            peerPath: form.peerPath.trim(),
+            enabledLocal: true,
+            enabledRemote: true,
+            mode,
+          },
+        }))
+        if (next === undefined) return
+        setSyncForm(null)
+        setSyncFirst(null)
+        notice('同步记录已添加，另一端也会出现同一条', true)
+      }
+
+      /** 提交表单：先探两边目录，都非空才需要让用户选口径（默认合并）。 */
+      async function submitSyncForm() {
+        const form = syncForm
+        if (form === null || syncBusy !== '') return
+        if (form.peerId === '' || form.localPath.trim() === '' || form.peerPath.trim() === '') {
+          setSyncForm({ ...form, error: '节点、本端目录、对端目录都要填' })
+          return
+        }
+        setSyncBusy('probe')
+        try {
+          const local = await call('sync/probe', { path: form.localPath.trim() })
+          if (typeof local?.error === 'string') throw new Error(`本端目录：${local.error}`)
+          const remote = await call('sync/probe', { peerId: form.peerId, path: form.peerPath.trim() })
+          if (typeof remote?.error === 'string') throw new Error(`对端目录：${remote.error}`)
+          if (local.empty === false && remote.empty === false) {
+            setSyncFirst({ form, mode: 'merge', confirmText: '', error: '' })
+          } else {
+            await createSyncRecord(form, 'merge')
+          }
+        } catch (failure) {
+          setSyncForm((previous) => (previous === null ? previous : { ...previous, error: errorText(failure) }))
+        } finally {
+          setSyncBusy('')
+        }
+      }
+
+      /** 打开对端目录浏览：借一条 SSH 会话，只列目录、只浏览（整机权限由对端访问档决定）。 */
+      async function openSyncPicker() {
+        const form = syncForm
+        if (form === null || form.peerId === '' || syncPicker !== null) return
+        setSyncPicker({ sessionId: '', path: '', entries: [], loading: true, error: '' })
+        try {
+          const session = await call('ssh/connect', { id: form.peerId })
+          const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
+          await pickerLoad(session.sessionId, roots.home !== '' ? roots.home : (roots.defaultDir ?? ''))
+        } catch (failure) {
+          setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
+        }
+      }
+      async function pickerLoad(sessionId, path) {
+        setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '' }))
+        try {
+          const list = await call('ssh/sftpList', { sessionId, path, limit: 2000 })
+          setSyncPicker((previous) => (previous === null ? previous : {
+            ...previous,
+            loading: false,
+            path: list.path,
+            entries: (Array.isArray(list.entries) ? list.entries : []).filter((entry) => entry.directory === true),
+            error: '',
+          }))
+        } catch (failure) {
+          setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
+        }
+      }
+      async function closeSyncPicker() {
+        const sessionId = syncPicker?.sessionId ?? ''
+        setSyncPicker(null)
+        if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
+      }
+
+      /** 一条记录的短状态：只看本端 folder 的回话，没建出来就是「未连接」。 */
+      function syncFolderBadge(record) {
+        if (record.enabledLocal !== true || record.enabledRemote !== true) return { text: '已停用', color: T.ter }
+        if (syncStatus?.master !== true) return { text: '总开关未开', color: T.ter }
+        const folder = (syncStatus?.folders ?? []).find((item) => item.id === `sync-${record.uuid}`)
+        if (folder === undefined) return { text: '未连接', color: T.ter }
+        if (Number(folder.errors ?? 0) > 0) return { text: '出错', color: '#c0392b' }
+        const value = String(folder.state ?? '')
+        if (value === 'idle') return { text: '已就绪', color: '#1a7f37' }
+        if (value === 'error') return { text: '出错', color: '#c0392b' }
+        if (value === '') return { text: '未连接', color: T.ter }
+        return { text: value === 'syncing' ? '同步中' : value === 'scanning' ? '扫描中' : value, color: '#0969da' }
+      }
+
+      /** 「远端同步」卡片：区块总开关 + 记录表；记录本身两端各有一份、改哪端都双向同步。 */
+      function renderSyncCard() {
+        const status = syncStatus
+        const busyHere = syncBusy !== ''
+        const master = status?.master === true
+        const badge = status === null
+          ? { text: '读取中', color: T.ter }
+          : master
+            ? (status.ready === true ? { text: '已启用', color: '#1a7f37' } : { text: '正在启动', color: '#0969da' })
+            : { text: '未开启', color: T.ter }
+        const peerLabel = (id) => {
+          const peer = peers.find((item) => item.id === id)
+          return peer === undefined ? '（已移除的节点）' : (peer.name === '' ? peer.host : peer.name)
+        }
+        const records = (Array.isArray(status?.records) ? status.records : []).filter((record) => typeof record?.uuid === 'string')
+
+        return h('div', { style: styles.card },
+          h('div', { style: styles.row },
+            h('h3', { style: styles.title }, '远程同步'),
+            statePill(badge.text, badge.color),
+            h('div', { style: { flex: 1 } }),
+            h('button', {
+              style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
+              disabled: busyHere,
+              onClick: () => syncAct('master', () => call('sync/enable', { on: !master })),
+            }, syncBusy === 'master'
+              ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), master ? '停用中' : '启用中')
+              : (master ? '停用' : '启用')),
+          ),
+          master
+            ? h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '本机'),
+                h('span', { style: styles.mono }, `${status?.address === '' ? '—' : status?.address}:${status?.syncPort ?? 0}`),
+                h('span', { style: styles.muted }, '设备'),
+                h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, status?.deviceId === '' ? '生成中…' : status?.deviceId),
+              )
+            : null,
+          h('div', { style: styles.gatewayHint }, master
+            ? '两端都启用才会真的同步；删除、改名、新文件都双向传播，冲突按修改时间留 5 份副本。'
+            : '启用后本机开始跑同步实例；对端也要在它自己的「远程同步」里启用，两边的记录才会互相推进。'),
+
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '记录'),
+            h('span', { style: styles.muted }, `${records.length} 条`),
+            h('div', { style: { flex: 1 } }),
+            h('button', {
+              style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+              disabled: busyHere,
+              onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
+            }, '添加目录'),
+          ),
+
+          records.length === 0
+            ? h('div', { style: styles.muted }, '还没有同步目录。点「添加目录」，指定节点与两端的绝对路径。')
+            : h('table', { style: styles.table },
+                h('thead', null, h('tr', null,
+                  h('th', { style: styles.th }, '节点'),
+                  h('th', { style: styles.th }, '本端目录'),
+                  h('th', { style: styles.th }, '对端目录'),
+                  h('th', { style: styles.th }, '状态'),
+                  h('th', { style: styles.th }, ''),
+                )),
+                h('tbody', null, records.map((record) => h('tr', { key: record.uuid },
+                  h('td', { style: { ...styles.td, minWidth: 0 } }, peerLabel(record.peerId)),
+                  h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.localPath),
+                  h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.peerPath),
+                  h('td', { style: styles.td }, statePill(syncFolderBadge(record).text, syncFolderBadge(record).color)),
+                  h('td', { style: { ...styles.td, ...styles.statusCell } },
+                    h('div', { style: styles.cellActions },
+                      h('button', {
+                        style: busyHere ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
+                        disabled: busyHere,
+                        title: record.enabledLocal === true ? '停用这条' : '启用这条',
+                        onClick: () => syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
+                          record: { ...record, enabledLocal: record.enabledLocal !== true },
+                        })),
+                      }, record.enabledLocal === true ? '停用' : '启用'),
+                      h('button', {
+                        style: styles.iconAction,
+                        title: '忽略列表',
+                        onClick: () => setSyncIgnore({
+                          record,
+                          lines: (Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : (status?.ignores ?? [])).join('\n'),
+                        }),
+                      }, '忽略'),
+                      h('button', {
+                        style: styles.iconAction,
+                        disabled: busyHere,
+                        title: '删除这条（两端一起删）',
+                        onClick: () => ask('删除这条同步？', `两端都会删掉「${record.localPath}」↔「${record.peerPath}」这条记录，已经同步过去的文件仍留在各自目录里。`, '删除', () => syncAct(`delete:${record.uuid}`, () => call('sync/record/delete', { uuid: record.uuid }))),
+                      }, '删除'),
+                    )),
+                )))),
+
+          (status?.recent ?? []).length === 0
+            ? null
+            : h('div', { style: { ...styles.muted, display: 'flex', flexDirection: 'column', gap: 2 } },
+                h('span', null, '最近同步'),
+                (status.recent).map((item, index) => h('span', {
+                  key: `${item.at}-${index}`,
+                  style: { ...styles.mono, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                  title: item.path,
+                }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`))),
+
+          renderSyncForm(),
+        )
+      }
+
+      /** 新建记录表单：节点下拉 + 两端绝对路径；对端目录用弹窗浏览。 */
+      function renderSyncForm() {
+        if (syncForm === null) return null
+        const busyProbing = syncBusy === 'probe'
+        return h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '节点'),
+            h('select', {
+              style: { ...styles.input, flex: '0 0 200px' },
+              value: syncForm.peerId,
+              onChange: (event) => setSyncForm({ ...syncForm, peerId: event.target.value, error: '' }),
+            },
+              h('option', { value: '' }, '选择节点'),
+              shownPeers.map((peer) => h('option', { key: peer.id, value: peer.id }, peer.name === '' ? peer.host : peer.name)),
+            ),
+          ),
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '本端目录'),
+            h('input', {
+              style: { ...styles.input, flex: '1 1 320px' },
+              value: syncForm.localPath,
+              placeholder: '本机绝对路径，如 D:\\work\\proj',
+              onChange: (event) => setSyncForm({ ...syncForm, localPath: event.target.value, error: '' }),
+            }),
+          ),
+          h('div', { style: styles.row },
+            h('span', { style: styles.muted }, '对端目录'),
+            h('input', {
+              style: { ...styles.input, flex: '1 1 320px' },
+              value: syncForm.peerPath,
+              placeholder: '对端绝对路径，如 C:\\Users\\Administrator\\Documents',
+              onChange: (event) => setSyncForm({ ...syncForm, peerPath: event.target.value, error: '' }),
+            }),
+            h('button', {
+              style: syncForm.peerId === '' ? { ...styles.button, opacity: 0.7 } : styles.button,
+              disabled: syncForm.peerId === '',
+              onClick: () => void openSyncPicker(),
+            }, '浏览'),
+          ),
+          syncForm.error === '' ? null : h('div', { style: styles.error }, syncForm.error),
+          h('div', { style: styles.row },
+            h('div', { style: { flex: 1 } }),
+            h('button', { style: styles.button, onClick: () => setSyncForm(null) }, '取消'),
+            h('button', {
+              style: busyProbing ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
+              disabled: busyProbing,
+              onClick: () => void submitSyncForm(),
+            }, busyProbing ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检查中') : '添加'),
+          ),
+        )
+      }
+
+      /** 首同步确认：两边都有东西时才问口径；两种单向覆盖要求把词打全。 */
+      function renderSyncFirstAsk() {
+        if (syncFirst === null) return null
+        const close = () => setSyncFirst(null)
+        const options = [
+          { id: 'merge', label: '合并', hint: '两边内容都留下，同路径不同内容留冲突副本（默认）' },
+          { id: 'local', label: '本端为准', hint: '本端目录覆盖对端目录，对端独有的文件会消失' },
+          { id: 'remote', label: '对端为准', hint: '对端目录覆盖本端目录，本端独有的文件会消失' },
+        ]
+        const needed = syncFirst.mode === 'local' ? '覆盖对端' : syncFirst.mode === 'remote' ? '覆盖本端' : ''
+        const typed = syncFirst.confirmText.trim() === needed
+        const ready = needed === '' || typed
+        return dialogShell(close, 520,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), '两边的目录都不是空的', close),
+            h('div', { style: styles.permDialogBody },
+              h('p', { style: { margin: 0 } }, '首次同步前要定个口径：本端和对端都已经有文件，直接合并会把两份内容叠在一起，单向覆盖则会删掉另一端的独有文件。'),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 } },
+                options.map((option) => {
+                  const active = syncFirst.mode === option.id
+                  return h('button', {
+                    key: option.id,
+                    style: {
+                      ...styles.input,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      borderColor: active ? T.pri : 'var(--dsw-alias-border-l3, #dcdde0)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      padding: '8px 10px',
+                    },
+                    onClick: () => setSyncFirst({ ...syncFirst, mode: option.id, confirmText: '', error: '' }),
+                  },
+                    h('span', { style: { fontWeight: active ? 600 : 400 } }, `${active ? '● ' : '○ '}${option.label}`),
+                    h('span', { style: { ...styles.muted, fontSize: 12 } }, option.hint),
+                  )
+                }),
+              ),
+              needed === ''
+                ? null
+                : h('div', { style: { ...styles.row, marginTop: 10 } },
+                    h('span', { style: styles.muted }, `输入「${needed}」确认`),
+                    h('input', {
+                      style: { ...styles.input, flex: '1 1 200px' },
+                      value: syncFirst.confirmText,
+                      placeholder: needed,
+                      onChange: (event) => setSyncFirst({ ...syncFirst, confirmText: event.target.value, error: '' }),
+                    }),
+                  ),
+              syncFirst.error === '' ? null : h('div', { style: styles.error }, syncFirst.error),
+            ),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
+            h('button', {
+              style: ready ? styles.permConfirm : { ...styles.permConfirm, opacity: 0.6 },
+              disabled: !ready,
+              onClick: () => void createSyncRecord(syncFirst.form, syncFirst.mode),
+            }, '开始同步'),
+          ))
+      }
+
+      /** 对端目录浏览弹窗：只列目录，点「选择这个目录」才回填。 */
+      function renderSyncPicker() {
+        if (syncPicker === null) return null
+        const close = () => void closeSyncPicker()
+        const entryRow = (entry) => h('button', {
+          key: entry.path,
+          style: {
+            display: 'block',
+            width: '100%',
+            textAlign: 'left',
+            padding: '6px 8px',
+            border: 'none',
+            borderRadius: 6,
+            background: 'transparent',
+            cursor: 'pointer',
+            color: T.pri,
+            font: 'inherit',
+          },
+          title: entry.path,
+          onClick: () => void pickerLoad(syncPicker.sessionId, entry.path),
+        }, entry.name)
+        return dialogShell(close, 560,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '选择对端目录', close),
+            h('div', { style: styles.permDialogBody },
+              h('div', { style: { ...styles.row, gap: 8 } },
+                h('button', {
+                  style: styles.button,
+                  disabled: syncPicker.path === '',
+                  onClick: () => void pickerLoad(syncPicker.sessionId, syncPicker.path.replace(/[\\/][^\\/]*$/u, '') || syncPicker.path),
+                }, '上一级'),
+                h('span', { style: { ...styles.mono, flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, syncPicker.path === '' ? '读取中…' : syncPicker.path),
+              ),
+              syncPicker.error === '' ? null : h('div', { style: styles.error }, syncPicker.error),
+              h('div', { style: { maxHeight: 300, overflowY: 'auto', marginTop: 8, border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 6 } },
+                syncPicker.loading
+                  ? h('div', { style: { ...styles.muted, padding: 10 } }, h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '读取中…'))
+                  : syncPicker.entries.length === 0
+                    ? h('div', { style: { ...styles.muted, padding: 10 } }, '这里没有子目录')
+                    : syncPicker.entries.map(entryRow)),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：范围由对端「远程访问」的权限档决定。'),
+            ),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
+            h('button', {
+              style: syncPicker.path === '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
+              disabled: syncPicker.path === '',
+              onClick: () => {
+                const picked = syncPicker.path
+                setSyncForm((previous) => (previous === null ? previous : { ...previous, peerPath: picked, error: '' }))
+                close()
+              },
+            }, '选择这个目录'),
+          ))
+      }
+
+      /** 忽略列表：一行一条，可改、可重置回插件默认。 */
+      function renderSyncIgnoreDialog() {
+        if (syncIgnore === null) return null
+        const close = () => setSyncIgnore(null)
+        return dialogShell(close, 520,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '忽略列表', close),
+            h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。目录里的这些内容不会同步。'),
+              h('textarea', {
+                style: { ...styles.input, width: '100%', height: 220, resize: 'vertical', fontFamily: 'monospace' },
+                value: syncIgnore.lines,
+                onChange: (event) => setSyncIgnore({ ...syncIgnore, lines: event.target.value }),
+              }),
+            ),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', {
+              style: styles.permCancel,
+              onClick: () => setSyncIgnore({ ...syncIgnore, lines: (syncStatus?.ignores ?? []).join('\n') }),
+            }, '重置'),
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
+            h('button', {
+              style: styles.permConfirm,
+              onClick: () => {
+                const lines = syncIgnore.lines.split('\n').map((line) => line.trim()).filter((line) => line !== '')
+                const record = syncIgnore.record
+                setSyncIgnore(null)
+                void syncAct(`ignores:${record.uuid}`, () => call('sync/record/upsert', { record: { ...record, ignores: lines } }))
+              },
+            }, '保存'),
+          ))
+      }
+
       // 会话页按原生版式铺满，不进管理页的卡片布局。
       if (openSession !== null && activePeer !== '') return renderConversation()
 
@@ -3563,6 +4010,10 @@ const markdownLabels = {
 
         isFocused ? null : renderConnectionModes(),
         isFocused ? null : renderSshCard(),
+        isFocused ? null : renderSyncCard(),
+        renderSyncPicker(),
+        renderSyncFirstAsk(),
+        renderSyncIgnoreDialog(),
 
         isFocused ? null : h('div', { style: styles.card },
           h('div', { style: styles.row },

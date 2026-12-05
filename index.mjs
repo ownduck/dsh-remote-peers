@@ -412,18 +412,15 @@ export function apply(ctx, config = {}) {
         case 'sync/status':
           return ok(syncStatusOf())
         case 'sync/enable': {
-          // 区块总开关：按节点记。开了才起实例，关了就先停掉这条 folder 再收实例（没有别的节点开着时）。
-          const peerId = typeof payload?.peerId === 'string' ? payload.peerId : ''
-          const peer = peerById(peerId)
-          if (peer === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
+          // 区块总开关：开了才起实例（下载与启动在后台跑，面板靠轮询看进度）；关了先暂停 folder 再收实例。
           const state = syncLoad()
-          state.enabled = { ...state.enabled, [peerId]: payload?.on === true }
-          if (payload?.on !== true) delete state.enabled[peerId]
+          state.master = payload?.on === true
           syncSave()
-          if (payload?.on === true) {
-            await startSyncDaemon()
-            await syncReconcileAll()
-          } else if (Object.keys(state.enabled).length === 0) {
+          if (state.master) {
+            void startSyncDaemon()
+              .then(() => syncReconcileAll())
+              .catch((error) => hostDiag(`sync start: ${String(error?.message ?? error)}`))
+          } else {
             await syncReconcileAll()
             await stopSyncDaemon()
           }
@@ -463,10 +460,14 @@ export function apply(ctx, config = {}) {
           return ok(syncStatusOf())
         }
         case 'sync/probe': {
-          // 建记录前看一眼两边目录：都非空才需要让用户选「合并 / 以哪端为准」。
-          const peer = peerById(typeof payload?.peerId === 'string' ? payload.peerId : '')
+          // 建记录前看一眼两边的目录：都非空才需要让用户选「合并 / 以哪端为准」。
+          // 不给 peerId 就探测本端路径，给就转发对端。
+          const path = String(payload?.path ?? '')
+          const peerId = typeof payload?.peerId === 'string' ? payload.peerId : ''
+          if (peerId === '') return ok(syncDirProbe(path))
+          const peer = peerById(peerId)
           if (peer === undefined) return fail('remote-peers/bad-peer', '这个节点已经不在清单里了')
-          const answer = await peerJson(peer, '/remote-peers/sync/probe', { path: String(payload?.path ?? '') }, AbortSignal.timeout(8000))
+          const answer = await peerJson(peer, '/remote-peers/sync/probe', { path }, AbortSignal.timeout(8000))
           if (typeof answer?.error === 'string') return fail('remote-peers/sync-probe', answer.error)
           return ok(answer)
         }
@@ -3438,13 +3439,13 @@ export function apply(ctx, config = {}) {
   const syncStateFile = join(syncRootDir, 'state.json')
   const syncLogName = join(syncRootDir, 'syncthing.log')
 
-  /** 同步侧的持久状态：身份、端口、块开关（按节点）、记录与墓碑。 */
+  /** 同步侧的持久状态：身份、端口、区块总开关、记录与墓碑。 */
   let syncState
   function syncLoad() {
     if (syncState !== undefined) return syncState
     let raw = {}
     try { raw = JSON.parse(readFileSync(syncStateFile, 'utf8')) } catch { /* 首次启用：下面给默认值 */ }
-    syncState = { apiKey: '', deviceId: '', guiPort: 0, listenPort: 0, enabled: {}, records: [], tombstones: {}, ...raw }
+    syncState = { apiKey: '', deviceId: '', guiPort: 0, listenPort: 0, master: false, records: [], tombstones: {}, ...raw }
     if (syncState.apiKey === '') syncState.apiKey = randomBytes(16).toString('hex')
     return syncState
   }
@@ -3689,6 +3690,8 @@ export function apply(ctx, config = {}) {
     const body = await response.json()
     const info = body?.syncthing
     if (typeof info?.deviceId !== 'string' || info.deviceId === '') throw new Error('对端还没开启远端同步（或同步实例未就绪）')
+    // 两端都启用才会真的同步：对端区块没开就先别建 folder，避免这边一直「未连接」。
+    if (info.enabled !== true) throw new Error('对端还没在「远程同步」里打开总开关')
     return { deviceId: info.deviceId, syncPort: Number(info.syncPort ?? 0) }
   }
 
@@ -3740,9 +3743,9 @@ export function apply(ctx, config = {}) {
     } catch { /* 这条 folder 已经不存在 */ }
   }
 
-  /** 一条记录是否该真的同步：两端各自启用 + 区块对这对节点启用。 */
+  /** 一条记录是否该真的同步：两端各自启用 + 本端区块总开关。 */
   function syncRecordActive(record) {
-    return record.enabledLocal === true && record.enabledRemote === true && syncLoad().enabled[record.peerId] === true
+    return record.enabledLocal === true && record.enabledRemote === true && syncLoad().master === true
   }
 
   async function syncApplyRecord(record) {
@@ -3910,7 +3913,7 @@ export function apply(ctx, config = {}) {
       deviceId: state.deviceId,
       syncPort: state.listenPort,
       address: syncAddressOf(),
-      enabled: state.enabled,
+      master: state.master,
       records: state.records,
       folders: [...syncFolderView.values()],
       recent: syncRecentItems.slice(-10),
@@ -4098,7 +4101,7 @@ export function apply(ctx, config = {}) {
   }
 
   // 上次开着远端同步：客户端启动就把实例带起来（先接管残留实例，再补配对），不必等用户点开面板。
-  if (Object.values(syncLoad().enabled).some((on) => on === true)) {
+  if (syncLoad().master === true) {
     void startSyncDaemon().catch((error) => hostDiag(`sync boot: ${String(error?.message ?? error)}`))
   }
   // 客户端退出 / 插件热重载：实例跟着停，不留后台进程。
@@ -5782,7 +5785,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
         /** 远端同步的身份与监听口：对端配对时读它，不靠推算。未启用时为空。 */
-        syncthing: { deviceId: syncLoad().deviceId, syncPort: syncLoad().listenPort },
+        syncthing: { deviceId: syncLoad().deviceId, syncPort: syncLoad().listenPort, enabled: syncLoad().master },
       }))
       return
     }

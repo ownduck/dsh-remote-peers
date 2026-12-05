@@ -136,4 +136,12 @@ check('忽略列表走 REST 下发', host.includes('/rest/db/ignores?folder='))
 check('系统目录硬挡', host.includes("'/PROGRAMDATA'") && host.includes("'/LOCALAPPDATA'"))
 check('客户端退出时停实例', host.includes('ctx.effect(() => () => { void stopSyncDaemon() })'))
 
+// 客户端「远程同步」区块：总开关、记录增删改、首同步口径与目录浏览都得挂在远程端页面。
+check('远程端页面挂上同步卡片', client.includes('renderSyncCard()'))
+check('总开关调 sync/enable', client.includes("call('sync/enable'"))
+check('记录改动走 upsert', client.includes("call('sync/record/upsert'"))
+check('删除记录走 record/delete', client.includes("call('sync/record/delete'"))
+check('首同步两种单向覆盖要打确认串', client.includes("'覆盖对端'") && client.includes("'覆盖本端'"))
+check('对端目录用访问弹窗浏览', client.includes("call('ssh/sftpList'") && client.includes('选择这个目录'))
+
 finish()
