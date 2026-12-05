@@ -3141,18 +3141,27 @@ export function apply(ctx, config = {}) {
 
   /**
    * 对端会话：走对端自己的工作区 / 会话 API 建，索引、侧栏、模型路由全由对端自己维护。
-   * 同一 sessionId 命中对端已有会话时会被复用（未归档且属于同一工作区）。
+   * 同一 sessionId 命中对端已有会话时会被复用（未归档且属于同一工作区）；命中不了
+   * （同一 id 已被别的工作区占走）时对端会另给一个 id，把它记进任务的专属目录里，
+   * 下一轮直接按它复用 —— 会话身份以对端为准，不由本端硬认。
    * @param sessionId - 本端算出的对端会话 id
    * @param dir - 专属工作区目录
-   * @returns 会话所在工作区的 id
+   * @returns 实际手里这条对端会话 id
    */
   async function ensureRemoteSession(sessionId, dir) {
     const workspaces = ctx.get('workspaceController')
     const sessions = ctx.get('sessionController')
     if (workspaces === undefined || sessions === undefined) throw new Error('对端没有工作区 / 会话 API：remote_task 不可用')
+    const idFile = join(dir, '.remote-session-id')
+    let requested = sessionId
+    try {
+      const saved = readFileSync(idFile, 'utf8').trim()
+      if (saved !== '') requested = saved
+    } catch { /* 头一轮还没记过，就用本端算的 id 试 */ }
     const { workspace } = await workspaces.create({ path: dir })
-    await sessions.create({ sessionId, workspaceId: workspace.workspaceId })
-    return workspace.workspaceId
+    const created = await sessions.create({ sessionId: requested, workspaceId: workspace.workspaceId })
+    if (created.sessionId !== requested) writeFileSync(idFile, created.sessionId)
+    return created.sessionId
   }
 
   /** 本端上送的文件落在工作任务区里，返回落盘路径，prompt 里直接用这些**对端路径**。 */
@@ -3185,15 +3194,13 @@ export function apply(ctx, config = {}) {
   async function peerTaskStart(payload) {
     const sessionId = String(payload?.sessionId ?? '')
     if (sessionId === '') throw new Error('task 需要 sessionId')
-    const registry = ctx.get('workspaceRegistry')
-    if (registry === undefined) throw new Error('对端没有工作区注册表：remote_task 不可用')
+    if (ctx.get('workspaceController') === undefined) throw new Error('对端没有工作区 API：remote_task 不可用')
     const root = workspaceDirsLocal()[0] ?? ''
     if (root === '') throw new Error('对端没有已登记的工作区')
 
     const label = safeDirName(payload?.workspaceName ?? selfWorkspaceLabel())
     const dir = join(root, 'remote-peers', label)
     mkdirSync(dir, { recursive: true })
-    await registry.create(dir, label)
 
     // 结束半小时以上的任务记录没有回看价值，顺手清掉，避免进程内无限累积。
     const pruneBefore = Date.now() - 30 * 60 * 1000
@@ -3202,23 +3209,26 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    await ensureRemoteSession(sessionId, dir)
+    const sid = await ensureRemoteSession(sessionId, dir)
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
     const task = {
-      taskId, sessionId, dir,
+      taskId, sessionId: sid, dir,
       text: '', frames: [], outbox: [], subscribers: new Set(),
       done: false, reason: null, startedAt: Date.now(), flushTimer: undefined,
     }
     remoteTasks.set(taskId, task)
-    remoteTaskOfSession.set(sessionId, taskId)
+    remoteTaskOfSession.set(sid, taskId)
 
     const prompt = [String(payload?.prompt ?? '').trim(), inbox.note].filter((line) => line !== '').join('\n\n')
     const sessions = ctx.get('sessionController')
-    const agent = ctx.get('agents')?.get(sessionId)
-    if (sessions === undefined || agent === undefined) throw new Error('对端会话没有对应的 agent：remote_task 不可用')
+    if (sessions === undefined) throw new Error('对端没有会话 API：remote_task 不可用')
+    // 控制器自己持有 agent 的活引用；不要用 ctx.get('agents').get()，那条路看不到这里建出来的实例。
+    const resolved = await sessions.resolveAgent(sid)
+    if ('error' in resolved) throw new Error(`对端会话解析失败：${resolved.error.message}`)
+    const agent = resolved.agent
     await sessions.prompt({
-      sessionId, mode: 'queue', requestId: `remote-${taskId}`,
+      sessionId: sid, mode: 'queue', requestId: `remote-${taskId}`,
       content: [{ type: 'text', text: prompt }],
     }, new AbortController().signal)
     agent.whenIdle().then(
@@ -3228,7 +3238,7 @@ export function apply(ctx, config = {}) {
         taskEnd(task, 'error')
       },
     )
-    return { taskId, sessionId, dir, files: inbox.files }
+    return { taskId, sessionId: sid, dir, files: inbox.files }
   }
 
   /** 取消一条任务：断流不等于停止，停必须显式喊一声。 */
