@@ -3151,8 +3151,8 @@ export function apply(ctx, config = {}) {
     const sessions = ctx.get('sessionController')
     if (workspaces === undefined || sessions === undefined) throw new Error('对端没有工作区 / 会话 API：remote_task 不可用')
     const { workspace } = await workspaces.create({ path: dir })
-    await sessions.create({ sessionId, workspaceId: workspace.id })
-    return workspace.id
+    await sessions.create({ sessionId, workspaceId: workspace.workspaceId })
+    return workspace.workspaceId
   }
 
   /** 本端上送的文件落在工作任务区里，返回落盘路径，prompt 里直接用这些**对端路径**。 */
