@@ -3658,23 +3658,19 @@ const markdownLabels = {
                 h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, status?.deviceId === '' ? '生成中…' : status?.deviceId),
               )
             : null,
-          h('div', { style: styles.gatewayHint }, master
-            ? '两端都启用才会真的同步；删除、改名、新文件都双向传播，冲突按修改时间留 5 份副本。'
-            : '启用后本机开始跑同步实例；对端也要在它自己的「远程同步」里启用，两边的记录才会互相推进。'),
 
           h('div', { style: styles.row },
-            h('span', { style: styles.muted }, '记录'),
-            h('span', { style: styles.muted }, `${records.length} 条`),
+            h('span', { style: styles.muted }, `同步 ${records.length} 条`),
             h('div', { style: { flex: 1 } }),
             h('button', {
               style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
               disabled: busyHere,
               onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
-            }, '添加目录'),
+            }, '添加同步'),
           ),
 
           records.length === 0
-            ? h('div', { style: styles.muted }, '还没有同步目录。点「添加目录」，指定节点与两端的绝对路径。')
+            ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，指定节点与两端的绝对路径。')
             : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
