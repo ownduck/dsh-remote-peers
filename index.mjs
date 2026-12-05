@@ -3076,15 +3076,24 @@ export function apply(ctx, config = {}) {
     return { provider: selection.provider, model: selection.model }
   }
 
-  /** 本端机器在对端的身份：机器名(跨域VIP/局域网IP)，同时用作专属工作区目录名。 */
+  /** 本端在局域网里的地址：跳过容器与隧道网卡（172.17/172.18、xray_tun 之类）。 */
+  function lanAddressOf() {
+    for (const item of lanAddresses()) {
+      const address = item.split(' ')[0]
+      if (address.startsWith('192.168.') || address.startsWith('10.')) return address
+    }
+    return ''
+  }
+
+  /** 本端在对端的身份：机器名(当前渠道的地址)，同时用作专属工作区目录名。 */
   function selfWorkspaceLabel() {
-    const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
-    // 只取真实网段的地址：容器与隧道网卡（172.17/172.18、xray_tun 之类）写进对端目录名没有意义。
-    const lan = lanAddresses()
-      .map((item) => item.split(' ')[0])
-      .find((address) => address.startsWith('192.168.') || address.startsWith('10.')) ?? ''
-    const where = [vip, lan].filter((item) => item !== '').join('/')
-    return where === '' ? hostname() ?? 'remote' : `${hostname()}(${where})`
+    const name = hostname() ?? 'remote'
+    if (activeMode === 'gateway') {
+      const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
+      return vip === '' ? name : `${name}(${vip})`
+    }
+    const lan = lanAddressOf()
+    return lan === '' ? name : `${name}(${lan})`
   }
 
   /** 目录名要跨 Windows/Linux 都能落地。 */
