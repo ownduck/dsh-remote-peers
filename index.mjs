@@ -3062,19 +3062,9 @@ export function apply(ctx, config = {}) {
   // 工具全部参与。本端只看过程（旁路流式帧）与结果（终稿 + 会话），不认识对端的路径。
   const remoteTasks = new Map() // taskId → 任务记录；只活在进程内
   const remoteTaskOfSession = new Map() // 对端会话 id → 最近一次任务，用于把帧归到任务上
-  const remoteAgents = new Map() // 对端会话 id → { handle, timer }；空闲十分钟再 dispose
 
   /** 合帧间隔：token 帧几十毫秒一个，攒一批再推，SSE 不至于把本端事件循环压住。 */
   const TASK_FRAME_INTERVAL_MS = 50
-
-  /** 对端默认模型：没有就当场报出来，别静默跑一轮空 turn（P0 实测不传就是 error）。 */
-  function taskModelOptions() {
-    const selection = ctx.get('agentDefaultModel')?.currentSelection?.()
-    if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string') {
-      throw new Error('对端没有配置默认模型：先在对端客户端里选一个模型再重试')
-    }
-    return { provider: selection.provider, model: selection.model }
-  }
 
   /** 本端在局域网里的地址：跳过容器与隧道网卡（172.17/172.18、xray_tun 之类）。 */
   function lanAddressOf() {
@@ -3149,36 +3139,20 @@ export function apply(ctx, config = {}) {
     return () => stop?.()
   }, 'remote-peers/task: 远端任务的流式帧')
 
-  /** 对端会话：内存里的活的先用，其次 resume，最后新建；新建必须带模型路由。 */
-  async function ensureRemoteAgent(sessionId, dir) {
-    const live = remoteAgents.get(sessionId)
-    if (live !== undefined) {
-      if (live.timer !== undefined) clearTimeout(live.timer)
-      live.timer = undefined
-      return live
-    }
-    const agents = ctx.get('agents')
-    if (agents === undefined) throw new Error('对端没有 agent 注册表：remote_task 不可用')
-    const agentOptions = taskModelOptions()
-    let handle
-    try {
-      handle = await agents.resume({ resumeSessionId: sessionId, agentOptions })
-    } catch {
-      handle = await agents.create({ sessionId, meta: { cwd: dir }, agentOptions })
-    }
-    const entry = { handle, timer: undefined }
-    remoteAgents.set(sessionId, entry)
-    return entry
-  }
-
-  /** 空闲十分钟就 dispose：不占对端常驻 agent，下一轮再 resume。 */
-  function scheduleIdleDispose(sessionId, entry) {
-    if (entry.timer !== undefined) clearTimeout(entry.timer)
-    entry.timer = setTimeout(() => {
-      remoteAgents.delete(sessionId)
-      Promise.resolve(entry.handle.dispose()).catch(() => { /* 已经注销 */ })
-    }, 10 * 60 * 1000)
-    entry.timer.unref?.()
+  /**
+   * 对端会话：走对端自己的工作区 / 会话 API 建，索引、侧栏、模型路由全由对端自己维护。
+   * 同一 sessionId 命中对端已有会话时会被复用（未归档且属于同一工作区）。
+   * @param sessionId - 本端算出的对端会话 id
+   * @param dir - 专属工作区目录
+   * @returns 会话所在工作区的 id
+   */
+  async function ensureRemoteSession(sessionId, dir) {
+    const workspaces = ctx.get('workspaceController')
+    const sessions = ctx.get('sessionController')
+    if (workspaces === undefined || sessions === undefined) throw new Error('对端没有工作区 / 会话 API：remote_task 不可用')
+    const { workspace } = await workspaces.create({ path: dir })
+    await sessions.create({ sessionId, workspaceId: workspace.id })
+    return workspace.id
   }
 
   /** 本端上送的文件落在工作任务区里，返回落盘路径，prompt 里直接用这些**对端路径**。 */
@@ -3228,7 +3202,7 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    const entry = await ensureRemoteAgent(sessionId, dir)
+    await ensureRemoteSession(sessionId, dir)
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
     const task = {
@@ -3240,20 +3214,20 @@ export function apply(ctx, config = {}) {
     remoteTaskOfSession.set(sessionId, taskId)
 
     const prompt = [String(payload?.prompt ?? '').trim(), inbox.note].filter((line) => line !== '').join('\n\n')
-    entry.handle.agent.followup({
-      role: 'user',
-      id: `remote-${taskId}`,
+    const sessions = ctx.get('sessionController')
+    const agent = ctx.get('agents')?.get(sessionId)
+    if (sessions === undefined || agent === undefined) throw new Error('对端会话没有对应的 agent：remote_task 不可用')
+    await sessions.prompt({
+      sessionId, mode: 'queue', requestId: `remote-${taskId}`,
       content: [{ type: 'text', text: prompt }],
-      source: { kind: 'user' },
-    })
-    entry.handle.agent.whenIdle().then(
+    }, new AbortController().signal)
+    agent.whenIdle().then(
       () => taskEnd(task, 'completed'),
       (error) => {
         taskEmit(task, { t: 'error', message: error instanceof Error ? error.message : String(error) })
         taskEnd(task, 'error')
       },
     )
-    scheduleIdleDispose(sessionId, entry)
     return { taskId, sessionId, dir, files: inbox.files }
   }
 
@@ -3263,8 +3237,7 @@ export function apply(ctx, config = {}) {
     if (task === undefined) return { cancelled: false, reason: 'unknown-task' }
     // 已经跑完的任务没有可掐的轮次：如实回 already-finished，别让本端以为是自己叫停的。
     if (task.done === true) return { cancelled: false, reason: 'already-finished' }
-    const entry = remoteAgents.get(task.sessionId)
-    if (entry !== undefined) await entry.handle.agent.cancel({})
+    await ctx.get('sessionController')?.cancel({ sessionId: task.sessionId })
     taskEnd(task, 'cancelled')
     return { cancelled: true }
   }

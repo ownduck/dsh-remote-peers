@@ -40,9 +40,11 @@
 ## 四、会话与工作区
 
 - 对端会话 id = `rp-` + `hash(peerId + 本端 sessionId)` 的 16 位 hex：同一本端会话永远命中对端同一会话。
-- 命中顺序：内存 live agent → `agents.resume` → `agents.create`（都失败才报错）。
+- 建会话走对端自己的 API：`workspaceController.create({ path })` 拿 workspaceId，再 `sessionController.create({ sessionId, workspaceId })`。
+  会话由对端挂进工作区（`attachSession`），所以对端侧栏能实时看到；`reusable` 判定让同 id 命中已有会话即复用，
+  模型路由取对端默认模型，不需要再显式透传 `agentOptions`。
+- 发消息用 `sessionController.prompt({ sessionId, requestId, mode: 'queue' })`，取消用 `sessionController.cancel({ sessionId })`。
 - 对端专属工作区：`<对端默认工作区>\remote-peers\<本端机器名(当前渠道地址)>`，会话建在它下面。渠道地址取本端启用的那一档——跨域网关写 VIP，局域网写局域网 IP，同一时刻只有一个渠道，所以名字里只有一个地址。
-- 空闲 10 分钟后 dispose（不重启对端进程，不常驻）。
 
 ## 五、阶段
 
