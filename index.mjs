@@ -3214,7 +3214,8 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    const opened = await openRemoteSession(sessionId, dir, join(root, 'remote-peers', '.sessions', `${label}.id`))
+    // 一条本端会话一个 id 文件：本端不同会话不能挤进对端同一条会话。
+    const opened = await openRemoteSession(sessionId, dir, join(root, 'remote-peers', '.sessions', label, `${safeDirName(sessionId)}.id`))
     const sid = opened.sessionId
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
