@@ -3140,28 +3140,33 @@ export function apply(ctx, config = {}) {
   }, 'remote-peers/task: 远端任务的流式帧')
 
   /**
-   * 对端会话：走对端自己的工作区 / 会话 API 建，索引、侧栏、模型路由全由对端自己维护。
-   * 同一 sessionId 命中对端已有会话时会被复用（未归档且属于同一工作区）；命中不了
-   * （同一 id 已被别的工作区占走）时对端会另给一个 id，把它记进任务的专属目录里，
-   * 下一轮直接按它复用 —— 会话身份以对端为准，不由本端硬认。
+   * 对端会话：第一轮走对端自己的工作区 / 会话 API 建（索引、侧栏、模型路由全由对端维护），
+   * 之后按专属目录里记下的会话 id 直接 resume —— `create` 只复用**空白**会话，聊过的会话
+   * 再走 `create` 会被对端另起一条新的，上下文就断了。
    * @param sessionId - 本端算出的对端会话 id
    * @param dir - 专属工作区目录
-   * @returns 实际手里这条对端会话 id
+   * @param idFile - 记会话 id 的小文件（放在工作区外，免得混进工作区文件列表）
+   * @returns 手里这条对端会话的 id 与它的 agent
    */
-  async function ensureRemoteSession(sessionId, dir) {
+  async function openRemoteSession(sessionId, dir, idFile) {
     const workspaces = ctx.get('workspaceController')
     const sessions = ctx.get('sessionController')
     if (workspaces === undefined || sessions === undefined) throw new Error('对端没有工作区 / 会话 API：remote_task 不可用')
-    const idFile = join(dir, '.remote-session-id')
-    let requested = sessionId
+    let saved = ''
     try {
-      const saved = readFileSync(idFile, 'utf8').trim()
-      if (saved !== '') requested = saved
-    } catch { /* 头一轮还没记过，就用本端算的 id 试 */ }
+      saved = readFileSync(idFile, 'utf8').trim()
+    } catch { /* 头一轮还没记过 */ }
+    if (saved !== '') {
+      const existing = await sessions.resolveAgent(saved)
+      if ('agent' in existing) return { sessionId: saved, agent: existing.agent }
+    }
     const { workspace } = await workspaces.create({ path: dir })
-    const created = await sessions.create({ sessionId: requested, workspaceId: workspace.workspaceId })
-    if (created.sessionId !== requested) writeFileSync(idFile, created.sessionId)
-    return created.sessionId
+    const created = await sessions.create({ sessionId: saved === '' ? sessionId : saved, workspaceId: workspace.workspaceId })
+    mkdirSync(dirname(idFile), { recursive: true })
+    writeFileSync(idFile, created.sessionId)
+    const resolved = await sessions.resolveAgent(created.sessionId)
+    if ('error' in resolved) throw new Error(`对端会话解析失败：${resolved.error.message}`)
+    return { sessionId: created.sessionId, agent: resolved.agent }
   }
 
   /** 本端上送的文件落在工作任务区里，返回落盘路径，prompt 里直接用这些**对端路径**。 */
@@ -3209,7 +3214,8 @@ export function apply(ctx, config = {}) {
     }
 
     const inbox = writeTaskFiles(dir, payload?.files)
-    const sid = await ensureRemoteSession(sessionId, dir)
+    const opened = await openRemoteSession(sessionId, dir, join(root, 'remote-peers', '.sessions', `${label}.id`))
+    const sid = opened.sessionId
 
     const taskId = `task-${randomBytes(6).toString('hex')}`
     const task = {
@@ -3223,10 +3229,7 @@ export function apply(ctx, config = {}) {
     const prompt = [String(payload?.prompt ?? '').trim(), inbox.note].filter((line) => line !== '').join('\n\n')
     const sessions = ctx.get('sessionController')
     if (sessions === undefined) throw new Error('对端没有会话 API：remote_task 不可用')
-    // 控制器自己持有 agent 的活引用；不要用 ctx.get('agents').get()，那条路看不到这里建出来的实例。
-    const resolved = await sessions.resolveAgent(sid)
-    if ('error' in resolved) throw new Error(`对端会话解析失败：${resolved.error.message}`)
-    const agent = resolved.agent
+    const agent = opened.agent
     await sessions.prompt({
       sessionId: sid, mode: 'queue', requestId: `remote-${taskId}`,
       content: [{ type: 'text', text: prompt }],
