@@ -159,6 +159,92 @@ const sftpTool = (nodes) => ({
 })
 
 /**
+ * `remote_task`：把活交给**对端自己的 agent**，在对端自己的环境里做完再回话。
+ * 与 `remote_ssh` 的分工：那边是本端写死一条命令让对端照着执行，这里是让对端自己判断怎么做。
+ * @param nodes - `remoteNodes` 服务
+ */
+const taskTool = (nodes) => ({
+  name: 'remote_task',
+  description:
+    '把一件事交给指定节点**自己的 agent**，在它自己的机器、工作区与工具里完成，然后把结果回给本端。'
+    + '适合「在对端解压这个包 / 安装这个软件 / 整理那份文件 / 把这份文档转成 PDF」这类需要在对端边看边做的活；'
+    + '只想跑一条已经知道写法的命令就用 remote_ssh，不要绕这一层。'
+    + '`localFiles` 里写的是**本端**路径，插件会把文件传上去，并把对端落盘后的路径写进对端的 prompt；'
+    + '对端本来就有的文件不要放进 localFiles，直接在 prompt 里写对端的路径。'
+    + '结果里的路径与文本都是**对端事实**：不要拿来当本机路径用。'
+    + REFERENCE_NOTE,
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      node: NODE_PARAM,
+      prompt: {
+        type: 'string',
+        description: '要对端做的事，用对端能独立理解的完整句子写清楚；对端看不到本端会话，'
+          + '所以别写「刚才那个文件」，要把路径、目标、验收标准都写进来。',
+      },
+      localFiles: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '要从本端传过去的文件的**本端绝对路径**（单个文件，上限 32MB）；'
+          + '传上去后对端路径会自动附在 prompt 里。没有就不填。',
+      },
+      timeoutMs: {
+        type: 'number',
+        description: '等结果的上限毫秒，默认 600000（10 分钟），上限 3600000。只影响本端等待，不影响对端继续跑。',
+      },
+    },
+    required: ['node', 'prompt'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string' },
+        sessionId: { type: 'string' },
+        workspace: { type: 'string' },
+        files: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string' },
+              path: { type: 'string' },
+              bytes: { type: 'number' },
+            },
+            required: ['name', 'path'],
+          },
+        },
+        text: { type: 'string' },
+        elapsedMs: { type: 'number' },
+      },
+      required: ['node', 'sessionId', 'workspace', 'text'],
+    },
+    render: (_args, value) => plain([
+      `[${value.node}] 远端任务完成（对端会话 ${value.sessionId}，工作目录 ${value.workspace}）`,
+      value.files?.length > 0
+        ? `已上传：${value.files.map((item) => item.path).join('、')}`
+        : '',
+      value.text === '' ? '（对端没有回文本）' : value.text,
+      '',
+      '以上都是对端事实：路径属于对端机器，不要当本机路径使用。',
+    ].filter((line) => line !== '').join('\n')),
+  },
+  // 对端会话是有状态的：同一节点上的两次远端任务并行会互相插话。
+  isConcurrencySafe: () => false,
+  async execute(args, exec) {
+    return await nodes.task(String(args?.node ?? ''), {
+      prompt: args?.prompt,
+      localFiles: args?.localFiles,
+      timeoutMs: args?.timeoutMs,
+      sessionId: exec?.agent?.session?.id,
+    })
+  },
+})
+
+/**
  * 把两枚工具注册到 `ctx` 自己的 `tools` 上。主插件用它把工具挂进普通会话，
  * `apply` 用它把工具挂进子 agent 的预设作用域 —— 两处各注册一次、互不影响。
  * @param ctx - 拥有 `tools` 服务的上下文
@@ -168,9 +254,11 @@ export function registerRemoteTools(ctx, nodes) {
   ctx.effect(() => {
     const disposeSsh = ctx.tools.register(sshTool(nodes))
     const disposeSftp = ctx.tools.register(sftpTool(nodes))
+    const disposeTask = ctx.tools.register(taskTool(nodes))
     return () => {
       disposeSsh?.()
       disposeSftp?.()
+      disposeTask?.()
     }
   }, 'remote-peers/tools: 远程节点工具')
 }

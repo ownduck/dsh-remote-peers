@@ -3057,6 +3057,225 @@ export function apply(ctx, config = {}) {
     return { closed: true }
   }
 
+  // ── 远端任务：把一件事交给**对端自己的 agent**，它在对端自己的环境里跑 ──────────
+  // 与 `remote_ssh` 的分工：那边是本端脑子指挥远端手；这里连脑子一起借，对端的模型、工作区、
+  // 工具全部参与。本端只看过程（旁路流式帧）与结果（终稿 + 会话），不认识对端的路径。
+  const remoteTasks = new Map() // taskId → 任务记录；只活在进程内
+  const remoteTaskOfSession = new Map() // 对端会话 id → 最近一次任务，用于把帧归到任务上
+  const remoteAgents = new Map() // 对端会话 id → { handle, timer }；空闲十分钟再 dispose
+
+  /** 合帧间隔：token 帧几十毫秒一个，攒一批再推，SSE 不至于把本端事件循环压住。 */
+  const TASK_FRAME_INTERVAL_MS = 50
+
+  /** 对端默认模型：没有就当场报出来，别静默跑一轮空 turn（P0 实测不传就是 error）。 */
+  function taskModelOptions() {
+    const selection = ctx.get('agentDefaultModel')?.currentSelection?.()
+    if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string') {
+      throw new Error('对端没有配置默认模型：先在对端客户端里选一个模型再重试')
+    }
+    return { provider: selection.provider, model: selection.model }
+  }
+
+  /** 本端机器在对端的身份：机器名(跨域VIP/局域网IP)，同时用作专属工作区目录名。 */
+  function selfWorkspaceLabel() {
+    const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
+    const lan = lanAddresses()[0] ?? ''
+    const where = [vip, lan].filter((item) => item !== '').join('/')
+    return where === '' ? hostname() : `${hostname()}(${where})`
+  }
+
+  /** 目录名要跨 Windows/Linux 都能落地。 */
+  function safeDirName(text) {
+    return String(text).replace(/[\\/:*?"<>|]/gu, '-').replace(/\s+/gu, ' ').trim().slice(0, 80) || 'remote'
+  }
+
+  /** 把一帧推给这条任务的订阅者；文本帧同时累积成终稿。 */
+  function taskEmit(task, frame) {
+    task.frames.push(frame)
+    if (frame.t === 'text') task.text += frame.d
+    task.outbox.push(frame)
+    if (task.flushTimer !== undefined) return
+    task.flushTimer = setTimeout(() => {
+      task.flushTimer = undefined
+      flushTask(task)
+    }, TASK_FRAME_INTERVAL_MS)
+    task.flushTimer.unref?.()
+  }
+
+  function flushTask(task) {
+    const batch = task.outbox.splice(0)
+    for (const send of task.subscribers) {
+      for (const item of batch) {
+        try { send(item) } catch { /* 单个订阅者断开不影响其它订阅者 */ }
+      }
+    }
+  }
+
+  /** 收尾：落结束帧、立即送出（不等合帧）、解除订阅。重复调用无副作用。 */
+  function taskEnd(task, reason) {
+    if (task.done === true) return
+    task.done = true
+    task.reason = reason
+    task.finishedAt = Date.now()
+    task.frames.push({ t: 'end', reason })
+    task.outbox.push({ t: 'end', reason })
+    if (task.flushTimer !== undefined) {
+      clearTimeout(task.flushTimer)
+      task.flushTimer = undefined
+    }
+    flushTask(task)
+    task.subscribers.clear()
+  }
+
+  /** 对端 agent 的流式帧：按会话找到正在跑的任务，只把文本增量推出去。 */
+  ctx.effect(() => {
+    const stop = ctx.on?.('agent/assistant-stream', ({ agent, frame }) => {
+      const task = remoteTasks.get(remoteTaskOfSession.get(String(agent?.id ?? '')) ?? '')
+      if (task === undefined || task.done === true) return
+      if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') taskEmit(task, { t: 'text', d: frame.chunk.text })
+    }, { global: true })
+    return () => stop?.()
+  }, 'remote-peers/task: 远端任务的流式帧')
+
+  /** 对端会话：内存里的活的先用，其次 resume，最后新建；新建必须带模型路由。 */
+  async function ensureRemoteAgent(sessionId, dir) {
+    const live = remoteAgents.get(sessionId)
+    if (live !== undefined) {
+      if (live.timer !== undefined) clearTimeout(live.timer)
+      live.timer = undefined
+      return live
+    }
+    const agents = ctx.get('agents')
+    if (agents === undefined) throw new Error('对端没有 agent 注册表：remote_task 不可用')
+    const agentOptions = taskModelOptions()
+    let handle
+    try {
+      handle = await agents.resume({ resumeSessionId: sessionId, agentOptions })
+    } catch {
+      handle = await agents.create({ sessionId, meta: { cwd: dir }, agentOptions })
+    }
+    const entry = { handle, timer: undefined }
+    remoteAgents.set(sessionId, entry)
+    return entry
+  }
+
+  /** 空闲十分钟就 dispose：不占对端常驻 agent，下一轮再 resume。 */
+  function scheduleIdleDispose(sessionId, entry) {
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => {
+      remoteAgents.delete(sessionId)
+      Promise.resolve(entry.handle.dispose()).catch(() => { /* 已经注销 */ })
+    }, 10 * 60 * 1000)
+    entry.timer.unref?.()
+  }
+
+  /** 本端上送的文件落在工作任务区里，返回落盘路径，prompt 里直接用这些**对端路径**。 */
+  function writeTaskFiles(dir, files) {
+    const list = Array.isArray(files) ? files : []
+    const saved = []
+    if (list.length === 0) return { files: saved, note: '' }
+    const stamp = new Date().toISOString().replace(/[-:.TZ]/gu, '').slice(0, 14)
+    const inbox = join(dir, 'inbox', stamp)
+    mkdirSync(inbox, { recursive: true })
+    for (const item of list) {
+      const name = basename(String(item?.name ?? '')) || `file-${saved.length + 1}`
+      const bytes = Buffer.from(String(item?.base64 ?? ''), 'base64')
+      if (bytes.length === 0) continue
+      const target = join(inbox, safeDirName(name))
+      writeFileSync(target, bytes)
+      saved.push({ name, path: target, bytes: bytes.length })
+    }
+    const note = saved.length === 0
+      ? ''
+      : `本端已经把这些文件传上来并落在本机，直接用下面的路径：\n${saved.map((item) => `- ${item.path}`).join('\n')}`
+    return { files: saved, note }
+  }
+
+  /**
+   * 开一条远端任务：建/复用对端会话 → 落文件 → followup 一轮。
+   * @param payload - `{ sessionId, workspaceName, prompt, files }`
+   * @returns 任务 id、对端会话 id、工作目录与落盘文件
+   */
+  async function peerTaskStart(payload) {
+    const sessionId = String(payload?.sessionId ?? '')
+    if (sessionId === '') throw new Error('task 需要 sessionId')
+    const registry = ctx.get('workspaceRegistry')
+    if (registry === undefined) throw new Error('对端没有工作区注册表：remote_task 不可用')
+    const root = workspaceDirsLocal()[0] ?? ''
+    if (root === '') throw new Error('对端没有已登记的工作区')
+
+    const label = safeDirName(payload?.workspaceName ?? selfWorkspaceLabel())
+    const dir = join(root, 'remote-peers', label)
+    mkdirSync(dir, { recursive: true })
+    await registry.create(dir, label)
+
+    // 结束半小时以上的任务记录没有回看价值，顺手清掉，避免进程内无限累积。
+    const pruneBefore = Date.now() - 30 * 60 * 1000
+    for (const [id, item] of remoteTasks) {
+      if (item.done === true && (item.finishedAt ?? item.startedAt) < pruneBefore) remoteTasks.delete(id)
+    }
+
+    const inbox = writeTaskFiles(dir, payload?.files)
+    const entry = await ensureRemoteAgent(sessionId, dir)
+
+    const taskId = `task-${randomBytes(6).toString('hex')}`
+    const task = {
+      taskId, sessionId, dir,
+      text: '', frames: [], outbox: [], subscribers: new Set(),
+      done: false, reason: null, startedAt: Date.now(), flushTimer: undefined,
+    }
+    remoteTasks.set(taskId, task)
+    remoteTaskOfSession.set(sessionId, taskId)
+
+    const prompt = [String(payload?.prompt ?? '').trim(), inbox.note].filter((line) => line !== '').join('\n\n')
+    entry.handle.agent.followup({
+      role: 'user',
+      id: `remote-${taskId}`,
+      content: [{ type: 'text', text: prompt }],
+      source: { kind: 'user' },
+    })
+    entry.handle.agent.whenIdle().then(
+      () => taskEnd(task, 'completed'),
+      (error) => {
+        taskEmit(task, { t: 'error', message: error instanceof Error ? error.message : String(error) })
+        taskEnd(task, 'error')
+      },
+    )
+    scheduleIdleDispose(sessionId, entry)
+    return { taskId, sessionId, dir, files: inbox.files }
+  }
+
+  /** 取消一条任务：断流不等于停止，停必须显式喊一声。 */
+  async function peerTaskCancel(taskId) {
+    const task = remoteTasks.get(taskId)
+    if (task === undefined) return { cancelled: false, reason: 'unknown-task' }
+    const entry = remoteAgents.get(task.sessionId)
+    if (entry !== undefined) await entry.handle.agent.cancel({})
+    taskEnd(task, 'cancelled')
+    return { cancelled: true }
+  }
+
+  /** 一条任务的 SSE：先回放已产出的帧，再跟实时帧。 */
+  function serveTaskStream(req, res, task) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.write(': remote-peers task stream open\n\n')
+    const send = (frame) => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(frame)}\n\n`)
+    }
+    for (const frame of task.frames) send(frame)
+    if (task.done === true) {
+      res.end()
+      return
+    }
+    task.subscribers.add(send)
+    req.on('close', () => { task.subscribers.delete(send) })
+  }
+
   // ── 给子 agent 用的执行面：`remote_ssh` / `remote_sftp` 两个工具的全部落点 ──────
   // 工具侧只拿到一个节点名字，会话复用、权限档、路径形态校验都走面板同一套实现，
   // 免得两处各写一份、对端行为还不一致。
@@ -3185,6 +3404,64 @@ export function apply(ctx, config = {}) {
       invalidateSftpDir(sessionId, sftpParentOf(target))
       return { node: nodeLabelOf(peer), path: target, realPath, done: true }
     },
+    /**
+     * 把一件活交给对端自己的 agent，在对端自己的环境里做完再回话。
+     * 本端只负责发起、等结果；过程帧另走 SSE，结果里带对端会话与工作目录。
+     * @param key - 节点名、机器名或节点 id
+     * @param options - `{ prompt, localFiles, sessionId, timeoutMs }`
+     */
+    async task(key, options) {
+      const peer = nodeOf(key)
+      if (peerModeOff(peer)) {
+        throw new Error(modeOfPeer(peer) === 'gateway' ? '跨域网关未启用，这个节点暂不可访问' : '局域网连接方式未启用，这个节点暂不可访问')
+      }
+      const localSessionId = String(options?.sessionId ?? '')
+      if (localSessionId === '') throw new Error('缺少本端会话 id：remote_task 只能从会话里调用')
+      const prompt = String(options?.prompt ?? '').trim()
+      if (prompt === '') throw new Error('prompt 不能为空：把要交给对端做的事写清楚')
+      const timeoutMs = Math.min(Math.max(Number(options?.timeoutMs ?? 600000) || 600000), 3600000)
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), timeoutMs)
+      const startedAt = Date.now()
+      try {
+        const started = await peerJson(peer, '/remote-peers/task', {
+          sessionId: remoteSessionIdOf(peer.id, localSessionId),
+          workspaceName: selfWorkspaceLabel(),
+          prompt,
+          files: taskFilesOf(options?.localFiles),
+        }, abort.signal)
+        if (typeof started?.error === 'string') throw new Error(started.error)
+        const text = await readTaskStream(peer, String(started.taskId ?? ''), abort.signal)
+        return {
+          node: nodeLabelOf(peer),
+          sessionId: started.sessionId,
+          workspace: started.dir,
+          files: started.files ?? [],
+          text,
+          elapsedMs: Date.now() - startedAt,
+        }
+      } catch (error) {
+        if (abort.signal.aborted) throw new Error(`远端任务超时（${timeoutMs} ms）：对端还在跑，结果没等到`)
+        throw error
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+  }
+
+  /** 本端文件 → base64 上送：单文件 32MB 上限，够传压缩包，不至于把内存打爆。 */
+  function taskFilesOf(localFiles) {
+    const list = Array.isArray(localFiles) ? localFiles : []
+    const files = []
+    for (const item of list) {
+      const source = resolve(String(item ?? ''))
+      if (!existsSync(source)) throw new Error(`本机没有这个文件：${source}`)
+      const stats = statSync(source)
+      if (stats.isDirectory()) throw new Error(`localFiles 只收单个文件：${source}`)
+      if (stats.size > 32 * 1024 * 1024) throw new Error(`超过 32MB 的文件请先用 remote_sftp 传到对端：${source}`)
+      files.push({ name: basename(source), base64: readFileSync(source).toString('base64') })
+    }
+    return files
   }
 
   try {
@@ -4176,6 +4453,64 @@ function peerHeaders(peerEntry) {
   return { [TOKEN_HEADER]: peerEntry.token }
 }
 
+/** 对端插件自己的 JSON 端点（`/remote-peers/...`），令牌与 hello 同源。 */
+async function peerJson(peerEntry, path, body, signal) {
+  const response = await fetch(`http://${peerEntry.host}:${peerEntry.port}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json; charset=utf-8', ...peerHeaders(peerEntry) },
+    body: JSON.stringify(body ?? {}),
+    signal,
+  })
+  if (response.status === 401) throw new Error('对端拒绝了共享密钥')
+  const text = await response.text()
+  if (!response.ok) throw new Error(`对端返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 200)}`}`)
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`对端响应不是 JSON：${text.slice(0, 200)}`)
+  }
+}
+
+/** 对端会话 id：本端 peerId 与本端会话 id 的稳定摘要，同一本端会话永远命中对端同一会话。 */
+function remoteSessionIdOf(peerId, sessionId) {
+  return `rp-${createHash('sha256').update(`${peerId}|${sessionId}`).digest('hex').slice(0, 16)}`
+}
+
+/** 消费对端任务的 SSE：文本增量拼成终稿，`end` 或 `error` 收手。 */
+async function readTaskStream(peerEntry, taskId, signal) {
+  const url = `http://${peerEntry.host}:${peerEntry.port}/remote-peers/task/stream?taskId=${encodeURIComponent(taskId)}`
+  const response = await fetch(url, { headers: { ...peerHeaders(peerEntry), accept: 'text/event-stream' }, signal })
+  if (!response.ok) throw new Error(`对端返回 ${response.status}`)
+  if (response.body === null) throw new Error('对端没有回流')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let text = ''
+  while (true) {
+    const chunk = await reader.read()
+    if (chunk.done === true) break
+    buffer += decoder.decode(chunk.value, { stream: true })
+    let at = buffer.indexOf('\n\n')
+    while (at !== -1) {
+      const block = buffer.slice(0, at)
+      buffer = buffer.slice(at + 2)
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('data: ')) continue
+        let frame
+        try { frame = JSON.parse(line.slice(6)) } catch { continue }
+        if (frame.t === 'text') text += frame.d
+        if (frame.t === 'error') throw new Error(`对端任务失败：${frame.message}`)
+        if (frame.t === 'end') {
+          await reader.cancel().catch(() => { /* 已经结束，取消失败不影响终稿 */ })
+          return text
+        }
+      }
+      at = buffer.indexOf('\n\n')
+    }
+  }
+  return text
+}
+
 /**
  * 对端 `GET <upstreamPath>?…` 的直通路由：查 peer → 组查询串 → 带令牌转发 → 回写指定响应头。
  * `paramsOf(url)` 返回要转发的查询参数，或返回一段文案表示参数不合法（回 400）。
@@ -4826,6 +5161,48 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         sessionDirs: sessionRootsLocal(sessionId),
         platform: process.platform,
       }))
+      return
+    }
+
+    /* 远端任务：本端把活交给对端 agent，对端在自己的工作区里跑。三条路由各自独立，
+       流与任务分开 —— 断流不代表任务停了，停要走 cancel。 */
+    if (url.pathname === '/remote-peers/task' && method === 'POST') {
+      let payload
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch {
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('invalid payload')
+        return
+      }
+      const answer = await peerTaskStart(payload).then(
+        (result) => ({ type: 'remote-peers/task', ...result }),
+        (error) => ({ type: 'remote-peers/task', error: String(error?.message ?? error) }),
+      )
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(answer))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/task/stream' && method === 'GET') {
+      const task = remoteTasks.get(url.searchParams.get('taskId') ?? '')
+      if (task === undefined) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('unknown task')
+        return
+      }
+      serveTaskStream(req, res, task)
+      return
+    }
+
+    if (url.pathname === '/remote-peers/task/cancel' && method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch { /* 空体按未知任务处理，下面会回 cancelled:false */ }
+      const result = await peerTaskCancel(String(payload?.taskId ?? ''))
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/task-cancel', ...result }))
       return
     }
 

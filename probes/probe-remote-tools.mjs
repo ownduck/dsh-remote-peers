@@ -13,6 +13,7 @@ const answers = {
   mkdir: { node: 'nvidia', path: 'C:\\x', done: true },
   rename: { node: 'nvidia', from: 'C:\\x', to: 'C:\\y', done: true },
   remove: { node: 'nvidia', path: 'C:\\x', done: true },
+  task: { node: 'nvidia', sessionId: 'rp-abc', workspace: 'C:\\Users\\x\\Documents\\vertax-work\\default-workspace\\remote-peers\\wuxiao(10.126.126.1)', files: [], text: '好了', elapsedMs: 20 },
 }
 
 const nodes = {}
@@ -39,7 +40,7 @@ const ctx = {
 check('入口名是 preset 里引用的那一行', name === 'remote-peers-tools')
 check('依赖 tools + remoteNodes', inject.includes('tools') && inject.includes('remoteNodes'))
 apply(ctx)
-equal('注册两枚工具', registered.map((tool) => tool.name).join('、'), 'remote_ssh、remote_sftp')
+equal('注册三枚工具', registered.map((tool) => tool.name).join('、'), 'remote_ssh、remote_sftp、remote_task')
 
 const ssh = registered.find((tool) => tool.name === 'remote_ssh')
 const sftp = registered.find((tool) => tool.name === 'remote_sftp')
@@ -86,5 +87,18 @@ try {
   missing = String(error?.message ?? error)
 }
 check('remoteNodes 缺失时拒绝加载这一行', missing.includes('remoteNodes'))
+
+const task = registered.find((tool) => tool.name === 'remote_task')
+check('task 必填 node + prompt', task?.parameters?.required?.join('+') === 'node+prompt')
+check('task 只收本端文件路径（localFiles）', (task?.parameters?.properties?.localFiles?.items?.type ?? '') === 'string')
+const taskResult = await task.execute(
+  { node: 'nvidia', prompt: '把这个包解压到桌面', localFiles: ['C:\\a.zip'], timeoutMs: 300000 },
+  { agent: { session: { id: 'session-x' } } },
+)
+equal('task 调到 remoteNodes.task', calls.at(-1)?.key, 'task')
+equal('task 带上本端会话 id', calls.at(-1)?.args?.[1]?.sessionId, 'session-x')
+equal('task 把 prompt 与文件原样递下去', JSON.stringify([calls.at(-1)?.args?.[1]?.prompt, calls.at(-1)?.args?.[1]?.localFiles]), JSON.stringify(['把这个包解压到桌面', ['C:\\a.zip']]))
+check('task 渲染写明对端事实', task.output.render({}, taskResult).map((part) => part.text).join('').includes('对端事实'))
+check('task 不与同节点的其它任务并行', task.isConcurrencySafe({}) === false)
 
 finish()
