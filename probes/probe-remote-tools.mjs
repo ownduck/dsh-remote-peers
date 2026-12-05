@@ -144,4 +144,12 @@ check('删除记录走 record/delete', client.includes("call('sync/record/delete
 check('首同步两种单向覆盖要打确认串', client.includes("'覆盖对端'") && client.includes("'覆盖本端'"))
 check('对端目录用访问弹窗浏览', client.includes("call('ssh/sftpList'") && client.includes('选择这个目录'))
 
+// 添加同步弹窗：节点按「备注(机器名)」、本机目录走系统选择器、对端选择器带盘符/地址栏/面包屑。
+check('添加同步是弹窗', client.includes('renderSyncFormDialog()') && client.includes("dialogHead(null, '添加同步'"))
+check('节点下拉用备注(机器名)', client.includes('peerHeaderLabel(peer)'))
+check('本机目录用系统目录选择器', client.includes("ctx.get('remote.directoryPicker')") && client.includes('pickDirectory: pickLocalDirectory'))
+check('对端选择器有盘符、地址栏与面包屑', client.includes('syncPicker.drives.length') && client.includes('输入绝对路径，回车跳转') && client.includes('crumbButton'))
+check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
+check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
+
 finish()

@@ -1315,6 +1315,8 @@ const markdownLabels = {
       }, [copyToast])
 
       const call = injected.api.call
+      /** 本机系统目录选择器：桌面宿主提供的 native picker，选目录时用它。 */
+      const pickDirectory = injected.api.pickDirectory
       /** 网关密钥的最新值：SSE 请求头要用它，闭包里可能拿到旧 state。 */
       const tokenRef = useRef('')
       /**
@@ -3499,6 +3501,8 @@ const markdownLabels = {
       const [syncFirst, setSyncFirst] = useState(null)
       /** 忽略列表编辑弹窗：`{ record, lines }`。 */
       const [syncIgnore, setSyncIgnore] = useState(null)
+      /** 添加完的「现在开始同步吗」：`{ record }`。 */
+      const [syncStartAsk, setSyncStartAsk] = useState(null)
 
       /** 读一次同步面板快照：总开关、记录、folder 状态、最近文件。 */
       const loadSync = useCallback(async () => {
@@ -3528,7 +3532,7 @@ const markdownLabels = {
         }
       }
 
-      /** 写一条记录：uuid 留空由本端生成，另一端照抄。 */
+      /** 写一条记录：uuid 留空由本端生成，另一端照抄；两端的开关默认都关，由用户自己开。 */
       async function createSyncRecord(form, mode) {
         const next = await syncAct('create', () => call('sync/record/upsert', {
           record: {
@@ -3536,15 +3540,18 @@ const markdownLabels = {
             peerId: form.peerId,
             localPath: form.localPath.trim(),
             peerPath: form.peerPath.trim(),
-            enabledLocal: true,
-            enabledRemote: true,
+            enabledLocal: false,
+            enabledRemote: false,
             mode,
           },
         }))
         if (next === undefined) return
+        const added = (Array.isArray(next.records) ? next.records : []).find((record) =>
+          record.peerId === form.peerId && record.localPath === form.localPath.trim() && record.peerPath === form.peerPath.trim())
         setSyncForm(null)
         setSyncFirst(null)
-        notice('同步记录已添加，另一端也会出现同一条', true)
+        notice('同步已添加；两端开关都还关着', true)
+        if (added !== undefined) setSyncStartAsk({ record: added })
       }
 
       /** 提交表单：先探两边目录，都非空才需要让用户选口径（默认合并）。 */
@@ -3552,13 +3559,13 @@ const markdownLabels = {
         const form = syncForm
         if (form === null || syncBusy !== '') return
         if (form.peerId === '' || form.localPath.trim() === '' || form.peerPath.trim() === '') {
-          setSyncForm({ ...form, error: '节点、本端目录、对端目录都要填' })
+          setSyncForm({ ...form, error: '节点、本机目录、对端目录都要填' })
           return
         }
         setSyncBusy('probe')
         try {
           const local = await call('sync/probe', { path: form.localPath.trim() })
-          if (typeof local?.error === 'string') throw new Error(`本端目录：${local.error}`)
+          if (typeof local?.error === 'string') throw new Error(`本机目录：${local.error}`)
           const remote = await call('sync/probe', { peerId: form.peerId, path: form.peerPath.trim() })
           if (typeof remote?.error === 'string') throw new Error(`对端目录：${remote.error}`)
           if (local.empty === false && remote.empty === false) {
@@ -3577,24 +3584,41 @@ const markdownLabels = {
       async function openSyncPicker() {
         const form = syncForm
         if (form === null || form.peerId === '' || syncPicker !== null) return
-        setSyncPicker({ sessionId: '', path: '', entries: [], loading: true, error: '' })
+        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], loading: true, error: '' })
         try {
           const session = await call('ssh/connect', { id: form.peerId })
           const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
-          await pickerLoad(session.sessionId, roots.home !== '' ? roots.home : (roots.defaultDir ?? ''))
+          const start = form.peerPath.trim() !== '' ? form.peerPath.trim() : (roots.home !== '' ? roots.home : '')
+          await pickerLoad(session.sessionId, start, true)
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
       }
-      async function pickerLoad(sessionId, path) {
-        setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '' }))
+      /**
+       * 读一层目录。根（`/`）那一次顺便把盘符收上来：Windows 的盘在 SFTP 里就是根下的 `C:`。
+       * @param sessionId - 连接 id
+       * @param path - 目标目录（绝对路径，`\` 与 `/` 都认）
+       * @param withDrives - 这一跑要不要同时更新盘符条
+       */
+      async function pickerLoad(sessionId, path, withDrives) {
+        const target = String(path ?? '').replace(/\\/gu, '/').trim()
+        setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
-          const list = await call('ssh/sftpList', { sessionId, path, limit: 2000 })
+          const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
+          let drives = []
+          if (withDrives === true) {
+            const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
+            drives = (Array.isArray(root?.entries) ? root.entries : [])
+              .filter((entry) => entry.directory === true && /^[A-Za-z]:$/u.test(String(entry.name ?? '')))
+              .map((entry) => String(entry.name))
+          }
           setSyncPicker((previous) => (previous === null ? previous : {
             ...previous,
             loading: false,
             path: list.path,
+            input: list.path,
             entries: (Array.isArray(list.entries) ? list.entries : []).filter((entry) => entry.directory === true),
+            drives: withDrives === true ? drives : previous.drives,
             error: '',
           }))
         } catch (failure) {
@@ -3633,7 +3657,7 @@ const markdownLabels = {
             : { text: '未开启', color: T.ter }
         const peerLabel = (id) => {
           const peer = peers.find((item) => item.id === id)
-          return peer === undefined ? '（已移除的节点）' : (peer.name === '' ? peer.host : peer.name)
+          return peer === undefined ? '（已移除的节点）' : peerHeaderLabel(peer)
         }
         const records = (Array.isArray(status?.records) ? status.records : []).filter((record) => typeof record?.uuid === 'string')
 
@@ -3674,7 +3698,7 @@ const markdownLabels = {
             : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
-                  h('th', { style: styles.th }, '本端目录'),
+                  h('th', { style: styles.th }, '本机目录'),
                   h('th', { style: styles.th }, '对端目录'),
                   h('th', { style: styles.th }, '状态'),
                   h('th', { style: styles.th }, ''),
@@ -3720,61 +3744,105 @@ const markdownLabels = {
                   style: { ...styles.mono, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
                   title: item.path,
                 }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`))),
-
-          renderSyncForm(),
         )
       }
 
-      /** 新建记录表单：节点下拉 + 两端绝对路径；对端目录用弹窗浏览。 */
-      function renderSyncForm() {
+      /** 「添加同步」弹窗：节点（备注(机器名)）+ 本机目录（系统选择器）+ 对端目录（资源管理器式浏览）。 */
+      function renderSyncFormDialog() {
         if (syncForm === null) return null
         const busyProbing = syncBusy === 'probe'
-        return h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', { style: styles.row },
-            h('span', { style: styles.muted }, '节点'),
-            h('select', {
-              style: { ...styles.input, flex: '0 0 200px' },
-              value: syncForm.peerId,
-              onChange: (event) => setSyncForm({ ...syncForm, peerId: event.target.value, error: '' }),
-            },
-              h('option', { value: '' }, '选择节点'),
-              shownPeers.map((peer) => h('option', { key: peer.id, value: peer.id }, peer.name === '' ? peer.host : peer.name)),
+        const busyPicking = syncBusy === 'pick'
+        const close = () => setSyncForm(null)
+        const row = (label, ...children) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 } },
+          h('span', { style: { ...styles.muted, width: 76, flexShrink: 0 } }, label),
+          ...children,
+        )
+        return dialogShell(close, 620,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '添加同步', close),
+            h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.gatewayHint }, '同步的是目录本身，递归带上里面全部内容；忽略列表里的东西不搬。两端的开关默认都关，添加完再决定什么时候开始。'),
+              row('节点',
+                h('select', {
+                  style: { ...styles.input, flex: 1 },
+                  value: syncForm.peerId,
+                  onChange: (event) => setSyncForm({ ...syncForm, peerId: event.target.value, error: '' }),
+                },
+                  h('option', { value: '' }, '选择节点'),
+                  shownPeers.map((peer) => h('option', { key: peer.id, value: peer.id }, peerHeaderLabel(peer))),
+                ),
+              ),
+              row('本机目录',
+                h('input', {
+                  style: { ...styles.input, flex: 1, minWidth: 0 },
+                  value: syncForm.localPath,
+                  placeholder: '点「选择」打开系统目录选择器，也可以直接填绝对路径',
+                  onChange: (event) => setSyncForm({ ...syncForm, localPath: event.target.value, error: '' }),
+                }),
+                h('button', {
+                  style: busyPicking ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+                  disabled: busyPicking,
+                  onClick: () => {
+                    setSyncBusy('pick')
+                    void pickDirectory()
+                      .then((picked) => {
+                        if (picked !== '') setSyncForm((previous) => (previous === null ? previous : { ...previous, localPath: picked, error: '' }))
+                      })
+                      .catch((failure) => setSyncForm((previous) => (previous === null ? previous : { ...previous, error: errorText(failure) })))
+                      .finally(() => setSyncBusy(''))
+                  },
+                }, busyPicking ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '选择中') : '选择'),
+              ),
+              row('对端目录',
+                h('input', {
+                  style: { ...styles.input, flex: 1, minWidth: 0 },
+                  value: syncForm.peerPath,
+                  placeholder: '点「浏览」在对端挑目录，也可以直接填绝对路径',
+                  onChange: (event) => setSyncForm({ ...syncForm, peerPath: event.target.value, error: '' }),
+                }),
+                h('button', {
+                  style: syncForm.peerId === '' ? { ...styles.button, opacity: 0.6 } : styles.button,
+                  disabled: syncForm.peerId === '',
+                  title: syncForm.peerId === '' ? '先选节点' : '浏览对端目录',
+                  onClick: () => void openSyncPicker(),
+                }, '浏览'),
+              ),
+              syncForm.error === '' ? null : h('div', { style: { ...styles.error, marginTop: 10 } }, syncForm.error),
             ),
           ),
-          h('div', { style: styles.row },
-            h('span', { style: styles.muted }, '本端目录'),
-            h('input', {
-              style: { ...styles.input, flex: '1 1 320px' },
-              value: syncForm.localPath,
-              placeholder: '本机绝对路径，如 D:\\work\\proj',
-              onChange: (event) => setSyncForm({ ...syncForm, localPath: event.target.value, error: '' }),
-            }),
-          ),
-          h('div', { style: styles.row },
-            h('span', { style: styles.muted }, '对端目录'),
-            h('input', {
-              style: { ...styles.input, flex: '1 1 320px' },
-              value: syncForm.peerPath,
-              placeholder: '对端绝对路径，如 C:\\Users\\Administrator\\Documents',
-              onChange: (event) => setSyncForm({ ...syncForm, peerPath: event.target.value, error: '' }),
-            }),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
             h('button', {
-              style: syncForm.peerId === '' ? { ...styles.button, opacity: 0.7 } : styles.button,
-              disabled: syncForm.peerId === '',
-              onClick: () => void openSyncPicker(),
-            }, '浏览'),
-          ),
-          syncForm.error === '' ? null : h('div', { style: styles.error }, syncForm.error),
-          h('div', { style: styles.row },
-            h('div', { style: { flex: 1 } }),
-            h('button', { style: styles.button, onClick: () => setSyncForm(null) }, '取消'),
-            h('button', {
-              style: busyProbing ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
+              style: busyProbing ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
               disabled: busyProbing,
               onClick: () => void submitSyncForm(),
             }, busyProbing ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '检查中') : '添加'),
+          ))
+      }
+
+      /** 添加完立刻问一句：现在就开始同步吗（默认高亮「启用」）。 */
+      function renderSyncStartAsk() {
+        if (syncStartAsk === null) return null
+        const record = syncStartAsk.record
+        const close = () => setSyncStartAsk(null)
+        return dialogShell(close, 480,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '现在开始同步吗', close),
+            h('div', { style: styles.permDialogBody },
+              h('p', { style: { margin: 0 } }, `「${record.localPath}」↔「${record.peerPath}」已添加，两端的开关都还关着。`),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '现在只会打开本机这一端；对端也要在它的面板里把这条件打开，两边都开才会真的开始传。'),
+            ),
           ),
-        )
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '稍后'),
+            h('button', {
+              style: styles.permConfirm,
+              onClick: () => {
+                close()
+                void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', { record: { ...record, enabledLocal: true } }))
+              },
+            }, '启用'),
+          ))
       }
 
       /** 首同步确认：两边都有东西时才问口径；两种单向覆盖要求把词打全。 */
@@ -3840,14 +3908,24 @@ const markdownLabels = {
           ))
       }
 
-      /** 对端目录浏览弹窗：只列目录，点「选择这个目录」才回填。 */
+      /** 对端目录浏览弹窗：按资源管理器来——盘符条、地址栏、面包屑、目录列表。 */
       function renderSyncPicker() {
         if (syncPicker === null) return null
         const close = () => void closeSyncPicker()
+        const go = (path) => void pickerLoad(syncPicker.sessionId, path)
+        const crumbs = syncPicker.path === '/' ? [] : absoluteCrumbStackOf(syncPicker.path)
+        const crumbButton = (label, target, key) => h('button', {
+          key,
+          style: { border: 'none', background: 'transparent', cursor: 'pointer', padding: '2px 4px', borderRadius: 4, color: T.pri, font: 'inherit' },
+          title: target,
+          onClick: () => go(target),
+        }, label)
         const entryRow = (entry) => h('button', {
           key: entry.path,
           style: {
-            display: 'block',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
             width: '100%',
             textAlign: 'left',
             padding: '6px 8px',
@@ -3859,28 +3937,56 @@ const markdownLabels = {
             font: 'inherit',
           },
           title: entry.path,
-          onClick: () => void pickerLoad(syncPicker.sessionId, entry.path),
-        }, entry.name)
-        return dialogShell(close, 560,
+          onDoubleClick: () => go(entry.path),
+          onClick: () => go(entry.path),
+        }, folderGlyph(14), entry.name)
+        return dialogShell(close, 680,
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '选择对端目录', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: { ...styles.row, gap: 8 } },
+              syncPicker.drives.length === 0
+                ? null
+                : h('div', { style: { ...styles.row, gap: 6, flexWrap: 'wrap' } },
+                    syncPicker.drives.map((drive) => h('button', {
+                      key: drive,
+                      style: drive === syncPicker.path.replace(/\/$/u, '') ? styles.segOn : styles.segOff,
+                      onClick: () => go(`${drive}/`),
+                    }, drive)),
+                  ),
+              h('div', { style: { ...styles.row, gap: 8, marginTop: 8, flexWrap: 'nowrap' } },
                 h('button', {
                   style: styles.button,
-                  disabled: syncPicker.path === '',
-                  onClick: () => void pickerLoad(syncPicker.sessionId, syncPicker.path.replace(/[\\/][^\\/]*$/u, '') || syncPicker.path),
+                  disabled: syncPicker.path === '' || syncPicker.path === '/',
+                  onClick: () => go(syncPicker.path.replace(/[\\/][^\\/]*$/u, '') || '/'),
                 }, '上一级'),
-                h('span', { style: { ...styles.mono, flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, syncPicker.path === '' ? '读取中…' : syncPicker.path),
+                h('input', {
+                  style: { ...styles.input, flex: 1, minWidth: 0 },
+                  value: syncPicker.input,
+                  placeholder: '输入绝对路径，回车跳转',
+                  onChange: (event) => setSyncPicker({ ...syncPicker, input: event.target.value }),
+                  onKeyDown: (event) => {
+                    if (event.key !== 'Enter') return
+                    event.preventDefault()
+                    const target = syncPicker.input.trim()
+                    if (target !== '') go(target)
+                  },
+                }),
               ),
-              syncPicker.error === '' ? null : h('div', { style: styles.error }, syncPicker.error),
-              h('div', { style: { maxHeight: 300, overflowY: 'auto', marginTop: 8, border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 6 } },
+              h('div', { style: { ...styles.row, gap: 0, marginTop: 8, flexWrap: 'wrap', fontSize: 12 } },
+                crumbButton('根', '/', 'root'),
+                crumbs.map((crumb, index) => h('span', { key: crumb.target, style: { display: 'inline-flex', alignItems: 'center' } },
+                  h('span', { style: { ...styles.muted, padding: '0 2px' } }, '/'),
+                  crumbButton(crumb.label, crumb.target, `c${index}`)),
+                ),
+              ),
+              syncPicker.error === '' ? null : h('div', { style: { ...styles.error, marginTop: 8 } }, syncPicker.error),
+              h('div', { style: { maxHeight: 320, overflowY: 'auto', marginTop: 8, border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 6 } },
                 syncPicker.loading
                   ? h('div', { style: { ...styles.muted, padding: 10 } }, h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '读取中…'))
                   : syncPicker.entries.length === 0
                     ? h('div', { style: { ...styles.muted, padding: 10 } }, '这里没有子目录')
                     : syncPicker.entries.map(entryRow)),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：范围由对端「远程访问」的权限档决定。'),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：范围由对端「远程访问」的权限档决定。点目录直接进入。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
@@ -4007,6 +4113,8 @@ const markdownLabels = {
         isFocused ? null : renderConnectionModes(),
         isFocused ? null : renderSshCard(),
         isFocused ? null : renderSyncCard(),
+        renderSyncFormDialog(),
+        renderSyncStartAsk(),
         renderSyncPicker(),
         renderSyncFirstAsk(),
         renderSyncIgnoreDialog(),
@@ -10688,7 +10796,24 @@ const markdownLabels = {
       /** 主体的导航服务：回到节点列表时把主面板选中改回「远程端」，否则高亮还留在刚才那个节点行上。 */
       layoutGetter = () => ctx.get('layout') ?? null
       layoutPort = layoutGetter()
+      /**
+       * 本机系统的目录选择器：桌面宿主自带原生选择器（`remote.directoryPicker.pick`），
+       * 拿不到就说一声，不退回自绘面板（自绘只给对端用）。
+       * @returns 选中的绝对路径；取消或不可用时为空串
+       */
+      async function pickLocalDirectory() {
+        const picker = ctx.get('remote.directoryPicker')
+        if (picker === undefined || typeof picker?.pick !== 'function') throw new Error('当前环境没有系统目录选择器，直接填绝对路径')
+        const picked = await picker.pick()
+        return typeof picked === 'string' ? picked : ''
+      }
+
       const api = {
+        /**
+         * 本机系统的目录选择器：桌面宿主自带原生选择器（`remote.directoryPicker.pick`）。
+         * @returns 选中的绝对路径；取消时为空串
+         */
+        pickDirectory: pickLocalDirectory,
         async call(endpoint, payload) {
           const connection = ctx.get('connection')
           if (connection === undefined) throw new Error('连接尚未就绪，请稍后重试')
