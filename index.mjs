@@ -395,6 +395,25 @@ export function apply(ctx, config = {}) {
           return ok({ peers })
         case 'pin/list':
           return ok({ pinned })
+        case 'task/live': {
+          // 会话里的任务卡按节点取最近一次任务的实时状态；任务表在内存里，进程重启就没了。
+          const node = typeof payload?.node === 'string' ? payload.node.trim() : ''
+          const tasks = [...liveTaskOfPeer.values()]
+            .filter((item) => node === '' || item.node === node)
+            .map((item) => ({
+              node: item.node,
+              peerId: item.peerId,
+              taskId: item.taskId ?? '',
+              workspace: item.workspace ?? '',
+              text: item.text,
+              startedAt: item.startedAt,
+              elapsedMs: Date.now() - item.startedAt,
+              done: item.done,
+              reason: item.reason,
+              ...(item.error === undefined ? {} : { error: item.error }),
+            }))
+          return ok({ tasks })
+        }
         case 'pin/set': {
           const id = typeof payload?.id === 'string' ? payload.id : ''
           if (id === '') return fail('remote-peers/bad-request', '需要 id')
@@ -3327,6 +3346,9 @@ export function apply(ctx, config = {}) {
     return home
   }
 
+  /** 每个节点最近一次远端任务的实时状态：会话里那张任务卡按它渲染过程，任务一结束就地显示终稿。 */
+  const liveTaskOfPeer = new Map()
+
   const remoteNodeApi = {
     list: () => peers.map((item) => ({ id: item.id, name: nodeLabelOf(item), machine: String(item?.name ?? '') })),
     /** 一条命令；`timeoutMs` 缺省 10 秒，和面板的保活命令一致。 */
@@ -3424,6 +3446,8 @@ export function apply(ctx, config = {}) {
       const startedAt = Date.now()
       const rpId = remoteSessionIdOf(peer.id, localSessionId)
       const known = readPeerSessionId(peer.id, rpId)
+      const live = { node: nodeLabelOf(peer), peerId: peer.id, text: '', startedAt, done: false, reason: '' }
+      liveTaskOfPeer.set(peer.id, live)
       try {
         const started = await peerJson(peer, '/remote-peers/task', {
           sessionId: rpId,
@@ -3433,9 +3457,13 @@ export function apply(ctx, config = {}) {
           files: taskFilesOf(options?.localFiles),
         }, abort.signal)
         if (typeof started?.error === 'string') throw new Error(started.error)
+        live.taskId = String(started?.taskId ?? '')
+        live.workspace = String(started?.dir ?? '')
         const peerSessionId = String(started?.sessionId ?? '')
         if (peerSessionId !== '') writePeerSessionId(peer.id, rpId, peerSessionId)
-        const text = await readTaskStream(peer, String(started.taskId ?? ''), abort.signal)
+        const text = await readTaskStream(peer, live.taskId, abort.signal, (delta) => { live.text += delta })
+        live.done = true
+        live.reason = 'completed'
         return {
           node: nodeLabelOf(peer),
           sessionId: started.sessionId,
@@ -3445,9 +3473,11 @@ export function apply(ctx, config = {}) {
           elapsedMs: Date.now() - startedAt,
         }
       } catch (error) {
-        if (abort.signal.aborted) throw new Error(`远端任务超时（${timeoutMs} ms）：对端还在跑，结果没等到`)
+        live.reason = 'error'
+        live.error = error instanceof Error ? error.message : String(error)
         throw error
       } finally {
+        live.done = true
         clearTimeout(timer)
       }
     },
@@ -4505,8 +4535,8 @@ function remoteSessionIdOf(peerId, sessionId) {
   return `rp-${createHash('sha256').update(`${peerId}|${sessionId}`).digest('hex').slice(0, 16)}`
 }
 
-/** 消费对端任务的 SSE：文本增量拼成终稿，`end` 或 `error` 收手。 */
-async function readTaskStream(peerEntry, taskId, signal) {
+/** 消费对端任务的 SSE：文本增量拼成终稿，`end` 或 `error` 收手；每来一段文本调一次 `onText`。 */
+async function readTaskStream(peerEntry, taskId, signal, onText) {
   const url = `http://${peerEntry.host}:${peerEntry.port}/remote-peers/task/stream?taskId=${encodeURIComponent(taskId)}`
   const response = await fetch(url, { headers: { ...peerHeaders(peerEntry), accept: 'text/event-stream' }, signal })
   if (!response.ok) throw new Error(`对端返回 ${response.status}`)
@@ -4527,7 +4557,10 @@ async function readTaskStream(peerEntry, taskId, signal) {
         if (!line.startsWith('data: ')) continue
         let frame
         try { frame = JSON.parse(line.slice(6)) } catch { continue }
-        if (frame.t === 'text') text += frame.d
+        if (frame.t === 'text') {
+          text += frame.d
+          onText?.(frame.d)
+        }
         if (frame.t === 'error') throw new Error(`对端任务失败：${frame.message}`)
         if (frame.t === 'end') {
           await reader.cancel().catch(() => { /* 已经结束，取消失败不影响终稿 */ })

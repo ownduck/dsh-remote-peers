@@ -103,7 +103,7 @@ equal('task 带上本端会话 id', calls.at(-1)?.args?.[1]?.sessionId, 'session
 equal('task 把 prompt 与文件原样递下去', JSON.stringify([calls.at(-1)?.args?.[1]?.prompt, calls.at(-1)?.args?.[1]?.localFiles]), JSON.stringify(['把这个包解压到桌面', ['C:\\a.zip']]))
 check('task 渲染写明对端事实', task.output.render({}, taskResult).map((part) => part.text).join('').includes('对端事实'))
 check('task 描述里写明小事该用 remote_ssh', String(task.description).includes('用 remote_ssh 更快'))
-check('task 描述里写明它是阻塞的', String(task.description).includes('它是阻塞的'))
+check('task 描述里写明过程实时可见、工具仍阻塞', String(task.description).includes('实时可见') && String(task.description).includes('工具本身仍是阻塞的'))
 check('task 不与同节点的其它任务并行', task.isConcurrencySafe({}) === false)
 
 // 对端会话的两条语义（踩过真机坑，别再退回去）：create 只复用空白会话，续聊走 resolveAgent。
@@ -114,5 +114,15 @@ check('对端自己不落会话映射文件', !openRemote.includes('writeFileSyn
 check('映射落在本端 stateDir 下', host.includes("join(settings.stateDir, 'sessions', safeDirName(peerId)"))
 check('一个本端会话一个映射文件', host.includes('`${safeDirName(rpId)}.id`'))
 check('本端把对端返回的会话 id 记下来', host.includes('writePeerSessionId(peer.id, rpId, peerSessionId)'))
+
+// P2 任务卡的数据通路：本端 live 表 → 宿主 `task/live` 端点 → 会话里那一行卡片轮询。
+check('本端为每个节点留一条 live 任务', host.includes('const liveTaskOfPeer = new Map()'))
+check('流式增量喂进 live 任务', host.includes('(delta) => { live.text += delta }'))
+check('宿主有 task/live 端点', host.includes("case 'task/live':"))
+const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+check('会话里注册 remote_task 的卡片', client.includes("{ name: 'tool.call.toolview', key: 'remote_task' }"))
+check('卡片 chrome 用原生 DisclosureRow', client.includes('hostPrimitives?.DisclosureRow'))
+check('卡片正文走原生 MarkdownText', client.includes('labels: markdownLabels'))
+check('卡片运行期轮询任务表', client.includes("api.call('task/live', { node: nodeArg })"))
 
 finish()

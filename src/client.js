@@ -10253,6 +10253,94 @@ const markdownLabels = {
         },
       }
 
+      /* ── 会话里的「远端任务」卡：对端在跑时按 400ms 轮询宿主的 live 表，把过程正文一段段长出来；
+            跑完换成工具结果里的终稿。chrome 直接用原生 `DisclosureRow`，与原生 tool row 同源。 */
+      const HostDisclosureRow = hostPrimitives?.DisclosureRow ?? null
+      /** 任务卡正文与状态的字号取原生二级号（tool row 的 summary 同一档）。 */
+      const RT_TEXT = { fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '1.65', color: 'var(--dsw-alias-label-primary, #1f2329)', wordBreak: 'break-word' }
+      const RT_META = { color: 'var(--dsw-alias-label-caption, #8a8f99)' }
+      const RT_FAILED = { color: 'var(--dsw-alias-state-error-primary, #d92d20)' }
+      const RT_SEP = { display: 'inline-block', width: 2, height: 2, margin: '0 8px', verticalAlign: 'middle', borderRadius: 1, background: 'var(--dsw-alias-label-caption, #8a8f99)' }
+      const RT_BODY = { ...RT_TEXT, marginLeft: 22, marginTop: 2, marginBottom: 4, maxHeight: 360, overflowY: 'auto' }
+      const RT_HINT = { ...RT_BODY, color: 'var(--dsw-alias-label-caption, #8a8f99)' }
+      /** 卡片正文：原生 `MarkdownText`（围栏代码块、复制工具条都是同一套实现）。 */
+      const renderTaskMarkdown = (text, streaming) => {
+        if (text === '') return h('div', { style: RT_HINT }, streaming ? '等待对端开始输出…' : '（对端没有输出）')
+        if (hostMarkdown === null) return h('div', { style: { ...RT_TEXT, whiteSpace: 'pre-wrap' } }, text)
+        return h(hostMarkdown, { text, labels: markdownLabels, ...(streaming ? { streaming: true } : {}) })
+      }
+      /** 工具结果里的正文块拼成一段：result 阶段不再依赖内存里的 live 表。 */
+      const taskResultTextOf = (block) => (Array.isArray(block?.content) ? block.content : [])
+        .filter((item) => item?.type === 'text')
+        .map((item) => String(item.text ?? ''))
+        .join('')
+
+      function RemoteTaskCard(props) {
+        const disclosure = props.useDisclosure()
+        const block = props.block
+        const finished = props.phase === 'result'
+        /** 模型传的节点名（`@node:` 后的那段），用来在对端任务表里认领自己这一条。 */
+        const nodeArg = String(block?.args?.text?.('node') ?? '')
+        const [live, setLive] = useState(null)
+
+        useEffect(() => {
+          if (props.phase !== 'start') return undefined
+          let alive = true
+          let timer = 0
+          const poll = async () => {
+            try {
+              const value = await api.call('task/live', { node: nodeArg })
+              if (!alive) return
+              const tasks = Array.isArray(value?.tasks) ? value.tasks : []
+              const hit = tasks.filter((item) => nodeArg === '' || item.node === nodeArg).pop() ?? null
+              setLive(hit)
+              if (hit !== null && hit.done === true) {
+                alive = false
+                return
+              }
+            } catch {
+              // 端点暂时不可用：留着上一帧，继续试。
+            }
+            if (alive) timer = setTimeout(poll, 400)
+          }
+          poll()
+          return () => { alive = false; clearTimeout(timer) }
+        }, [props.phase, nodeArg])
+
+        const running = finished === false && (live === null || live.done !== true)
+        const failed = finished ? block?.isError === true : live?.done === true && live?.reason === 'error'
+        const text = finished ? taskResultTextOf(block) : String(live?.text ?? '')
+        const elapsed = finished ? 0 : Number(live?.elapsedMs ?? 0)
+        const badge = props.phase === 'preparing'
+          ? '准备中'
+          : running
+            ? `运行中 ${Math.max(0, Math.round(elapsed / 1000))}s`
+            : failed ? '失败' : '已完成'
+        const bodyRef = useRef(null)
+        useEffect(() => {
+          const node = bodyRef.current
+          if (node !== null && running) node.scrollTop = node.scrollHeight
+        }, [text, running])
+
+        if (HostDisclosureRow === null) return h('div', { style: RT_TEXT }, text)
+        return h(HostDisclosureRow, {
+          icon: monitorGlyph(16),
+          title: '远端任务',
+          open: disclosure.expanded,
+          expandable: true,
+          onToggle: disclosure.toggle,
+          running,
+          collapsedContent: h('span', null,
+            nodeArg === '' ? null : h('span', null, nodeArg, h('span', { style: RT_SEP, 'data-shimmer-decoration': true })),
+            h('span', { style: failed ? RT_FAILED : RT_META }, badge)),
+          children: h('div', { style: RT_BODY, ref: bodyRef }, renderTaskMarkdown(text, running)),
+        })
+      }
+
+      /** 在会话里把 `remote_task` 这一行换成上面的卡（按工具名命中，未命中才走原生通用行）。 */
+      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'remote_task' }, RemoteTaskCard))
+
+
       /** 渲染器里的未捕获异常也落一份 diag.log：面板空白时才有据可查（热更新会重复 apply，装一次即可）。 */
       if (globalThis.addEventListener !== undefined && globalThis.__rpErrorHook !== true) {
         globalThis.__rpErrorHook = true
