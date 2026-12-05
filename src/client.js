@@ -10328,6 +10328,8 @@ const markdownLabels = {
           title: '远端任务',
           open: disclosure.expanded,
           expandable: true,
+          expandOnRowClick: true,
+          keepContentWhenOpen: true,
           onToggle: disclosure.toggle,
           running,
           collapsedContent: h('span', null,
