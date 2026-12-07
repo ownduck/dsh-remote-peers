@@ -3661,32 +3661,8 @@ const markdownLabels = {
         setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
           const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
-          let roots = syncPicker?.roots ?? []
-          if (withDrives === true) {
-            // 下拉列的是「根下的一级」：Windows 上就是所有盘符，Unix 上才是 `/` 下的直接目录。
-            // 对端 `/` 未必就是系统根（有的 SSH 把它落在工作区上），Windows 只能按盘符逐个探。
-            const win = String(remote?.platform ?? syncPicker?.platform ?? '').startsWith('win')
-              || /^[A-Za-z]:/u.test(String(remote?.home ?? syncPicker?.home ?? ''))
-            if (win) {
-              const probes = await Promise.all([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(async (letter) => {
-                try {
-                  await call('ssh/sftpList', { sessionId, path: `${letter}:/`, limit: 1 })
-                  return letter
-                } catch {
-                  return ''
-                }
-              }))
-              roots = probes
-                .filter((letter) => letter !== '')
-                .map((letter) => ({ label: `${letter}:`, path: `${letter}:/` }))
-            } else {
-              const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
-              roots = (Array.isArray(root?.entries) ? root.entries : [])
-                .filter((entry) => entry.directory === true && !String(entry.name ?? '').startsWith('.'))
-                .slice(0, 40)
-                .map((entry) => ({ label: String(entry.name), path: `/${String(entry.name)}` }))
-            }
-          }
+          // 根下的一级由宿主问对端要（Windows 盘符 / Unix `/` 的直接目录），这一跑只认刚拿到的这份。
+          const roots = withDrives === true ? (Array.isArray(remote?.roots) ? remote.roots : []) : (syncPicker?.roots ?? [])
           setSyncPicker((previous) => {
             if (previous === null) return previous
             const history = Array.isArray(previous.history) ? previous.history : []
@@ -4111,6 +4087,10 @@ const markdownLabels = {
         const canUp = syncPicker.path !== '' && parentOf(syncPicker.path) !== syncPicker.path
         const atHome = syncPicker.home !== '' && syncPicker.path.replace(/\/+$/u, '') === syncPicker.home.replace(/\/+$/u, '')
         const canHome = syncPicker.home !== '' && !atHome
+        /** 当前路径落在哪个根里：根列表里前缀最长的那一条，也是下拉此刻应选中的项。 */
+        const rootHere = syncPicker.roots.reduce((found, root) => (
+          syncPicker.path.replace(/\\/gu, '/').startsWith(root.path) && root.path.length > found.length ? root.path : found
+        ), '')
         const goHistory = (at) => {
           if (at < 0 || at >= history.length) return
           void pickerLoad(syncPicker.sessionId, history[at], false, at)
@@ -4174,10 +4154,9 @@ const markdownLabels = {
                     fontSize: 12, color: T.pri, cursor: 'pointer',
                   },
                   title: '根目录下的一级',
-                  value: syncPicker.roots.reduce((found, root) => (
-                    syncPicker.path.replace(/\\/gu, '/').startsWith(root.path) && root.path.length > found.length ? root.path : found
-                  ), ''),
-                  onChange: (event) => go(event.target.value),
+                  // 当前路径所在的那个根：就是下拉此刻选中的项；它自己按下去不动，换别的根才跳过去。
+                  value: rootHere,
+                  onChange: (event) => { if (event.target.value !== rootHere) go(event.target.value) },
                 },
                   syncPicker.roots.map((root) => h('option', { key: root.path, value: root.path }, root.label)),
                 ),

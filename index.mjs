@@ -3146,6 +3146,33 @@ export function apply(ctx, config = {}) {
    * @param payload - RPC 参数（`sessionId`、可选的 `dshSessionId`）
    * @returns 文件面板需要的根信息（访问根、可写性、初始路径）
    */
+  /**
+   * 根下一级：Windows 是各盘符，Unix 是 `/` 下的直接目录。
+   * 走对端的命令通道问，不靠 SFTP 读 `/` —— 对端的 SFTP 常常把根落在工作区上，读出来的是工作区内容。
+   * @param sessionId - 连接 id
+   * @param platform - 对端平台（`win32` 等；空就看工作目录带不带盘符）
+   * @param home - 对端默认工作区绝对路径
+   * @returns 根下一级的 `{ label, path }` 列表
+   */
+  async function sshRootDirs(sessionId, platform, home) {
+    const win = String(platform ?? '').toLowerCase().includes('win') || /^[A-Za-z]:/u.test(String(home ?? ''))
+    const answer = await sshExec({
+      sessionId,
+      command: win ? 'Get-PSDrive -PSProvider FileSystem | Select-Object -ExpandProperty Root' : 'ls -1 /',
+      timeoutMs: 8000,
+    })
+    if (!answer.ok) throw sshError('ssh/sftp-roots', `问不到对端的根目录：${answer.stderr === '' ? answer.code : answer.stderr}`)
+    const lines = answer.stdout.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== '')
+    return win
+      ? lines
+          .filter((line) => /^[A-Za-z]:/u.test(line))
+          .map((line) => ({ label: line.slice(0, 2), path: `${line.slice(0, 1)}:/` }))
+      : lines
+          .filter((line) => !line.startsWith('.'))
+          .slice(0, 40)
+          .map((line) => ({ label: line, path: `/${line}` }))
+  }
+
   async function sshSftpRoots(payload) {
     const view = await sftpViewOf(payload)
     const { sessionId, access, elevated, platform } = view
@@ -3157,6 +3184,7 @@ export function apply(ctx, config = {}) {
       platform,
       writable: elevated !== 'readonly',
       home,
+      roots: await sshRootDirs(sessionId, platform, home),
     }
   }
 
