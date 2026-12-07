@@ -204,6 +204,37 @@ export function joinSftpPath(dir, name) {
 }
 
 /**
+ * 根下一级：Windows 是读得到的盘符，Unix 是 `/` 下的直接目录。直接读本机文件系统，不起进程、不依赖 shell。
+ * 放在导出面上：本机自用和「问对端」共用同一份口径，别处也可以直接调。
+ * @param platform - 目标平台，默认本机；只有 `win32` 走盘符
+ * @returns `{ label, path }` 列表
+ */
+export function rootDirsOf(platform = process.platform) {
+  if (!String(platform).startsWith('win')) {
+    return readdirSync('/')
+      .filter((name) => {
+        try {
+          return statSync(`/${name}`).isDirectory()
+        } catch {
+          return false
+        }
+      })
+      .map((name) => ({ label: name, path: `/${name}` }))
+  }
+  return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
+    .map((letter) => `${letter}:/`)
+    .filter((path) => {
+      try {
+        readdirSync(path)
+        return true
+      } catch {
+        return false
+      }
+    })
+    .map((path) => ({ label: path.slice(0, 2), path }))
+}
+
+/**
  * 目录条目：`mode` 高位判断类型（对端给的是 POSIX mode，Windows 上也照此编码）。
  * @param dir - 该条目所在目录
  * @param item - ssh2 `readdir` 回的一项（`filename` + `attrs`）
@@ -3147,30 +3178,16 @@ export function apply(ctx, config = {}) {
    * @returns 文件面板需要的根信息（访问根、可写性、初始路径）
    */
   /**
-   * 根下一级：Windows 是各盘符，Unix 是 `/` 下的直接目录。
-   * 走对端的命令通道问，不靠 SFTP 读 `/` —— 对端的 SFTP 常常把根落在工作区上，读出来的是工作区内容。
-   * @param sessionId - 连接 id
-   * @param platform - 对端平台（`win32` 等；空就看工作目录带不带盘符）
-   * @param home - 对端默认工作区绝对路径
+   * 根下一级：问对端插件自己要（`GET /remote-peers/fs/roots`）。
+   * 对端用本地文件系统直接算，不靠 shell、也不靠 SFTP 的 `/`（那个常常落在工作区上）。
+   * @param peerId - 节点 id
    * @returns 根下一级的 `{ label, path }` 列表
    */
-  async function sshRootDirs(sessionId, platform, home) {
-    const win = String(platform ?? '').toLowerCase().includes('win') || /^[A-Za-z]:/u.test(String(home ?? ''))
-    const answer = await sshExec({
-      sessionId,
-      command: win ? 'Get-PSDrive -PSProvider FileSystem | Select-Object -ExpandProperty Root' : 'ls -1 /',
-      timeoutMs: 8000,
-    })
-    if (!answer.ok) throw sshError('ssh/sftp-roots', `问不到对端的根目录：${answer.stderr === '' ? answer.code : answer.stderr}`)
-    const lines = answer.stdout.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== '')
-    return win
-      ? lines
-          .filter((line) => /^[A-Za-z]:/u.test(line))
-          .map((line) => ({ label: line.slice(0, 2), path: `${line.slice(0, 1)}:/` }))
-      : lines
-          .filter((line) => !line.startsWith('.'))
-          .slice(0, 40)
-          .map((line) => ({ label: line, path: `/${line}` }))
+  async function peerRootDirs(peerId) {
+    const peer = peerById(peerId)
+    if (peer === undefined) throw sshError('ssh/sftp-roots', '这个节点不在清单里，问不到它的根目录')
+    const body = await peerGet(peer, '/remote-peers/fs/roots')
+    return Array.isArray(body?.roots) ? body.roots : []
   }
 
   async function sshSftpRoots(payload) {
@@ -3184,7 +3201,7 @@ export function apply(ctx, config = {}) {
       platform,
       writable: elevated !== 'readonly',
       home,
-      roots: await sshRootDirs(sessionId, platform, home),
+      roots: await peerRootDirs(view.session.peerId),
     }
   }
 
@@ -5519,6 +5536,19 @@ function peerHeaders(peerEntry) {
 }
 
 /** 对端插件自己的 JSON 端点（`/remote-peers/...`），令牌与 hello 同源。 */
+/** 对端插件自己的 `GET` 端点：只带令牌，不推数据。 */
+async function peerGet(peerEntry, path, signal) {
+  const response = await fetch(`http://${peerEntry.host}:${peerEntry.port}${path}`, {
+    method: 'GET',
+    headers: peerHeaders(peerEntry),
+    signal,
+  })
+  if (response.status === 401) throw new Error('对端拒绝了共享密钥')
+  const text = await response.text()
+  if (!response.ok) throw new Error(`对端返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 200)}`}`)
+  return text === '' ? null : JSON.parse(text)
+}
+
 async function peerJson(peerEntry, path, body, signal) {
   const response = await fetch(`http://${peerEntry.host}:${peerEntry.port}${path}`, {
     method: 'POST',
@@ -6215,6 +6245,12 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         /** 远端同步的身份与监听口：对端配对时读它，不靠推算。未启用时为空。 */
         syncthing: { deviceId: syncLoad().deviceId, syncPort: syncLoad().listenPort, enabled: syncLoad().master },
       }))
+      return
+    }
+
+    if (url.pathname === '/remote-peers/fs/roots' && method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ platform: process.platform, roots: rootDirsOf() }))
       return
     }
 
