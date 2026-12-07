@@ -4015,62 +4015,68 @@ const markdownLabels = {
           ))
       }
 
-      /** 对端目录浏览弹窗：按资源管理器来——盘符条、地址栏、面包屑、目录列表。 */
+      /**
+       * 对端目录浏览弹窗：照 Windows 的「选择文件夹」对话框来——
+       * 顶部前进/上一级 + 地址栏，左边导航（此电脑、盘符、主目录），右边文件列表（名称/修改日期/类型），
+       * 底部「文件夹：当前路径」与「选择文件夹 / 取消」。
+       */
       function renderSyncPicker() {
         if (syncPicker === null) return null
         const close = () => void closeSyncPicker()
         const go = (path) => void pickerLoad(syncPicker.sessionId, path)
-        const crumbs = syncPicker.path === '/' ? [] : absoluteCrumbStackOf(syncPicker.path)
-        const crumbButton = (label, target, key) => h('button', {
+        const bar = (label, target, active, key) => h('button', {
           key,
-          style: { border: 'none', background: 'transparent', cursor: 'pointer', padding: '2px 4px', borderRadius: 4, color: T.pri, font: 'inherit' },
-          title: target,
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left',
+            padding: '5px 8px', border: 'none', borderRadius: 4, cursor: 'pointer', font: 'inherit', fontSize: 13,
+            background: active ? 'var(--dsw-alias-fill-secondary, #ececec)' : 'transparent',
+            color: T.pri,
+          },
           onClick: () => go(target),
-        }, label)
-        // 文件也列出来（只是不能进）：挑目录时得能看清里面到底有什么。
-        const entryRow = (entry) => h('button', {
+        }, label === '/' ? h('span', { style: { color: T.ter } }, '此电脑') : label)
+        const stampOf = (ms) => {
+          const value = Number(ms ?? 0)
+          if (!(value > 0)) return ''
+          const date = new Date(value)
+          const pad = (n) => String(n).padStart(2, '0')
+          return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+        }
+        const kindOf = (entry) => {
+          if (entry.directory === true) return '文件夹'
+          const ext = extOf(String(entry.name ?? ''))
+          return ext === '' ? '文件' : `${ext.toUpperCase()} 文件`
+        }
+        const entryRow = (entry) => h('div', {
           key: entry.path,
           style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            width: '100%',
-            textAlign: 'left',
-            padding: '6px 8px',
-            border: 'none',
-            borderRadius: 6,
-            background: 'transparent',
+            display: 'grid', gridTemplateColumns: '1fr 132px 96px', alignItems: 'center', gap: 8,
+            padding: '4px 8px', borderRadius: 4, fontSize: 13,
             cursor: entry.directory === true ? 'pointer' : 'default',
             color: entry.directory === true ? T.pri : T.sec,
-            font: 'inherit',
           },
           title: entry.path,
-          disabled: entry.directory !== true,
-          onDoubleClick: () => { if (entry.directory === true) go(entry.path) },
           onClick: () => { if (entry.directory === true) go(entry.path) },
+          onDoubleClick: () => { if (entry.directory === true) go(entry.path) },
         },
-        entry.directory === true ? folderGlyph(14) : fileGlyph(14),
-        h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name),
-        entry.directory === true ? null : h('span', { style: { ...styles.mono, fontSize: 12, color: T.ter, flexShrink: 0 } }, formatBytes(Number(entry.size ?? 0))))
-        return dialogShell(close, 680,
+        h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+          entry.directory === true ? folderGlyph(14) : fileGlyph(14),
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name)),
+        h('span', { style: { color: T.ter, fontSize: 12 } }, stampOf(entry.mtime)),
+        h('span', { style: { color: T.ter, fontSize: 12, textAlign: 'right' } }, kindOf(entry)))
+        const current = syncPicker.path
+        const normalized = current.replace(/\/$/u, '')
+        const home = String(syncPicker.home ?? '')
+        return dialogShell(close, 760,
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '选择对端目录', close),
             h('div', { style: styles.permDialogBody },
-              syncPicker.drives.length === 0
-                ? null
-                : h('div', { style: { ...styles.row, gap: 6, flexWrap: 'wrap' } },
-                    syncPicker.drives.map((drive) => h('button', {
-                      key: drive,
-                      style: drive === syncPicker.path.replace(/\/$/u, '') ? styles.segOn : styles.segOff,
-                      onClick: () => go(`${drive}/`),
-                    }, drive)),
-                  ),
-              h('div', { style: { ...styles.row, gap: 8, marginTop: 8, flexWrap: 'nowrap' } },
+              h('div', { style: { ...styles.row, gap: 6, flexWrap: 'nowrap', alignItems: 'center' } },
                 h('button', {
-                  style: styles.button,
+                  style: syncPicker.path === '' || syncPicker.path === '/' ? { ...styles.button, opacity: 0.55 } : styles.button,
                   disabled: syncPicker.path === '' || syncPicker.path === '/',
+                  title: '上一级',
                   onClick: () => go(syncPicker.path.replace(/[\\/][^\\/]*$/u, '') || '/'),
-                }, '上一级'),
+                }, '↑'),
                 h('input', {
                   style: { ...styles.input, flex: 1, minWidth: 0 },
                   value: syncPicker.input,
@@ -4083,25 +4089,60 @@ const markdownLabels = {
                     if (target !== '') go(target)
                   },
                 }),
+                h('button', {
+                  style: styles.button,
+                  title: '刷新',
+                  onClick: () => go(syncPicker.path === '' ? '/' : syncPicker.path),
+                }, '刷新'),
               ),
-              h('div', { style: { ...styles.row, gap: 0, marginTop: 8, flexWrap: 'wrap', fontSize: 12 } },
-                crumbButton('根', '/', 'root'),
-                crumbs.map((crumb, index) => h('span', { key: crumb.target, style: { display: 'inline-flex', alignItems: 'center' } },
-                  h('span', { style: { ...styles.muted, padding: '0 2px' } }, '/'),
-                  crumbButton(crumb.label, crumb.target, `c${index}`)),
+              syncPicker.error === '' ? null : h('div', { style: { ...styles.error, marginTop: 6 } }, syncPicker.error),
+              h('div', {
+                style: {
+                  display: 'flex', marginTop: 8, height: 340, border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)',
+                  borderRadius: 6, overflow: 'hidden', background: 'var(--dsw-alias-surface-fill, #fff)',
+                },
+              },
+                h('div', {
+                  style: {
+                    width: 180, flexShrink: 0, overflowY: 'auto', padding: 4,
+                    borderRight: '1px solid var(--dsw-alias-border-l2, #e3e4e6)',
+                    background: 'var(--dsw-alias-bg-base, #fafafa)',
+                  },
+                },
+                  bar('/', '/', current === '/', 'nav-home'),
+                  syncPicker.drives.map((drive) => bar(drive, `${drive}/`, normalized === `${drive}/` || normalized === drive, `nav-${drive}`)),
+                  home === '' ? null : bar(`主目录 ${home}`, home, normalized === home.replace(/\/$/u, ''), 'nav-home-dir'),
+                ),
+                h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
+                  h('div', {
+                    style: {
+                      display: 'grid', gridTemplateColumns: '1fr 132px 96px', gap: 8, padding: '6px 8px',
+                      borderBottom: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', fontSize: 12, color: T.ter,
+                    },
+                  },
+                    h('span', null, '名称'),
+                    h('span', null, '修改日期'),
+                    h('span', { style: { textAlign: 'right' } }, '类型')),
+                  h('div', { style: { flex: 1, overflowY: 'auto', padding: 4 } },
+                    syncPicker.loading
+                      ? h('div', { style: { ...styles.muted, padding: 10 } }, h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '读取中…'))
+                      : syncPicker.entries.length === 0
+                        ? h('div', { style: { ...styles.muted, padding: 10 } }, '这个目录是空的')
+                        : syncPicker.entries.map(entryRow)),
                 ),
               ),
-              syncPicker.error === '' ? null : h('div', { style: { ...styles.error, marginTop: 8 } }, syncPicker.error),
-              h('div', { style: { maxHeight: 320, overflowY: 'auto', marginTop: 8, border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 6 } },
-                syncPicker.loading
-                  ? h('div', { style: { ...styles.muted, padding: 10 } }, h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '读取中…'))
-                  : syncPicker.entries.length === 0
-                    ? h('div', { style: { ...styles.muted, padding: 10 } }, '这个目录是空的')
-                    : syncPicker.entries.map(entryRow)),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：点目录进入选择；文件只看不点。'),
             ),
           ),
-          h('div', { style: styles.permDialogFooter },
+          h('div', { style: { ...styles.permDialogFooter, alignItems: 'center', gap: 8 } },
+            h('span', { style: { ...styles.muted, flexShrink: 0 } }, '文件夹：'),
+            h('div', {
+              style: {
+                flex: 1, minWidth: 0, height: 30, padding: '0 8px', display: 'flex', alignItems: 'center',
+                border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 4,
+                font: 'inherit', fontSize: 13, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+              },
+              title: syncPicker.path,
+            }, syncPicker.path === '' ? '（未选择）' : syncPicker.path),
             h('button', { style: styles.permCancel, onClick: close }, '取消'),
             h('button', {
               style: syncPicker.path === '' || syncPicker.error !== '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
@@ -4111,7 +4152,7 @@ const markdownLabels = {
                 setSyncForm((previous) => (previous === null ? previous : { ...previous, peerPath: picked, error: '' }))
                 close()
               },
-            }, '选择这个目录'),
+            }, '选择文件夹'),
           ))
       }
 
