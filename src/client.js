@@ -3832,7 +3832,6 @@ const markdownLabels = {
                   h('span', { style: styles.muted }, '本机'),
                   h('span', { style: styles.mono }, `${status?.address === '' ? '—' : status?.address}:${status?.syncPort ?? 0}`),
                   h('div', { style: { flex: 1 } }),
-                  h('span', { style: styles.muted }, `同步 ${records.length} 条`),
                   h('button', {
                     style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
                     disabled: busyHere,
@@ -3840,7 +3839,7 @@ const markdownLabels = {
                   }, '添加同步'),
                 ),
                 records.length === 0
-                  ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，选节点、填两个目录的绝对路径。')
+                  ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，选节点、双方同步目录。')
                   : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
