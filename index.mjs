@@ -414,7 +414,7 @@ export function apply(ctx, config = {}) {
         case 'sync/status':
           return ok(syncStatusOf())
         case 'sync/enable':
-          // 区块总开关：双向——本机开/关的同时把对端也开/关。
+          // 区块总开关只管本机：动它不去开关对端的同步。
           return ok(await syncSetMaster(payload?.on === true))
         case 'sync/record/upsert': {
           const record = syncNormalizeRecord(payload?.record)
@@ -4113,13 +4113,13 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 总开关：开了才起实例（下载与启动在后台跑，面板靠轮询看进度）；关了先暂停 folder 再收实例。
-   * `propagate` 为真时顺带把同一个开关状态发给对端，`false` 只在本机生效（对端发过来时用，免得来回推）。
+   * 总开关只管本机：开了才起实例（下载与启动在后台跑，面板靠轮询看进度），关了先暂停 folder 再收实例。
+   * 不发给对端——对端和其他节点之间可能还有自己的同步，本机停一下不该连带停掉别人。
+   * 关掉时也不逐条改记录：实例没了记录自然不跑，再开时按记录原样继续。
    * @param {boolean} on - 目标状态
-   * @param {boolean} [propagate] - 是否同步给对端，默认同步
    * @returns {Promise<object>} 新的面板快照
    */
-  async function syncSetMaster(on, propagate = true) {
+  async function syncSetMaster(on) {
     const state = syncLoad()
     state.master = on === true
     syncSave()
@@ -4138,19 +4138,7 @@ export function apply(ctx, config = {}) {
       syncLastError = ''
       syncSetPhase('idle')
     }
-    if (propagate) void syncPushMaster(state.master)
     return syncStatusOf()
-  }
-
-  /** 把总开关状态发给所有有记录的节点：两边的「远程同步」始终同一个状态。 */
-  async function syncPushMaster(master) {
-    const state = syncLoad()
-    for (const peerId of new Set(state.records.map((record) => record.peerId))) {
-      const peer = peerById(peerId)
-      if (peer === undefined) continue
-      await peerJson(peer, '/remote-peers/sync/master', { master }, AbortSignal.timeout(8000))
-        .catch(() => { /* 对端离线：等它下次上线时按记录重建 */ })
-    }
   }
 
   /** 把这一个节点相关的记录与墓碑推过去（对端离线就攒着，下次上线补发）。 */
@@ -6267,12 +6255,8 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       return
     }
 
+    // 老版本的对端还会往这里推总开关：一律不理，大开关只归本机。
     if (url.pathname === '/remote-peers/sync/master' && method === 'POST') {
-      let payload = {}
-      try {
-        payload = JSON.parse((await readBody(req)).toString('utf8'))
-      } catch { /* 空体按停用 */ }
-      await syncSetMaster(payload?.master === true, false)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/sync-master', master: syncLoad().master }))
       return

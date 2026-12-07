@@ -165,7 +165,8 @@ check('本端记住的提权凭据落盘：插件重载后不用重新同意', h
 check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('同意并继续') && client.includes("mode: 'full', ttlMs"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes('enabledLocal: true, enabledRemote: true'))
-check('总开关也双向：一端开/关同步推给对端', host.includes('async function syncPushMaster') && host.includes("'/remote-peers/sync/master'") && host.includes('syncSetMaster(payload?.master === true, false)'))
+check('总开关只管本机：不推给对端', !host.includes('async function syncPushMaster') && !host.includes('peerJson(peer, \'/remote-peers/sync/master\''))
+check('收到对端推来的总开关不理', host.includes('// 老版本的对端还会往这里推总开关：一律不理，大开关只归本机。'))
 // 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。
 check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.includes("syncSetPhase('init'") && host.includes("syncSetPhase('start'"))
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))

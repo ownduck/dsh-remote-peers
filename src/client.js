@@ -3799,7 +3799,7 @@ const markdownLabels = {
                 const turningOn = !master
                 ask(
                   turningOn ? '启用远程同步？' : '停用远程同步？',
-                  turningOn ? '启动同步。' : '停掉同步，已同步的文件留在各自目录里。',
+                  turningOn ? '启动本机的同步，按已有记录继续。' : '只停本机，对端的同步不受影响。已同步的文件留在各自目录里。',
                   turningOn ? '启用' : '停用',
                   () => void syncAct('master', () => call('sync/enable', { on: turningOn })),
                 )
