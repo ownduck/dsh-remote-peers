@@ -3704,9 +3704,13 @@ const markdownLabels = {
         if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
       }
 
-      /** 一条记录的短状态：只看本端 folder 的回话，没建出来就是「未连接」。 */
+      /** 一条记录的短状态：先分开说两端谁关着，都开着才看 folder 的回话。 */
       function syncFolderBadge(record) {
-        if (record.enabledLocal !== true || record.enabledRemote !== true) return { text: '已停用', color: T.ter }
+        const localOff = record.enabledLocal !== true
+        const remoteOff = record.enabledRemote !== true
+        if (localOff && remoteOff) return { text: '两端都停用', color: T.ter }
+        if (localOff) return { text: '本机停用', color: T.ter }
+        if (remoteOff) return { text: '对端停用', color: T.ter }
         if (syncStatus?.master !== true) return { text: '总开关未开', color: T.ter }
         const folder = (syncStatus?.folders ?? []).find((item) => item.id === `sync-${record.uuid}`)
         if (folder === undefined) return { text: '未连接', color: T.ter }
@@ -3811,6 +3815,7 @@ const markdownLabels = {
                   h('th', { style: styles.th }, '节点'),
                   h('th', { style: styles.th }, '本机目录'),
                   h('th', { style: styles.th }, '对端目录'),
+                  h('th', { style: styles.th }, '忽略列表'),
                   h('th', { style: styles.th }, '状态'),
                   h('th', { style: styles.th }, ''),
                 )),
@@ -3818,25 +3823,37 @@ const markdownLabels = {
                   h('td', { style: { ...styles.td, minWidth: 0 } }, peerLabel(record.peerId)),
                   h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.localPath),
                   h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.peerPath),
+                  h('td', { style: styles.td },
+                    h('button', {
+                      style: styles.iconAction,
+                      title: `忽略列表（${(Array.isArray(record.ignores) ? record.ignores : status?.ignores ?? []).length} 条）`,
+                      'aria-label': '编辑忽略列表',
+                      onClick: () => setSyncIgnore({
+                        record,
+                        lines: (Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : (status?.ignores ?? [])).join('\n'),
+                      }),
+                    }, editOutlineGlyph(14))),
                   h('td', { style: styles.td }, statePill(syncFolderBadge(record).text, syncFolderBadge(record).color)),
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
                       h('button', {
                         style: busyHere ? { ...styles.rowAction, cursor: 'default', opacity: 0.7 } : styles.rowAction,
                         disabled: busyHere,
-                        title: record.enabledLocal === true ? '停用这条' : '启用这条',
-                        onClick: () => syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
-                          record: { ...record, enabledLocal: record.enabledLocal !== true },
-                        })),
+                        title: record.enabledLocal === true ? '停用本机这一端' : '启用本机这一端',
+                        onClick: () => {
+                          const turningOn = record.enabledLocal !== true
+                          ask(
+                            turningOn ? '启用这条同步？' : '停用这条同步？',
+                            turningOn
+                              ? `会打开本机这一端；「${peerLabel(record.peerId)}」那边也要开着才真的开始传。`
+                              : `只关本机这一端，对端那条记录与已同步的文件都不动。`,
+                            turningOn ? '启用' : '停用',
+                            () => void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
+                              record: { ...record, enabledLocal: turningOn },
+                            })),
+                          )
+                        },
                       }, record.enabledLocal === true ? '停用' : '启用'),
-                      h('button', {
-                        style: styles.rowAction,
-                        title: '忽略列表',
-                        onClick: () => setSyncIgnore({
-                          record,
-                          lines: (Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : (status?.ignores ?? [])).join('\n'),
-                        }),
-                      }, '忽略'),
                       h('button', {
                         style: styles.rowAction,
                         disabled: busyHere,
