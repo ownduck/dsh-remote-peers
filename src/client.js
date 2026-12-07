@@ -2841,6 +2841,17 @@ const markdownLabels = {
       }
 
       /**
+       * 对端是 Windows 时路径按它的写法显示：`C:/Users/x` → `C:\Users\x`。
+       * 目录读取内部仍用 `/`（SFTP 口径），只改显示和落库的那一份。
+       * @param path - 对端路径
+       * @returns Windows 盘符路径转反斜杠，其它原样
+       */
+      function nativePeerPath(path) {
+        const text = String(path ?? '')
+        return /^[A-Za-z]:\//u.test(text) ? text.replace(/\//gu, '\\') : text
+      }
+
+      /**
        * 读一个目录的完整列表（`total` 可能大于 2000，面板一次读满并提示截断）。
        * 面包屑不比对任何路径字符串：`options.stack` 说明这次读目录在层级栈上做什么，
        * `reset` 换一根（打开面板/切会话）、`push` 进下一层、`truncate` 回到第 index 层。
@@ -3834,7 +3845,7 @@ const markdownLabels = {
                 h('tbody', null, records.map((record) => h('tr', { key: record.uuid },
                   h('td', { style: { ...styles.td, minWidth: 0 } }, peerLabel(record.peerId, record.peerName)),
                   h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.localPath),
-                  h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.peerPath),
+                  h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, nativePeerPath(record.peerPath)),
                   h('td', { style: styles.td },
                     h('button', {
                       style: styles.iconAction,
@@ -4236,8 +4247,8 @@ const markdownLabels = {
                 border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 4,
                 font: 'inherit', fontSize: 13, color: T.pri, background: 'transparent', userSelect: 'text',
               },
-              title: syncPicker.path,
-              value: syncPicker.input,
+              title: nativePeerPath(syncPicker.path),
+              value: nativePeerPath(syncPicker.input),
               placeholder: '（未选择）',
               onChange: (event) => setSyncPicker((previous) => (previous === null ? previous : { ...previous, input: event.target.value })),
               onFocus: (event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length),
@@ -4254,7 +4265,7 @@ const markdownLabels = {
               style: syncPicker.path === '' || syncPicker.error !== '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
               disabled: syncPicker.path === '' || syncPicker.error !== '',
               onClick: () => {
-                const picked = syncPicker.path
+                const picked = nativePeerPath(syncPicker.path)
                 setSyncForm((previous) => (previous === null ? previous : { ...previous, peerPath: picked, error: '' }))
                 close()
               },
