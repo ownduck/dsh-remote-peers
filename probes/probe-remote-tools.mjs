@@ -173,5 +173,6 @@ check('镜像记录只换一次视角', host.includes('function syncRecordForPee
 check('镜像记录带机器名，清单里没这个节点也能显示', host.includes('fromName: hostname()') && client.includes('record.peerName'))
 check('启停两端一起改', client.includes('enabledLocal: turningOn, enabledRemote: turningOn'))
 check('同步面板跑起来之后持续刷新', client.includes('void loadSync() }, 2000)'))
+check('忽略列表随记录镜像、保存即两端生效', host.includes('ignores: record.ignores') && client.includes("record: { ...record, ignores: lines }") && client.includes('保存后两端同时生效'))
 
 finish()

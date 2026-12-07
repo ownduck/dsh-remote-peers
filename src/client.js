@@ -4276,7 +4276,7 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '忽略列表', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。目录里的这些内容不会同步。'),
+              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。保存后两端同时生效，这些内容不再同步。'),
               h('textarea', {
                 style: { ...styles.input, width: '100%', height: 220, resize: 'vertical', fontFamily: 'monospace' },
                 value: syncIgnore.lines,
