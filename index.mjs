@@ -600,6 +600,13 @@ export function apply(ctx, config = {}) {
             return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
           }
         }
+        case 'ssh/access/peer': {
+          try {
+            return ok(await sshSetPeerAccess(String(payload?.id ?? ''), String(payload?.mode ?? 'full')))
+          } catch (error) {
+            return fail(error?.code ?? 'ssh/peer-access-failed', error instanceof Error ? error.message : String(error))
+          }
+        }
         case 'ssh/sftpMkdir': {
           try {
             return ok(await sshSftpMkdir(payload))
@@ -2345,6 +2352,34 @@ export function apply(ctx, config = {}) {
     } catch (error) {
       return { reachable: false, reason: String(error instanceof Error ? error.message : error) }
     }
+  }
+
+  /**
+   * 请对端换一个权限档：对端的 SFTP 只有一档范围，需要整机路径的功能（远程同步）只能把
+   * 对端切到 `full`，不能在这边另开一条不受限制的通道。
+   * @param id - 对端记录 id
+   * @param mode - `readonly` / `workspace` / `full`
+   * @returns 对端切换后的快照
+   */
+  async function sshSetPeerAccess(id, mode) {
+    const gate = peerForAccess(id)
+    if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
+    const peerEntry = gate.entry
+    let response
+    try {
+      response = await fetch(upstreamUrl(peerEntry, '/remote-peers/ssh/access'), {
+        method: 'POST',
+        headers: { ...peerHeaders(peerEntry), 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: normalizeSshAccess(mode) }),
+        signal: AbortSignal.timeout(8000),
+      })
+    } catch (error) {
+      throw sshError('ssh/peer-unreachable', `对端连不上：${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (response.status === 401) throw sshError('ssh/peer-denied', '对端拒绝了共享密钥')
+    if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
+    const body = await response.json()
+    return { ...sshSnapshot(), access: normalizeSshAccess(body?.access) }
   }
 
   /**
@@ -5874,6 +5909,19 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       const snapshot = sshSnapshot()
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/ssh-status', ...snapshot }))
+      return
+    }
+
+    // 对端自己只有一档权限：SFTP 不分「谁在问」，要么工作区要么整机。
+    // 所以要全机路径的功能（远程同步）只能请对端把档位切过去，不能在这里开第二条路。
+    if (url.pathname === '/remote-peers/ssh/access' && method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch { /* 空体按默认档处理 */ }
+      const snapshot = sshSetAccess(String(payload?.mode ?? ''))
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/ssh-access', ...snapshot }))
       return
     }
 

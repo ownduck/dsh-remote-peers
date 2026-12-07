@@ -3503,6 +3503,8 @@ const markdownLabels = {
       const [syncIgnore, setSyncIgnore] = useState(null)
       /** 添加完的「现在开始同步吗」：`{ record }`。 */
       const [syncStartAsk, setSyncStartAsk] = useState(null)
+      /** 对端权限不够浏览整机时的提示：`{ peerId, label, access }`。 */
+      const [syncScope, setSyncScope] = useState(null)
 
       /** 读一次同步面板快照：总开关、记录、folder 状态、最近文件。 */
       const loadSync = useCallback(async () => {
@@ -3584,15 +3586,39 @@ const markdownLabels = {
       async function openSyncPicker() {
         const form = syncForm
         if (form === null || form.peerId === '' || syncPicker !== null) return
-        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], home: '', access: '', loading: true, error: '' })
+        const peer = peers.find((item) => item.id === form.peerId)
+        const label = peer === undefined ? '' : peerHeaderLabel(peer)
+        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], home: '', loading: true, error: '' })
         try {
           const session = await call('ssh/connect', { id: form.peerId })
           const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
+          // 对端只有一档权限：要浏览整机就得让对端切到完全权限，不在这边开第二条通道。
+          if (String(roots.access ?? '') !== 'full') {
+            void call('ssh/close', { sessionId: session.sessionId }).catch(() => {})
+            setSyncPicker(null)
+            setSyncScope({ peerId: form.peerId, label, access: String(roots.access ?? '') })
+            return
+          }
           const start = form.peerPath.trim() !== '' ? form.peerPath.trim() : (roots.home !== '' ? roots.home : '')
-          setSyncPicker((previous) => (previous === null ? previous : { ...previous, home: String(roots.home ?? ''), access: String(roots.access ?? '') }))
+          setSyncPicker((previous) => (previous === null ? previous : { ...previous, home: String(roots.home ?? '') }))
           await pickerLoad(session.sessionId, start, true)
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
+        }
+      }
+      /** 请对端切到完全权限后重新打开选择器。 */
+      async function allowFullAccess() {
+        const scope = syncScope
+        if (scope === null) return
+        setSyncBusy('access')
+        try {
+          await call('ssh/access/peer', { id: scope.peerId, mode: 'full' })
+          setSyncScope(null)
+          await openSyncPicker()
+        } catch (failure) {
+          notice(errorText(failure), false)
+        } finally {
+          setSyncBusy('')
         }
       }
       /**
@@ -3923,6 +3949,31 @@ const markdownLabels = {
           ))
       }
 
+      /** 对端权限档不够时先问一句：要把对端切成完全权限再浏览。 */
+      function renderSyncScopeDialog() {
+        if (syncScope === null) return null
+        const close = () => setSyncScope(null)
+        const busy = syncBusy === 'access'
+        return dialogShell(close, 520,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '对端权限不够', close),
+            h('div', { style: styles.permDialogBody },
+              h('div', { style: styles.gatewayHint },
+                `远程同步要看到对端全部路径。对端的文件通道只有一档权限，不能只给同步开一条特例通道，所以要先把${syncScope.label === '' ? '对端' : syncScope.label}的「远程访问」切成「完全权限」。`),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } },
+                '切开后那边的「远程访问」也会能看到整台机器，随时可以在那边改回「工作区内修改」。'),
+            ),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permCancel, onClick: close }, '取消'),
+            h('button', {
+              style: busy ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
+              disabled: busy,
+              onClick: () => void allowFullAccess(),
+            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '切换中') : '切到完全权限并继续'),
+          ))
+      }
+
       /** 对端目录浏览弹窗：按资源管理器来——盘符条、地址栏、面包屑、目录列表。 */
       function renderSyncPicker() {
         if (syncPicker === null) return null
@@ -4001,10 +4052,7 @@ const markdownLabels = {
                   : syncPicker.entries.length === 0
                     ? h('div', { style: { ...styles.muted, padding: 10 } }, '这里没有子目录')
                     : syncPicker.entries.map(entryRow)),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } },
-                syncPicker.access === '' || syncPicker.access === 'full'
-                  ? '只浏览、不写入：点目录直接进入。'
-                  : `对端现在是${syncPicker.access === 'readonly' ? '「仅可查看」' : '「工作区内修改」'}权限：只能浏览已登记的工作区目录，要选整机任意位置得先去对端把权限改成「完全」。`),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：点目录直接进入。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
@@ -4133,6 +4181,7 @@ const markdownLabels = {
         isFocused ? null : renderSyncCard(),
         renderSyncFormDialog(),
         renderSyncStartAsk(),
+        renderSyncScopeDialog(),
         renderSyncPicker(),
         renderSyncFirstAsk(),
         renderSyncIgnoreDialog(),

@@ -151,6 +151,9 @@ check('本机目录用系统目录选择器', client.includes("ctx.get('remote.d
 check('对端选择器有盘符、地址栏与面包屑', client.includes('syncPicker.drives.length') && client.includes('输入绝对路径，回车跳转') && client.includes('crumbButton'))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
+// 对端只有一档权限：需要整机路径的同步只能请对端切到完全权限，不在这边另开通道。
+check('对端可被请求切到完全权限', host.includes("url.pathname === '/remote-peers/ssh/access'") && host.includes("case 'ssh/access/peer'"))
+check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('切到完全权限并继续'))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
 
