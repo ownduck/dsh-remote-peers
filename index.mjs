@@ -3774,6 +3774,8 @@ export function apply(ctx, config = {}) {
 
   let syncChild
   let syncBoot
+  /** 「对端为准」的定时回退：本机删掉/改掉的文件要能在几秒内被拉回来，不用等下次对账。 */
+  let syncRevertTimer
   let syncEventsBusy = false
 
   /** 起守护进程：接管上次留下的实例，否则 spawn 一个新的（stdio 落盘，无窗口）。 */
@@ -3838,6 +3840,12 @@ export function apply(ctx, config = {}) {
       syncSetPhase('ready')
       void startSyncEvents()
       void syncReconcileAll().catch((error) => hostDiag(`sync reconcile: ${String(error?.message ?? error)}`))
+      syncRevertTimer = setInterval(() => {
+        for (const record of syncLoad().records) {
+          if (record.mode !== 'remote') continue
+          void syncRevertIfIdle(syncFolderIdOf(record)).catch((error) => hostDiag(`sync revert: ${String(error?.message ?? error)}`))
+        }
+      }, 15000)
     })().finally(() => { syncBoot = undefined })
     return syncBoot
   }
@@ -3866,6 +3874,10 @@ export function apply(ctx, config = {}) {
 
   /** 优雅关闭：先 REST shutdown，等不到退出就整棵进程树杀掉（v2 的 monitor 会留子进程）。 */
   async function stopSyncDaemon() {
+    if (syncRevertTimer !== undefined) {
+      clearInterval(syncRevertTimer)
+      syncRevertTimer = undefined
+    }
     const state = syncLoad()
     const child = syncChild
     syncChild = undefined
@@ -4001,6 +4013,8 @@ export function apply(ctx, config = {}) {
   async function syncRevertIfIdle(id) {
     const status = await syncApi(`/rest/db/status?folder=${encodeURIComponent(id)}`)
     if (Number(status?.needFiles ?? 0) !== 0 || Number(status?.needBytes ?? 0) !== 0) return
+    // 对端一次都没连上过时索引是空的，这时候回退会把本机删空。
+    if (Number(status?.globalFiles ?? 0) === 0) return
     await syncApi(`/rest/db/revert?folder=${encodeURIComponent(id)}`, { method: 'POST' })
   }
 

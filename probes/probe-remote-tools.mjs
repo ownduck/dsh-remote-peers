@@ -179,6 +179,8 @@ check('同步监听口绑全体网卡', host.includes('listenAddresses: [`tcp://
 check('网关节点的同步口走转发口', host.includes('GATEWAY.syncPortBase') && host.includes('function syncDeviceAddressOf') && host.includes("method: 'PUT'"))
 // receiveonly 不会自动删本机多出来的文件：下载落完之后主动 revert 一次。
 check('对端为准会回退本机多余文件', host.includes("record.mode === 'remote') await syncRevertIfIdle(id)") && host.includes('/rest/db/revert?folder='))
+// 本机删掉的文件几秒内就得被拉回来，不能等下一次对账。
+check('对端为准定时回退', host.includes('syncRevertTimer = setInterval') && host.includes('globalFiles'))
 // 对端是 Windows：盘符路径按它的写法显示，读目录内部仍走 `/`。
 check('对端 Windows 路径显示反斜杠', client.includes('function nativePeerPath') && client.includes('nativePeerPath(record.peerPath)'))
 
