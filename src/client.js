@@ -4237,11 +4237,18 @@ const markdownLabels = {
                 border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 4,
                 font: 'inherit', fontSize: 13, color: T.pri, background: 'transparent', userSelect: 'text',
               },
-              readOnly: true,
               title: syncPicker.path,
-              value: syncPicker.path === '' ? '' : syncPicker.path,
+              value: syncPicker.input,
               placeholder: '（未选择）',
+              onChange: (event) => setSyncPicker((previous) => (previous === null ? previous : { ...previous, input: event.target.value })),
               onFocus: (event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length),
+              // 回车只换目录，不当作「选定」——确认仍要走「选择文件夹」。
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                const target = syncPicker.input.trim()
+                if (target !== '') go(target)
+              },
             }),
             h('button', { style: styles.permCancel, onClick: close }, '取消'),
             h('button', {
