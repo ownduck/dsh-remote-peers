@@ -4000,7 +4000,7 @@ const markdownLabels = {
         const busy = syncBusy === 'access'
         return dialogShell(close, 520,
           h('div', { style: styles.permDialogContent },
-            dialogHead(null, '需要临时提权', close),
+            dialogHead(null, '需要提权', close),
             h('div', { style: styles.permDialogBody },
               h('div', { style: { ...styles.gatewayHint, color: T.pri } },
                 `远程同步要浏览${syncScope.label === '' ? '对端' : ` ${syncScope.label} `}的整机目录，需要它给一段提权。`),
