@@ -3808,25 +3808,31 @@ const markdownLabels = {
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), master ? '停用中' : '启用中')
               : (master ? '停用' : '启用')),
           ),
-          master
-            ? h('div', { style: styles.row },
-                h('span', { style: styles.muted }, '本机'),
-                h('span', { style: styles.mono }, `${status?.address === '' ? '—' : status?.address}:${status?.syncPort ?? 0}`),
-                h('span', { style: styles.muted }, '设备'),
-                h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, status?.deviceId === '' ? '未就绪' : status?.deviceId),
-              )
-            : null,
-
-          // 还没就绪时把「现在在干什么、卡在哪」摆出来：下载给出百分比，失败给出原文。
+          // 还没就绪时整块换成启动态：转圈 + 当前阶段 + 下载进度条，失败给原文。
           master && !live && status !== null
-            ? h('div', { style: { ...styles.muted, color: failed ? '#c0392b' : T.sec, overflowWrap: 'anywhere' } }, syncBootLine(status))
+            ? h('div', { style: styles.syncBoot },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  failed ? null : spinnerGlyph(13),
+                  h('span', { style: { color: failed ? '#c0392b' : T.sec, flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, syncBootLine(status))),
+                String(status?.phase ?? '') === 'download' && Number(status?.download?.total ?? 0) > 0
+                  ? h('div', { style: styles.syncBootBar },
+                      h('div', {
+                        style: {
+                          ...styles.syncBootBarFill,
+                          width: `${Math.floor((Number(status.download.received) / Number(status.download.total)) * 100)}%`,
+                        },
+                      }))
+                  : null,
+              )
             : null,
 
           live
             ? h(react.Fragment, null,
                 h('div', { style: styles.row },
-                  h('span', { style: styles.muted }, `同步 ${records.length} 条`),
+                  h('span', { style: styles.muted }, '本机'),
+                  h('span', { style: styles.mono }, `${status?.address === '' ? '—' : status?.address}:${status?.syncPort ?? 0}`),
                   h('div', { style: { flex: 1 } }),
+                  h('span', { style: styles.muted }, `同步 ${records.length} 条`),
                   h('button', {
                     style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
                     disabled: busyHere,

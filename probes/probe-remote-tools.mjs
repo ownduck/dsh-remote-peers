@@ -129,6 +129,9 @@ check('卡片运行期轮询任务表', client.includes("api.call('task/live', {
 check('同步实例复用固定版本与校验和', host.includes("version: '2.1.7'") && host.includes('3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1'))
 check('同步口按渠道地址派生', host.includes('portBase: 37200') && host.includes('function syncListenPortOf'))
 check('hello 带出 deviceId 与同步口', host.includes('syncthing: { deviceId: syncLoad().deviceId'))
+// 设备 ID 不再占面板：本机地址那行和启动态各在一处。
+check('卡片不显示设备 ID', !client.includes("h('span', { style: styles.muted }, '设备')"))
+check('启动态换成单独一块', client.includes('styles.syncBoot') && client.includes('syncBootBarFill'))
 check('宿主有同步端点', host.includes("case 'sync/status':") && host.includes("case 'sync/record/upsert':"))
 check('对端有记录镜像路由', host.includes("url.pathname === '/remote-peers/sync/records'"))
 check('folder 冲突副本留 5 份且不开版本回收', host.includes('maxConflicts: 5') && host.includes('versioning: {}'))

@@ -129,6 +129,10 @@ export const styles = {
   segOff: { border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', color: 'var(--dsw-alias-label-secondary, #4b5563)', borderRadius: 8, padding: '4px 12px', cursor: 'pointer', fontSize: 12.5 },
   /** 按钮内「转圈 + 文案」的横向排布。 */
   buttonBusy: { display: 'inline-flex', alignItems: 'center', gap: 5 },
+  /* 同步启动态：整块一条带底色的横条，替代原来那句裸灰字；下载时下面挂一条进度槽。 */
+  syncBoot: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', border: '1px solid var(--dsh-border, #d8d8d8)', borderRadius: 8, fontSize: 13 },
+  syncBootBar: { height: 4, borderRadius: 2, background: 'var(--dsh-border, #d8d8d8)', overflow: 'hidden' },
+  syncBootBarFill: { height: '100%', background: 'var(--dsh-accent, #1f6feb)', transition: 'width 200ms linear' },
   /** 复制成功回执：绿色文字 + 弹一下。 */
   buttonCopied: { border: '1px solid var(--dsw-alias-state-success-border, #bfe3c6)', background: 'var(--dsw-alias-state-success-fill, #eaf7ec)', color: '#1a7f37', borderRadius: 8, padding: '5px 12px', cursor: 'default', fontSize: 13, animation: 'dsh-rp-copied 260ms ease-out', transformOrigin: 'center' },
   input: { border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 8, padding: '5px 9px', fontSize: 13, minWidth: 0 },
