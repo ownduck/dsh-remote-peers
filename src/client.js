@@ -4004,8 +4004,6 @@ const markdownLabels = {
             h('div', { style: styles.permDialogBody },
               h('div', { style: { ...styles.gatewayHint, color: T.pri } },
                 `远程同步要浏览${syncScope.label === '' ? '对端' : ` ${syncScope.label} `}的整机目录，需要它给一段提权。`),
-              h('div', { style: { ...styles.gatewayHint, color: T.pri, marginTop: 8 } },
-                '同意一次就记住，以后一直有效，不再重复询问；对端重启后需要重新同意。它的「远程访问」设置不变。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
