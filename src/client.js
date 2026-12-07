@@ -4229,16 +4229,20 @@ const markdownLabels = {
               ),
             ),
           ),
-          h('div', { style: { ...styles.permDialogFooter, alignItems: 'center', gap: 8 } },
+          h('div', { style: { ...styles.permDialogFooter, alignItems: 'center', gap: 8, userSelect: 'none' } },
             h('span', { style: { ...styles.muted, flexShrink: 0 } }, '文件夹：'),
-            h('div', {
+            h('input', {
               style: {
-                flex: 1, minWidth: 0, height: 30, padding: '0 8px', display: 'flex', alignItems: 'center',
+                flex: 1, minWidth: 0, height: 30, padding: '0 8px', boxSizing: 'border-box',
                 border: '1px solid var(--dsw-alias-border-l2, #e3e4e6)', borderRadius: 4,
-                font: 'inherit', fontSize: 13, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+                font: 'inherit', fontSize: 13, color: T.pri, background: 'transparent', userSelect: 'text',
               },
+              readOnly: true,
               title: syncPicker.path,
-            }, syncPicker.path === '' ? '（未选择）' : syncPicker.path),
+              value: syncPicker.path === '' ? '' : syncPicker.path,
+              placeholder: '（未选择）',
+              onFocus: (event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length),
+            }),
             h('button', { style: styles.permCancel, onClick: close }, '取消'),
             h('button', {
               style: syncPicker.path === '' || syncPicker.error !== '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
