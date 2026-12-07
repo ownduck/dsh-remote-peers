@@ -542,8 +542,8 @@ check('网关提示按已下载态给出', hasText('内核已就绪') && !hasTex
 // P1 远端同步区块：默认未开启，卡片与总开关都在，记录区先给空态提示。
 check('远程端有「远程同步」区块', hasText('远程同步'))
 check('同步区块默认未开启', hasText('未开启') && !hasText('两端都启用才会真的同步'))
-check('没有记录时给添加提示', hasText('还没有同步'))
-check('同步总开关与添加按钮都在', hasText('启用') && hasText('添加同步') && hasText('同步 0 条'))
+check('没有记录时给启用提示', hasText('还没启用同步'))
+check('未启用时只给总开关、不给添加按钮', hasText('启用') && !hasText('添加同步') && hasText('同步 0 条'))
 
 // 破坏性动作先确认：点「完全权限」只弹窗，不落盘。
 rpcCalls.length = 0

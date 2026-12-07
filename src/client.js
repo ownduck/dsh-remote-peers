@@ -3730,15 +3730,17 @@ const markdownLabels = {
           h('div', { style: styles.row },
             h('span', { style: styles.muted }, `同步 ${records.length} 条`),
             h('div', { style: { flex: 1 } }),
-            h('button', {
-              style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
-              disabled: busyHere,
-              onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
-            }, '添加同步'),
+            master
+              ? h('button', {
+                  style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+                  disabled: busyHere,
+                  onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
+                }, '添加同步')
+              : null,
           ),
 
           records.length === 0
-            ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，指定节点与两端的绝对路径。')
+            ? h('div', { style: styles.muted }, master ? '还没有同步。点「添加同步」，指定节点与两端的绝对路径。' : '还没启用同步。点右上「启用」后再添加。')
             : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
