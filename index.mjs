@@ -1491,7 +1491,10 @@ export function apply(ctx, config = {}) {
   const sshDir = join(settings.stateDir, 'ssh')
   const sshEnabledPath = () => join(sshDir, 'enabled.json')
   /** 运行中的 SSH 会话：sessionId → { client, peerId, startedAt, fingerprint }。 */
+  /** 每条 SSH 会话的派生物都在这里：sftp 通道、目录缓存、上传句柄都按它分组。 */
   const sshSessions = new Map()
+  /** 对端给出的临时提权凭据（按节点）：只用来给下一次建连的口令加 token，不落盘。 */
+  const peerElevations = new Map()
 
   /** 带错误码的失败：RPC 用例据此回 `ssh/*` 而不是笼统的内部错误。 */
   const sshError = (code, message) => Object.assign(new Error(message), { code })
@@ -1500,11 +1503,6 @@ export function apply(ctx, config = {}) {
   const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
   /** 文件访问范围：`readonly` / `workspace` / `full`，启动时由 `ssh/access.json` 填入。 */
   let sshAccess = 'workspace'
-  /**
-   * 临时提权：只在内存里，`access.json` 一个字都不改，过期自动失效。
-   * 给「这一次要整机路径」的任务用（远程同步浏览），不能被当成改设置。
-   */
-  let sshElevation = null
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
   let sshHostKeyPromise = null
 
@@ -1557,7 +1555,6 @@ export function apply(ctx, config = {}) {
       port: sshServer.port > 0 ? sshServer.port : settings.sshServerPort,
       error: sshServer.error,
       access: sshAccess,
-      elevated: sshEffectiveAccess(),
       root: sshHomeDir(),
       nodeName: hostname(),
       platform: process.platform,
@@ -1959,34 +1956,42 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 这一刻真正生效的档位：临时提权还在有效期内就按它走，否则按用户自己的设置。
-   * 提权不落盘，进程重启即消失。
+   * 一条 SSH 连接这一刻真正生效的档位：只有带着有效提权凭据建立的那条连接按提权走，
+   * 其余连接（别的窗口、别的会话）照旧按用户自己的设置。提权不落盘，进程重启即消失。
+   * @param client - ssh2 的连接对象
    * @returns 生效的档位
    */
-  function sshEffectiveAccess() {
-    return sshElevation !== null && Date.now() < sshElevation.until ? sshElevation.mode : sshAccess
+  function sshAccessFor(client) {
+    const until = Number(client?.dshElevationUntil ?? 0)
+    return until > Date.now() ? String(client.dshElevationMode ?? sshAccess) : sshAccess
   }
 
   const SSH_ELEVATION_TTL = 15 * 60_000
+  /** 当前这一份提权凭据：`{ mode, until, token }`；换连接时靠 token 认领，撤销后立刻失效。 */
+  let sshElevationGrant = null
 
   /**
-   * 开 / 撤临时提权：只改内存里的 `sshElevation`，用户的「远程访问」档位保持不变。
+   * 开 / 撤临时提权。凭据只存在内存里，对端的「远程访问」档位（`access.json`）一个字都不改。
+   * 调用方拿 `token` 在 SSH 口令里认领（`<密钥>#<token>`），只有那条连接会被放成提权档。
    * @param mode - 目标档位；空串或 `off` 表示立刻撤销
    * @param ttlMs - 有效期（毫秒），不传按 15 分钟
-   * @returns 提权后的快照
+   * @param token - 撤销时的凭据；空串表示撤当前这份
+   * @returns `{ mode, until, token }`，撤销后全为空
    */
-  function sshSetElevation(mode, ttlMs) {
+  function sshSetElevation(mode, ttlMs, token) {
     if (typeof mode !== 'string' || mode === '' || mode === 'off') {
-      sshElevation = null
-      return sshSnapshot()
+      if (sshElevationGrant !== null && (token === undefined || token === '' || token === sshElevationGrant.token)) {
+        sshElevationGrant = null
+      }
+      return { mode: '', until: 0, token: '' }
     }
     const ttl = Number(ttlMs) > 0 ? Math.min(Number(ttlMs), SSH_ELEVATION_TTL) : SSH_ELEVATION_TTL
-    sshElevation = { mode: normalizeSshAccess(mode), until: Date.now() + ttl }
-    return sshSnapshot()
+    sshElevationGrant = { mode: normalizeSshAccess(mode), until: Date.now() + ttl, token: randomBytes(8).toString('hex') }
+    return { mode: sshElevationGrant.mode, until: sshElevationGrant.until, token: sshElevationGrant.token }
   }
 
   /** 客户端给的路径 → 真实路径，并在前两档挡住越界（含 `..` 绕出主目录）。 */
-  function sftpRealPath(raw) {
+  function sftpRealPath(raw, access) {
     const text = String(raw ?? '').replace(/\\/gu, '/')
     let full
     if (/^[A-Za-z]:\//u.test(text)) full = text
@@ -1995,7 +2000,7 @@ export function apply(ctx, config = {}) {
       full = /^[A-Za-z]:/u.test(rest) ? rest : join(sshHomeDir(), rest)
     } else full = join(sshHomeDir(), text)
     const target = resolve(full)
-    if (sshEffectiveAccess() !== 'full') {
+    if (access !== 'full') {
       const roots = sshWorkspaceRoots()
       if (!roots.some((root) => insideRoot(target, root))) {
         throw sshError('sftp/denied', '这个路径不在允许范围内')
@@ -2022,11 +2027,16 @@ export function apply(ctx, config = {}) {
     mtime: Math.floor(stats.mtimeMs / 1000),
   })
 
-  /** 一条 SFTP 会话：句柄表留在插件进程里，每个请求都落到真实 fs。 */
-  function startSftpSession(sftp) {
+  /**
+   * 一条 SFTP 会话：句柄表留在插件内部，每个请求都落到真实 fs。
+   * 范围取 `accessOf()` 的当前值：同一个通道在权限档变了之后立刻按新档走。
+   * @param sftp - ssh2 的 sftp 通道
+   * @param accessOf - 取这条连接此刻的生效档位
+   */
+  function startSftpSession(sftp, accessOf) {
     const handles = new Map()
     let seq = 0
-    const writable = () => sshEffectiveAccess() !== 'readonly'
+    const writable = () => accessOf() !== 'readonly'
     const DENIED = 3
     const FAILURE = 4
     const MISSING = 2
@@ -2052,7 +2062,7 @@ export function apply(ctx, config = {}) {
     /** 路径解析：越界或非法直接回 DENIED，调用方拿 `undefined` 就收手。 */
     const realPathOf = (reqid, filename) => {
       try {
-        return sftpRealPath(filename)
+        return sftpRealPath(filename, accessOf())
       } catch {
         sftp.status(reqid, DENIED)
         return undefined
@@ -2254,9 +2264,19 @@ export function apply(ctx, config = {}) {
           client.end()
           return
         }
-        // 口令 = 本机共享密钥；也认 `ssh/authorized_keys` 里的公钥（免输口令，避开终端不回显的坑）。
-        const accepted = auth.method === 'password' && secretEquals(String(auth.password ?? ''), effectiveToken())
+        // 口令 = 本机共享密钥，也可以带一段提权凭据（`<密钥>#<token>`）：
+        // 只有认领到当前那份提权的这一条连接会被放成提权档，别的连接照旧按用户设置。
+        const presented = String(auth.password ?? '')
+        const at = presented.lastIndexOf('#')
+        const givenSecret = at === -1 ? presented : presented.slice(0, at)
+        const givenToken = at === -1 ? '' : presented.slice(at + 1)
+        const accepted = auth.method === 'password' && secretEquals(givenSecret, effectiveToken())
         if (accepted) {
+          const grant = sshElevationGrant
+          if (grant !== null && grant.until > Date.now() && givenToken !== '' && secretEquals(givenToken, grant.token)) {
+            client.dshElevationMode = grant.mode
+            client.dshElevationUntil = grant.until
+          }
           auth.accept()
           return
         }
@@ -2297,7 +2317,7 @@ export function apply(ctx, config = {}) {
           session.on('sftp', (acceptSftp) => {
             const sftp = typeof acceptSftp === 'function' ? acceptSftp() : null
             if (sftp === null) return
-            startSftpSession(sftp)
+            startSftpSession(sftp, () => sshAccessFor(client))
           })
         })
       })
@@ -2379,8 +2399,6 @@ export function apply(ctx, config = {}) {
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
         access: normalizeSshAccess(body?.access),
-        // 对端临时提权时的生效档位：只用于「这次要整机路径」的功能，不是对端的设置。
-        elevated: normalizeSshAccess(body?.elevated),
         // 对端的平台决定「完全权限」下的初始位置：Windows 列盘符，其余从根目录开始。
         platform: typeof body?.platform === 'string' ? body.platform : '',
       }
@@ -2390,13 +2408,14 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 给对端要一段临时提权：对端的 SFTP 只有一档范围，需要整机路径的功能（远程同步）
-   * 只能在对端内存里挂一段有效期，`access.json` 与它的「远程访问」档位都不动。
+   * 给对端要一段临时提权：对端 SFTP 只有一档范围，需要整机路径的功能（远程同步）
+   * 只能在对端内存里挂一份带 token 的凭据，`access.json` 与它的「远程访问」档位都不动。
+   * 凭据只对「口令里带这个 token」的那条连接生效，别的窗口连上去还是它原来的档。
    * 传空 `mode` 就是立刻撤销。
    * @param id - 对端记录 id
    * @param mode - `full` 或空串（撤销）
    * @param ttlMs - 有效期（毫秒），默认 15 分钟
-   * @returns 对端提权后的快照
+   * @returns `{ token, mode, until }`；撤销后全为空
    */
   async function sshElevatePeer(id, mode, ttlMs) {
     const gate = peerForAccess(id)
@@ -2416,7 +2435,14 @@ export function apply(ctx, config = {}) {
     if (response.status === 401) throw sshError('ssh/peer-denied', '对端拒绝了共享密钥')
     if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
     const body = await response.json()
-    return { ...sshSnapshot(), elevated: normalizeSshAccess(body?.elevated) }
+    if (String(mode ?? '') === '') {
+      peerElevations.delete(peerEntry.id)
+      return { token: '', mode: '', until: 0 }
+    }
+    const grant = { token: String(body?.token ?? ''), mode: normalizeSshAccess(body?.mode), until: Number(body?.until) || 0 }
+    if (grant.token === '' || grant.until <= Date.now()) throw sshError('ssh/elevate-failed', '对端没有给出有效的提权凭据')
+    peerElevations.set(peerEntry.id, grant)
+    return { ...grant }
   }
 
   /**
@@ -2534,19 +2560,23 @@ export function apply(ctx, config = {}) {
       : { host: peerEntry.host, port: reported.port }
 
     // 口令就是对端的局域网密钥：它本来就在节点记录里，不需要用户复制或填写。
+    // 需要整机路径的会话再多带一段提权凭据，对端只认这一条连接。
     const authSecret = String(peerEntry.token ?? '')
+    const elevation = peerElevations.get(peerEntry.id)
+    const elevated = elevation !== undefined && elevation.until > Date.now() ? elevation : null
+    const password = elevated === null ? authSecret : `${authSecret}#${elevated.token}`
     const { Client } = await loadSsh2()
     const client = new Client()
     let fingerprint = ''
     const ready = new Promise((resolve, reject) => {
       client.once('ready', resolve)
       client.once('error', reject)
-      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([authSecret]))
+      client.on('keyboard-interactive', (_name, _instructions, _lang, _prompts, finish) => finish([password]))
       client.connect({
         host: target.host,
         port: target.port,
         username: 'dsh',
-        password: authSecret,
+        password,
         tryKeyboard: true,
         readyTimeout: 20000,
         keepaliveInterval: 15000,
@@ -2570,6 +2600,9 @@ export function apply(ctx, config = {}) {
       peerId: peerEntry.id,
       remoteAccess: normalizeSshAccess(reported.access),
       remotePlatform: typeof reported.platform === 'string' ? reported.platform : '',
+      // 这条连接自己认领到的提权：只影响这条会话的 SFTP 范围。
+      elevatedMode: elevated === null ? '' : elevated.mode,
+      elevatedUntil: elevated === null ? 0 : elevated.until,
       startedAt: Date.now(),
       fingerprint,
     }
@@ -2930,7 +2963,6 @@ export function apply(ctx, config = {}) {
       const reported = await sshPeerStatus(session.peerId)
       if (reported.reachable === true) {
         if (typeof reported.access === 'string') session.remoteAccess = normalizeSshAccess(reported.access)
-        if (typeof reported.elevated === 'string') session.remoteElevated = normalizeSshAccess(reported.elevated)
         if (typeof reported.platform === 'string' && reported.platform !== '') session.remotePlatform = reported.platform
       }
     } catch {
@@ -2939,14 +2971,20 @@ export function apply(ctx, config = {}) {
     return session.remoteAccess ?? 'workspace'
   }
 
+  /** 这条会话自己带没带有效提权：带的话按提权档算，不带就按对端设置。 */
+  const sessionElevatedOf = (session) => (Number(session?.elevatedUntil ?? 0) > Date.now()
+    ? String(session.elevatedMode ?? session.remoteAccess ?? 'workspace')
+    : '')
+
   /** 面板要的会话视图：权限每开一次都向对端重取，别拿建连时的旧档当准。 */
   async function sftpViewOf(payload) {
     const session = sshSessionOf(payload?.sessionId)
+    const access = await refreshRemoteAccess(session)
     return {
       session,
       sessionId: String(payload.sessionId),
-      access: await refreshRemoteAccess(session),
-      elevated: session.remoteElevated ?? session.remoteAccess ?? 'workspace',
+      access,
+      elevated: sessionElevatedOf(session) || access,
       platform: session.remotePlatform ?? '',
     }
   }
@@ -5953,15 +5991,16 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
     }
 
     // 对端自己只有一档权限：SFTP 不分「谁在问」，要么工作区要么整机。
-    // 要全机路径的功能（远程同步）只能申请一段临时提权：只进内存，不写 access.json，过期自动失效。
+    // 要全机路径的功能（远程同步）只能申请一份临时凭据：只进内存、不写 access.json、过期自动失效，
+    // 而且凭据绑在「口令里带 token」的那一条连接上，不影响别的窗口。
     if (url.pathname === '/remote-peers/ssh/elevate' && method === 'POST') {
       let payload = {}
       try {
         payload = JSON.parse((await readBody(req)).toString('utf8'))
       } catch { /* 空体按撤销处理 */ }
-      const snapshot = sshSetElevation(String(payload?.mode ?? ''), payload?.ttlMs)
+      const grant = sshSetElevation(String(payload?.mode ?? ''), payload?.ttlMs, String(payload?.token ?? ''))
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/ssh-elevate', ...snapshot }))
+      res.end(JSON.stringify({ type: 'remote-peers/ssh-elevate', ...grant }))
       return
     }
 
