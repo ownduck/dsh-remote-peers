@@ -48,6 +48,8 @@ const GATEWAY = Object.freeze({
   forwardPortBase: 37500,
   /** 到对端节点 SSH 的本地口 = 37700 + 末段（.166 → 37866）。 */
   sshPortBase: 37700,
+  /** 到对端 Syncthing 的本地口 = 37900 + 末段（.166 → 38066），避开 SSH 那一段。 */
+  syncPortBase: 37900,
   /** 网关口令的派生参数：同网同 secret 必然算出同一把，所以不需要交换。 */
   tokenMessage: 'dsh-remote-peers/v1/gateway-token',
 })
@@ -3840,14 +3842,17 @@ export function apply(ctx, config = {}) {
     return syncBoot
   }
 
-  /** 关掉全局发现/中继/自动升级/统计，把监听地址钉成本机渠道地址。 */
+  /**
+   * 关掉全局发现/中继/自动升级/统计，并把监听到的口钉死。
+   * 绑 `0.0.0.0` 而不是某个网卡地址：局域网直连和网关转发口都能落到这个口上，
+   * 也不受「当前渠道的地址还没算出来」影响。
+   */
   async function syncHarden() {
     const state = syncLoad()
-    const address = syncAddressOf()
     await syncApi('/rest/config/options', {
       method: 'PATCH',
       body: JSON.stringify({
-        ...(address === '' ? {} : { listenAddress: `tcp://${address}:${state.listenPort}` }),
+        listenAddresses: [`tcp://0.0.0.0:${state.listenPort}`],
         globalAnnounceEnabled: false,
         localAnnounceEnabled: false,
         relaysEnabled: false,
@@ -3907,18 +3912,47 @@ export function apply(ctx, config = {}) {
     return { deviceId: info.deviceId, syncPort: Number(info.syncPort ?? 0) }
   }
 
-  /** 把对端设备加进信任列表：地址写静态 `tcp://<对端地址>:<对端同步口>`。 */
+  /** 已经开过的 Syncthing 转发：键是「虚拟地址:对端同步口」，避免重复加规则。 */
+  const syncForwards = new Set()
+
+  /**
+   * 对端 Syncthing 的落点：局域网节点直连；网关节点走内核转发口（虚拟地址在本机不可路由）。
+   * @param peerEntry - 清单里的节点
+   * @param remotePort - 对端同步监听的端口
+   * @returns {Promise<{host: string, port: number}>} 本机可连的 host:port
+   */
+  async function syncDeviceAddressOf(peerEntry, remotePort) {
+    if (peerEntry.via !== 'gateway') return { host: peerEntry.host, port: Number(remotePort) }
+    const vip = peerEntry.gateway?.vip
+    if (typeof vip !== 'string' || vip === '') throw new Error('这个网关节点没有虚拟地址，同步连不上')
+    const local = GATEWAY.syncPortBase + vipIndex(vip)
+    const key = `${vip}:${remotePort}`
+    if (!syncForwards.has(key)) {
+      if (!(await addForwardRule(local, vip, Number(remotePort)))) {
+        throw new Error(`到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
+      }
+      syncForwards.add(key)
+    }
+    return { host: '127.0.0.1', port: local }
+  }
+
+  /** 把对端设备加进信任列表：地址指向它真正的入口（网关节点是转发口），已存在就原地换址。 */
   async function ensureSyncDevice(peer, info) {
     const template = await syncApi('/rest/config/defaults/device')
+    const target = info.syncPort > 0 ? await syncDeviceAddressOf(peer, info.syncPort) : null
     const device = {
       ...template,
       deviceID: info.deviceId,
       name: nodeLabelOf(peer),
-      addresses: info.syncPort > 0 ? [`tcp://${peer.host}:${info.syncPort}`] : [],
+      addresses: target === null ? [] : [`tcp://${target.host}:${target.port}`],
       paused: false,
       introducedBy: '',
     }
-    await syncApi('/rest/config/devices', { method: 'POST', body: JSON.stringify(device) })
+    const path = `/rest/config/devices/${encodeURIComponent(info.deviceId)}`
+    await syncApi(path, { method: 'PUT', body: JSON.stringify(device) })
+      .catch(async () => {
+        await syncApi('/rest/config/devices', { method: 'POST', body: JSON.stringify(device) })
+      })
   }
 
   /** 首同步口径：`merge` 双向、`local` 本端覆盖对端（本端只发）、`remote` 对端覆盖本端（本端只收）。 */

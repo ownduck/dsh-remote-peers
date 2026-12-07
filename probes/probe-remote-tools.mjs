@@ -174,5 +174,8 @@ check('镜像记录带机器名，清单里没这个节点也能显示', host.in
 check('启停两端一起改', client.includes('enabledLocal: turningOn, enabledRemote: turningOn'))
 check('同步面板跑起来之后持续刷新', client.includes('void loadSync() }, 2000)'))
 check('忽略列表随记录镜像', host.includes('ignores: record.ignores') && client.includes("record: { ...record, ignores: lines }"))
+// Syncthing 的监听字段是 listenAddresses（数组）：写成单数会被静默丢掉，退回默认 22000 口。
+check('同步监听口绑全体网卡', host.includes('listenAddresses: [`tcp://0.0.0.0:${state.listenPort}`]') && !host.includes('listenAddress: `'))
+check('网关节点的同步口走转发口', host.includes('GATEWAY.syncPortBase') && host.includes('function syncDeviceAddressOf') && host.includes("method: 'PUT'"))
 
 finish()
