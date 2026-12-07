@@ -3558,7 +3558,7 @@ const markdownLabels = {
           record.peerId === form.peerId && record.localPath === form.localPath.trim() && record.peerPath === form.peerPath.trim())
         setSyncForm(null)
         setSyncFirst(null)
-        notice('同步已添加；两端开关都还关着', true)
+        notice('同步已添加；开关都还关着', true)
         if (added !== undefined) setSyncStartAsk({ record: added })
       }
 
@@ -3710,13 +3710,9 @@ const markdownLabels = {
         if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
       }
 
-      /** 一条记录的短状态：先分开说两端谁关着，都开着才看 folder 的回话。 */
+      /** 一条记录的短状态：先看有没有停用，再都开着才看 folder 的回话。 */
       function syncFolderBadge(record) {
-        const localOff = record.enabledLocal !== true
-        const remoteOff = record.enabledRemote !== true
-        if (localOff && remoteOff) return { text: '两端都停用', color: T.ter }
-        if (localOff) return { text: '本机停用', color: T.ter }
-        if (remoteOff) return { text: '对端停用', color: T.ter }
+        if (record.enabledLocal !== true || record.enabledRemote !== true) return { text: '已停用', color: T.ter }
         if (syncStatus?.master !== true) return { text: '总开关未开', color: T.ter }
         const folder = (syncStatus?.folders ?? []).find((item) => item.id === `sync-${record.uuid}`)
         if (folder === undefined) return { text: '未连接', color: T.ter }
@@ -3790,7 +3786,7 @@ const markdownLabels = {
                 const turningOn = !master
                 ask(
                   turningOn ? '启用远程同步？' : '停用远程同步？',
-                  turningOn ? '两端都会启动同步。' : '两端都会停掉同步，已同步的文件留在各自目录里。',
+                  turningOn ? '启动同步。' : '停掉同步，已同步的文件留在各自目录里。',
                   turningOn ? '启用' : '停用',
                   () => void syncAct('master', () => call('sync/enable', { on: turningOn })),
                 )
@@ -3825,7 +3821,7 @@ const markdownLabels = {
                   }, '添加同步'),
                 ),
                 records.length === 0
-                  ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，指定节点与两端的绝对路径。')
+                  ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，选节点、填两个目录的绝对路径。')
                   : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
@@ -3855,14 +3851,12 @@ const markdownLabels = {
                       h('button', {
                         style: busyHere ? { ...styles.rowAction, cursor: 'default', opacity: 0.7 } : styles.rowAction,
                         disabled: busyHere,
-                        title: record.enabledLocal === true ? '停用这条（两端一起）' : '启用这条（两端一起）',
+                        title: record.enabledLocal === true ? '停用这条' : '启用这条',
                         onClick: () => {
                           const turningOn = record.enabledLocal !== true
                           ask(
                             turningOn ? '启用这条同步？' : '停用这条同步？',
-                            turningOn
-                              ? `两端都会打开：「${record.localPath}」↔「${record.peerPath}」。`
-                              : '两端都会关掉，已同步的文件留在各自目录里。',
+                            turningOn ? '开始双向同步。' : '已同步的文件留在目录里，不会被删掉。',
                             turningOn ? '启用' : '停用',
                             () => void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
                               record: { ...record, enabledLocal: turningOn, enabledRemote: turningOn },
@@ -3873,8 +3867,8 @@ const markdownLabels = {
                       h('button', {
                         style: styles.rowAction,
                         disabled: busyHere,
-                        title: '删除这条（两端一起删）',
-                        onClick: () => ask('删除这条同步？', `两端都会删掉「${record.localPath}」↔「${record.peerPath}」这条记录，已经同步过去的文件仍留在各自目录里。`, '删除', () => syncAct(`delete:${record.uuid}`, () => call('sync/record/delete', { uuid: record.uuid }))),
+                        title: '删除这条',
+                        onClick: () => ask('删除这条同步？', `删除「${record.localPath}」↔「${record.peerPath}」这条记录，已经同步过去的文件仍留在各自目录里。`, '删除', () => syncAct(`delete:${record.uuid}`, () => call('sync/record/delete', { uuid: record.uuid }))),
                       }, '删除'),
                     )),
                 )))),
@@ -4276,7 +4270,7 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '忽略列表', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。保存后两端同时生效，这些内容不再同步。'),
+              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。这些内容不会同步。'),
               h('textarea', {
                 style: { ...styles.input, width: '100%', height: 220, resize: 'vertical', fontFamily: 'monospace' },
                 value: syncIgnore.lines,
