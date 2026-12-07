@@ -3822,7 +3822,7 @@ const markdownLabels = {
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
                       h('button', {
-                        style: busyHere ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
+                        style: busyHere ? { ...styles.rowAction, cursor: 'default', opacity: 0.7 } : styles.rowAction,
                         disabled: busyHere,
                         title: record.enabledLocal === true ? '停用这条' : '启用这条',
                         onClick: () => syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
@@ -3830,7 +3830,7 @@ const markdownLabels = {
                         })),
                       }, record.enabledLocal === true ? '停用' : '启用'),
                       h('button', {
-                        style: styles.iconAction,
+                        style: styles.rowAction,
                         title: '忽略列表',
                         onClick: () => setSyncIgnore({
                           record,
@@ -3838,7 +3838,7 @@ const markdownLabels = {
                         }),
                       }, '忽略'),
                       h('button', {
-                        style: styles.iconAction,
+                        style: styles.rowAction,
                         disabled: busyHere,
                         title: '删除这条（两端一起删）',
                         onClick: () => ask('删除这条同步？', `两端都会删掉「${record.localPath}」↔「${record.peerPath}」这条记录，已经同步过去的文件仍留在各自目录里。`, '删除', () => syncAct(`delete:${record.uuid}`, () => call('sync/record/delete', { uuid: record.uuid }))),

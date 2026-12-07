@@ -118,6 +118,8 @@ export const styles = {
   /* 格子内的图标钮：「状态」旁检测、「SSH」旁连接。比动作钮小一号，贴文字右缘；挤不下时图标换到下一行。 */
   cellActions: { display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, rowGap: 4 },
   iconAction: { boxSizing: 'border-box', width: 24, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 6, cursor: 'pointer', color: 'var(--dsh-text-secondary, #4b5563)' },
+  /* 同位置上的文字钮：同一副边框，但按内容取宽，不再强塞 24px 宽。 */
+  rowAction: { boxSizing: 'border-box', height: 24, padding: '0 8px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, lineHeight: '20px', whiteSpace: 'nowrap', border: '1px solid var(--dsh-border, #d8d8d8)', background: 'transparent', borderRadius: 6, cursor: 'pointer', color: 'var(--dsh-text-secondary, #4b5563)', font: 'inherit' },
   /* 状态列只按内容取宽，不再定宽：窗口变窄时跟着缩，不让整张表溢出。 */
   statusCell: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' },
   primary: { border: '1px solid transparent', background: 'var(--dsh-accent, #1f6feb)', color: '#fff', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', fontSize: 13 },
