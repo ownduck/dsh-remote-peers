@@ -175,7 +175,9 @@ check('启动先报准备启动', host.includes("syncSetPhase('start', '准备�
 check('句柄在也要核实实例', host.includes('if (syncChild !== undefined) {') && host.includes('      syncChild = undefined'))
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))
 check('启动失败留在面板上', host.includes('syncLastError = String(error?.message ?? error)') && client.includes('启动失败：'))
-check('未就绪给阶段说明与重试', client.includes('正在下载 Syncthing') && client.includes("'重试'"))
+check('未就绪给阶段说明与重试', client.includes('正在下载同步引擎') && client.includes("'重试'"))
+// 面板与报错只提「同步引擎」：不暴露底层工具名。
+check('文案不提同步工具名', !client.includes('Syncthing 配置') && !client.includes('启动 Syncthing') && !client.includes('下载 Syncthing') && !host.includes('没有可自动下载的 Syncthing') && !host.includes('20 秒内没有就绪（详见 ${syncLogName}）'))
 // 记录镜像只在发出去时换一次视角，接收侧照原样收；换两次会把两端目录对调回发起方视角。
 check('镜像记录只换一次视角', host.includes('function syncRecordForPeer') && !host.includes('syncRecordForPeer(incoming)'))
 check('镜像记录带机器名，清单里没这个节点也能显示', host.includes('fromName: hostname()') && client.includes('record.peerName'))

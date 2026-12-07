@@ -3689,7 +3689,7 @@ export function apply(ctx, config = {}) {
     const ready = syncExePath()
     if (ready !== undefined) return ready
     const key = syncPlatformKey()
-    if (key === '' || SYNC.sha256[key] === undefined) throw new Error(`本平台（${process.platform}/${process.arch}）没有可自动下载的 Syncthing，请手动放一份到 ${syncBinDir}`)
+    if (key === '' || SYNC.sha256[key] === undefined) throw new Error(`本平台（${process.platform}/${process.arch}）没有可自动下载的同步引擎，请手动放一份到 ${syncBinDir}`)
     const asset = syncAssetName(key)
     const base = `${SYNC.downloadBase}/v${SYNC.version}/${asset}`
     mkdirSync(syncBinDir, { recursive: true })
@@ -3708,18 +3708,18 @@ export function apply(ctx, config = {}) {
       lastFailure = failure
       hostDiag(`syncthing download ${url}: ${failure}`)
     }
-    if (!downloaded) throw new Error(`下载 Syncthing 失败（直连与镜像都没通）：${lastFailure}；也可手动放一份到 ${syncBinDir}`)
+    if (!downloaded) throw new Error(`下载同步引擎失败（直连与镜像都没通）：${lastFailure}；也可手动放一份到 ${syncBinDir}`)
     syncSetPhase('download', '校验与解压')
     const digest = createHash('sha256').update(readFileSync(archive)).digest('hex')
     if (digest !== SYNC.sha256[key]) {
       rmSync(archive, { force: true })
-      throw new Error(`Syncthing 校验和不对（期望 ${SYNC.sha256[key]}，实际 ${digest}）`)
+      throw new Error(`同步引擎校验和不对（期望 ${SYNC.sha256[key]}，实际 ${digest}）`)
     }
     const unpacked = join(syncBinDir, 'unpack')
     rmSync(unpacked, { recursive: true, force: true })
     mkdirSync(unpacked, { recursive: true })
     const untar = await runCommand('tar', ['-xf', archive, '-C', unpacked], 180000)
-    if (untar.code !== 0) throw new Error(`解压 Syncthing 失败：${untar.stderr.trim() === '' ? untar.code : untar.stderr.trim()}`)
+    if (untar.code !== 0) throw new Error(`解压同步引擎失败：${untar.stderr.trim() === '' ? untar.code : untar.stderr.trim()}`)
     for (const name of safeReaddir(unpacked)) {
       const inner = join(unpacked, name)
       if (!statSync(inner).isDirectory()) continue
@@ -3730,7 +3730,7 @@ export function apply(ctx, config = {}) {
     rmSync(archive, { force: true })
     rmSync(unpacked, { recursive: true, force: true })
     const exe = syncExePath()
-    if (exe === undefined) throw new Error('解压后没有找到 syncthing 可执行文件')
+    if (exe === undefined) throw new Error('解压后没有找到同步引擎的可执行文件')
     if (process.platform !== 'win32') {
       try { chmodSync(exe, 0o755) } catch { /* 手动 chmod 也能用 */ }
     }
@@ -3742,7 +3742,7 @@ export function apply(ctx, config = {}) {
     if (existsSync(join(syncHomeDir, 'config.xml'))) return
     mkdirSync(syncHomeDir, { recursive: true })
     const answer = await runCommand(exe, ['generate', `--home=${syncHomeDir}`], 120000)
-    if (answer.code !== 0) throw new Error(`Syncthing 初始化失败：${answer.stderr.trim() === '' ? answer.code : answer.stderr.trim()}`)
+    if (answer.code !== 0) throw new Error(`同步引擎初始化失败：${answer.stderr.trim() === '' ? answer.code : answer.stderr.trim()}`)
   }
 
   /** 本机的同步监听地址：当前渠道的虚拟地址（网关取 VIP，局域网取本机局域网 IP）。 */
@@ -3765,7 +3765,7 @@ export function apply(ctx, config = {}) {
       signal: AbortSignal.timeout(init?.timeoutMs ?? 5000),
     })
     const text = await response.text()
-    if (!response.ok) throw new Error(`Syncthing ${restPath} → ${response.status}${text === '' ? '' : `：${text.slice(0, 160)}`}`)
+    if (!response.ok) throw new Error(`同步引擎接口 ${restPath} 返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 160)}`}`)
     return text === '' ? null : JSON.parse(text)
   }
 
@@ -3844,12 +3844,12 @@ export function apply(ctx, config = {}) {
       })
       const deadline = Date.now() + 20000
       while (Date.now() < deadline && !(await syncReachable())) await new Promise((resolve) => setTimeout(resolve, 400))
-      if (!(await syncReachable())) throw new Error(`Syncthing 20 秒内没有就绪（详见 ${syncLogName}）`)
+      if (!(await syncReachable())) throw new Error(`同步引擎 20 秒内没有就绪（详见同步日志）`)
       syncSetPhase('start', '读取设备 ID')
       await syncHarden()
       const status = await syncApi('/rest/system/status')
       state.deviceId = String(status?.myID ?? '')
-      if (state.deviceId === '') throw new Error('Syncthing 起来了但没有报出设备 ID')
+      if (state.deviceId === '') throw new Error('同步引擎起来了但没有报出设备 ID')
       syncSave()
       syncSetPhase('ready')
       void startSyncEvents()

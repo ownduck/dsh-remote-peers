@@ -3746,13 +3746,13 @@ const markdownLabels = {
         const total = Number(status?.download?.total ?? 0)
         const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`
         if (phase === 'download') {
-          if (total > 0) return `正在下载 Syncthing ${Math.floor((received / total) * 100)}%（${mb(received)} / ${mb(total)}）`
-          return received > 0 ? `正在下载 Syncthing（已收 ${mb(received)}）` : '正在下载 Syncthing'
+          if (total > 0) return `正在下载同步引擎 ${Math.floor((received / total) * 100)}%（${mb(received)} / ${mb(total)}）`
+          return received > 0 ? `正在下载同步引擎（已收 ${mb(received)}）` : '正在下载同步引擎'
         }
-        if (phase === 'init') return '正在生成 Syncthing 配置与证书'
-        if (phase === 'start') return `正在启动 Syncthing 实例${status?.phaseDetail === '' ? '' : `（${status.phaseDetail}）`}`
+        if (phase === 'init') return '正在生成同步引擎的配置与证书'
+        if (phase === 'start') return `正在启动同步引擎${status?.phaseDetail === '' ? '' : `（${status.phaseDetail}）`}`
         if (phase === 'idle') return '正在准备启动'
-        return '正在准备 Syncthing'
+        return '正在准备同步引擎'
       }
 
       /** 「远端同步」卡片：区块总开关 + 记录表；记录本身两端各有一份、改哪端都双向同步。 */
@@ -4280,7 +4280,7 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '忽略列表', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: styles.gatewayHint }, '一行一条，按 Syncthing 的匹配规则生效（如 node_modules、*.log）。这些内容不会同步。'),
+              h('div', { style: styles.gatewayHint }, '一行一条，按通配符匹配（如 node_modules、*.log）。这些内容不会同步。'),
               h('textarea', {
                 style: { ...styles.input, width: '100%', height: 220, resize: 'vertical', fontFamily: 'monospace' },
                 value: syncIgnore.lines,
