@@ -1967,27 +1967,47 @@ export function apply(ctx, config = {}) {
   }
 
   const SSH_ELEVATION_TTL = 15 * 60_000
-  /** 当前这一份提权凭据：`{ mode, until, token }`；换连接时靠 token 认领，撤销后立刻失效。 */
-  let sshElevationGrant = null
+  /** 同时在手的提权凭据上限：超了先清过期的，再清最早的一条。 */
+  const SSH_ELEVATION_MAX = 16
+  /**
+   * 当前的提权凭据表：`token → { mode, until }`。多个请求方（A 端、B 端…）各拿各的 token，
+   * 互不覆盖；只存内存、不落盘，过期和撤销都会删条目，规模恒定在 `SSH_ELEVATION_MAX` 以内。
+   */
+  const sshElevationGrants = new Map()
+
+  /** 清掉过期条目，并把条数压到上限内（Map 保留插入顺序，删的就是最早的）。 */
+  function sshPruneElevations() {
+    const now = Date.now()
+    for (const [token, grant] of sshElevationGrants) {
+      if (grant.until <= now) sshElevationGrants.delete(token)
+    }
+    while (sshElevationGrants.size > SSH_ELEVATION_MAX) {
+      const oldest = sshElevationGrants.keys().next().value
+      if (oldest === undefined) break
+      sshElevationGrants.delete(oldest)
+    }
+  }
 
   /**
    * 开 / 撤临时提权。凭据只存在内存里，对端的「远程访问」档位（`access.json`）一个字都不改。
    * 调用方拿 `token` 在 SSH 口令里认领（`<密钥>#<token>`），只有那条连接会被放成提权档。
-   * @param mode - 目标档位；空串或 `off` 表示立刻撤销
+   * @param mode - 目标档位；空串或 `off` 表示撤销
    * @param ttlMs - 有效期（毫秒），不传按 15 分钟
-   * @param token - 撤销时的凭据；空串表示撤当前这份
+   * @param token - 撤销哪一份凭据；空串表示当前请求方那份（没有就什么都不撤）
    * @returns `{ mode, until, token }`，撤销后全为空
    */
   function sshSetElevation(mode, ttlMs, token) {
     if (typeof mode !== 'string' || mode === '' || mode === 'off') {
-      if (sshElevationGrant !== null && (token === undefined || token === '' || token === sshElevationGrant.token)) {
-        sshElevationGrant = null
-      }
+      if (token !== undefined && token !== '') sshElevationGrants.delete(token)
       return { mode: '', until: 0, token: '' }
     }
+    sshPruneElevations()
     const ttl = Number(ttlMs) > 0 ? Math.min(Number(ttlMs), SSH_ELEVATION_TTL) : SSH_ELEVATION_TTL
-    sshElevationGrant = { mode: normalizeSshAccess(mode), until: Date.now() + ttl, token: randomBytes(8).toString('hex') }
-    return { mode: sshElevationGrant.mode, until: sshElevationGrant.until, token: sshElevationGrant.token }
+    const key = randomBytes(8).toString('hex')
+    const grant = { mode: normalizeSshAccess(mode), until: Date.now() + ttl }
+    sshElevationGrants.set(key, grant)
+    sshPruneElevations()
+    return { mode: grant.mode, until: grant.until, token: key }
   }
 
   /** 客户端给的路径 → 真实路径，并在前两档挡住越界（含 `..` 绕出主目录）。 */
@@ -2272,8 +2292,9 @@ export function apply(ctx, config = {}) {
         const givenToken = at === -1 ? '' : presented.slice(at + 1)
         const accepted = auth.method === 'password' && secretEquals(givenSecret, effectiveToken())
         if (accepted) {
-          const grant = sshElevationGrant
-          if (grant !== null && grant.until > Date.now() && givenToken !== '' && secretEquals(givenToken, grant.token)) {
+          sshPruneElevations()
+          const grant = givenToken === '' ? undefined : sshElevationGrants.get(givenToken)
+          if (grant !== undefined && grant.until > Date.now()) {
             client.dshElevationMode = grant.mode
             client.dshElevationUntil = grant.until
           }
@@ -2421,12 +2442,17 @@ export function apply(ctx, config = {}) {
     const gate = peerForAccess(id)
     if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
     const peerEntry = gate.entry
+    const revoke = String(mode ?? '') === ''
+    // 撤销只撤我们自己那份凭据：对端可能同时给别的请求方发过 token，不能一把清空。
+    const body = revoke
+      ? { mode: '', token: peerElevations.get(peerEntry.id)?.token ?? '' }
+      : { mode: String(mode), ttlMs: Number(ttlMs) || 0 }
     let response
     try {
       response = await fetch(upstreamUrl(peerEntry, '/remote-peers/ssh/elevate'), {
         method: 'POST',
         headers: { ...peerHeaders(peerEntry), 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: String(mode ?? ''), ttlMs: Number(ttlMs) || 0 }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
       })
     } catch (error) {
@@ -2434,12 +2460,12 @@ export function apply(ctx, config = {}) {
     }
     if (response.status === 401) throw sshError('ssh/peer-denied', '对端拒绝了共享密钥')
     if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
-    const body = await response.json()
-    if (String(mode ?? '') === '') {
+    if (revoke) {
       peerElevations.delete(peerEntry.id)
       return { token: '', mode: '', until: 0 }
     }
-    const grant = { token: String(body?.token ?? ''), mode: normalizeSshAccess(body?.mode), until: Number(body?.until) || 0 }
+    const grantBody = await response.json()
+    const grant = { token: String(grantBody?.token ?? ''), mode: normalizeSshAccess(grantBody?.mode), until: Number(grantBody?.until) || 0 }
     if (grant.token === '' || grant.until <= Date.now()) throw sshError('ssh/elevate-failed', '对端没有给出有效的提权凭据')
     peerElevations.set(peerEntry.id, grant)
     return { ...grant }

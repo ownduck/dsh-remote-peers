@@ -154,7 +154,8 @@ check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 
 // 对端只有一档权限：需要整机路径的同步只能在对端挂带 token 的临时提权，不改它的权限设置。
 check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'"))
 check('提权只认领到那条连接', host.includes('sshAccessFor(client)') && host.includes('dshElevationUntil') && host.includes("`${authSecret}#${elevated.token}`"))
-check('提权不落盘且自动过期', host.includes('sshElevationGrant') && host.includes('SSH_ELEVATION_TTL') && host.includes('until > Date.now()'))
+check('提权凭据按请求方分开存', host.includes('sshElevationGrants') && host.includes('SSH_ELEVATION_MAX') && host.includes('sshPruneElevations'))
+check('提权不落盘且自动过期', host.includes('SSH_ELEVATION_TTL') && host.includes('until <= now'))
 check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('临时提权并继续') && client.includes("mode: 'full', ttlMs"))
 check('关掉选择器就撤销提权', client.includes("mode: '' })") && client.includes("call('ssh/elevate/peer', { id: peerId"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
