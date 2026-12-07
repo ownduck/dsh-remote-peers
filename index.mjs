@@ -3631,6 +3631,35 @@ export function apply(ctx, config = {}) {
     return existsSync(exe) ? exe : undefined
   }
 
+  /**
+   * 用系统 curl 下一个文件：Node 自带的 fetch 在部分机器上拿到响应头和 content-length 后正文一直不来
+   * （对端实测三次全 120 秒超时、落 0 字节），curl 走系统的 TLS 栈就没这问题。
+   * 进度靠轮询落地文件的大小，源给了 content-length 才算百分比。
+   * @returns 空串表示成功，否则是给面板看的失败原因
+   */
+  async function syncDownloadFile(url, archive) {
+    const bin = process.platform === 'win32' ? 'curl.exe' : 'curl'
+    const head = await runCommand(bin, ['-sIL', '--max-time', '20', url], 30000).catch(() => null)
+    const lengths = [...String(head?.stdout ?? '').matchAll(/content-length:\s*(\d+)/gi)]
+    syncDownload.total = lengths.length === 0 ? 0 : Number(lengths.at(-1)[1]) || 0
+    syncDownload.received = 0
+    rmSync(archive, { force: true })
+    const child = spawn(bin, ['-L', '--fail', '--silent', '--show-error', '-o', archive, '--max-time', '300', url], { windowsHide: true })
+    let failure = ''
+    child.stderr.on('data', (chunk) => { failure += String(chunk) })
+    const poll = setInterval(() => {
+      try { syncDownload.received = statSync(archive).size } catch { /* 文件还没落地 */ }
+    }, 250)
+    const code = await new Promise((resolve) => {
+      child.once('exit', resolve)
+      child.once('error', (error) => { failure = String(error?.message ?? error); resolve(-1) })
+    })
+    clearInterval(poll)
+    if (code !== 0) return failure.trim() === '' ? `curl 退出码 ${String(code)}` : failure.trim().slice(0, 200)
+    try { syncDownload.received = statSync(archive).size } catch { /* 下面统一判空 */ }
+    return syncDownload.received === 0 ? '拿到的文件是空的' : ''
+  }
+
   /** 缺二进制时下载并按钉死的 sha256 校验，再用系统 tar 解压（Windows 自带 bsdtar）。 */
   async function ensureSyncBinary() {
     const ready = syncExePath()
@@ -3641,31 +3670,19 @@ export function apply(ctx, config = {}) {
     const base = `${SYNC.downloadBase}/v${SYNC.version}/${asset}`
     mkdirSync(syncBinDir, { recursive: true })
     const archive = join(syncBinDir, asset)
-    syncDownload.received = 0
-    syncDownload.total = 0
     let downloaded = false
     let lastFailure = ''
     for (const prefix of SYNC.downloadMirrors) {
       const url = `${prefix}${base}`
       logger.info('remote-peers: 首次启用远端同步，下载 Syncthing %s', url)
       syncSetPhase('download', prefix === '' ? 'GitHub 直连' : prefix.replace(/^https:\/\//, '').replace(/\/$/, '') + ' 镜像')
-      syncDownload.received = 0
-      syncDownload.total = 0
-      try {
-        const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(120000) })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        syncDownload.total = Number(response.headers.get('content-length') ?? 0) || 0
-        const source = Readable.fromWeb(response.body)
-        source.on('data', (chunk) => { syncDownload.received += chunk.length })
-        await pipeline(source, createWriteStream(archive))
-        if (syncDownload.received === 0) throw new Error('拿到的文件是空的')
+      const failure = await syncDownloadFile(url, archive)
+      if (failure === '') {
         downloaded = true
         break
-      } catch (error) {
-        lastFailure = String(error?.message ?? error)
-        rmSync(archive, { force: true })
-        hostDiag(`syncthing download ${url}: ${lastFailure}`)
       }
+      lastFailure = failure
+      hostDiag(`syncthing download ${url}: ${failure}`)
     }
     if (!downloaded) throw new Error(`下载 Syncthing 失败（直连与镜像都没通）：${lastFailure}；也可手动放一份到 ${syncBinDir}`)
     syncSetPhase('download', '校验与解压')
