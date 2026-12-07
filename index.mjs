@@ -3774,8 +3774,6 @@ export function apply(ctx, config = {}) {
 
   let syncChild
   let syncBoot
-  /** 「对端为准」的定时回退：本机删掉/改掉的文件要能在几秒内被拉回来，不用等下次对账。 */
-  let syncRevertTimer
   let syncEventsBusy = false
 
   /** 起守护进程：接管上次留下的实例，否则 spawn 一个新的（stdio 落盘，无窗口）。 */
@@ -3840,12 +3838,6 @@ export function apply(ctx, config = {}) {
       syncSetPhase('ready')
       void startSyncEvents()
       void syncReconcileAll().catch((error) => hostDiag(`sync reconcile: ${String(error?.message ?? error)}`))
-      syncRevertTimer = setInterval(() => {
-        for (const record of syncLoad().records) {
-          if (record.mode !== 'remote') continue
-          void syncRevertIfIdle(syncFolderIdOf(record)).catch((error) => hostDiag(`sync revert: ${String(error?.message ?? error)}`))
-        }
-      }, 15000)
     })().finally(() => { syncBoot = undefined })
     return syncBoot
   }
@@ -3874,10 +3866,6 @@ export function apply(ctx, config = {}) {
 
   /** 优雅关闭：先 REST shutdown，等不到退出就整棵进程树杀掉（v2 的 monitor 会留子进程）。 */
   async function stopSyncDaemon() {
-    if (syncRevertTimer !== undefined) {
-      clearInterval(syncRevertTimer)
-      syncRevertTimer = undefined
-    }
     const state = syncLoad()
     const child = syncChild
     syncChild = undefined
@@ -3967,10 +3955,10 @@ export function apply(ctx, config = {}) {
       })
   }
 
-  /** 首同步口径：`merge` 双向、`local` 本端覆盖对端（本端只发）、`remote` 对端覆盖本端（本端只收）。 */
-  const SYNC_FOLDER_TYPES = Object.freeze({ merge: 'sendreceive', local: 'sendonly', remote: 'receiveonly' })
-
-  /** 建（或刷新）一条 folder：冲突副本留 5 份、不要回收站版本。 */
+  /**
+   * 建（或刷新）一条 folder：一律 `sendreceive`（真双向，删改都双向传播）。
+   * 「本机为准 / 对端为准」只决定启用前清哪边，不改变 folder 类型。冲突副本留 5 份、不要回收站版本。
+   */
   async function ensureSyncFolder(record, info) {
     const state = syncLoad()
     const id = syncFolderIdOf(record)
@@ -3980,7 +3968,7 @@ export function apply(ctx, config = {}) {
       id,
       label: `同步 ${basename(record.localPath)}`,
       path: record.localPath,
-      type: SYNC_FOLDER_TYPES[record.mode] ?? 'sendreceive',
+      type: 'sendreceive',
       devices: [{ deviceID: state.deviceId }, { deviceID: info.deviceId }],
       paused: false,
       versioning: {},
@@ -4007,15 +3995,43 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 对端为准的 folder 是 receiveonly，但它不会自己删掉本机多出来的文件：
-   * 等这一轮下载都落完，再调一次 revert，把本机独有/被改过的内容按对端状态回退。
+   * 首次启用前清一次目标目录：本机为准清对端，对端为准清本机。
+   * 「合并」不清；清过的记录写 `primed: true`，以后重启/断线都不会再清。
+   * @param record - 同步记录
+   * @param peer - 目标节点
    */
-  async function syncRevertIfIdle(id) {
-    const status = await syncApi(`/rest/db/status?folder=${encodeURIComponent(id)}`)
-    if (Number(status?.needFiles ?? 0) !== 0 || Number(status?.needBytes ?? 0) !== 0) return
-    // 对端一次都没连上过时索引是空的，这时候回退会把本机删空。
-    if (Number(status?.globalFiles ?? 0) === 0) return
-    await syncApi(`/rest/db/revert?folder=${encodeURIComponent(id)}`, { method: 'POST' })
+  async function syncPrime(record, peer) {
+    if (record.mode === 'local') await syncClearPeerDir(peer, record.peerPath)
+    if (record.mode === 'remote') syncClearLocalDir(record.localPath)
+  }
+
+  /** 清空本机目录：除了 Syncthing 自己的标记，全删（被忽略的文件也一起清）。 */
+  function syncClearLocalDir(dir) {
+    if (!existsSync(dir)) return
+    for (const name of readdirSync(dir)) {
+      if (name === '.stfolder' || name === '.stignore') continue
+      rmSync(join(dir, name), { recursive: true, force: true })
+    }
+  }
+
+  /** 清空对端目录：走节点 SSH 执行一段 PowerShell，Windows 与 PowerShell 口径一致。 */
+  async function syncClearPeerDir(peer, dir) {
+    const path = String(dir ?? '').replace(/\\/gu, '/')
+    if (path === '') return
+    const sessionId = (await sshConnect({ id: peer.id })).sessionId
+    const quoted = path.replace(/'/gu, "''")
+    const script = `$p='${quoted}'; Get-ChildItem -LiteralPath $p -Force | Where-Object { $_.Name -ne '.stfolder' -and $_.Name -ne '.stignore' } | Remove-Item -Recurse -Force`
+    const result = await sshExec({ sessionId, command: script, timeoutMs: 120000 })
+    if (result?.ok !== true) throw new Error(`清空对端目录失败：${result?.stderr || '命令没有返回成功'}`)
+  }
+
+  function syncPatchRecord(uuid, patch) {
+    const state = syncLoad()
+    const record = state.records.find((item) => item.uuid === uuid)
+    if (record === undefined) return undefined
+    Object.assign(record, patch)
+    syncSave()
+    return record
   }
 
   async function syncApplyRecord(record) {
@@ -4025,10 +4041,13 @@ export function apply(ctx, config = {}) {
       await pauseSyncFolder(id, true)
       return
     }
+    if (record.primed === false) {
+      await syncPrime(record, peer)
+      syncPatchRecord(record.uuid, { primed: true })
+    }
     const info = await syncPeerInfo(peer)
     await ensureSyncDevice(peer, info)
     await ensureSyncFolder(record, info)
-    if (record.mode === 'remote') await syncRevertIfIdle(id)
   }
 
   async function syncReconcileAll() {
@@ -4065,6 +4084,7 @@ export function apply(ctx, config = {}) {
       enabledRemote: input?.enabledRemote === true,
       mode: input?.mode === 'local' || input?.mode === 'remote' ? input.mode : 'merge',
       ignores: Array.isArray(input?.ignores) ? input.ignores.map((line) => String(line)) : [...SYNC.ignores],
+      primed: input?.primed === true,
       updatedAt: Number(input?.updatedAt ?? Date.now()),
     }
   }
@@ -4080,6 +4100,7 @@ export function apply(ctx, config = {}) {
       enabledRemote: record.enabledLocal,
       mode: record.mode === 'local' ? 'remote' : record.mode === 'remote' ? 'local' : 'merge',
       ignores: record.ignores,
+      primed: true,
       updatedAt: record.updatedAt,
     }
   }
@@ -4151,6 +4172,8 @@ export function apply(ctx, config = {}) {
       try {
         // 对端发来的已经按我的视角换过（它的 local 就是我的 peer），这里直接收下；再换一次会把两端对调回原样。
         record = syncNormalizeRecord(incoming)
+        // 清理只由记录发起方做：镜像过来的记录永远算「已清理」。
+        record.primed = true
       } catch (error) {
         hostDiag(`sync receive ${String(incoming?.uuid ?? '')}: ${String(error?.message ?? error)}`)
         continue

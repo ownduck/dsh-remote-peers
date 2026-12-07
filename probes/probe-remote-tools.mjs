@@ -177,10 +177,11 @@ check('忽略列表随记录镜像', host.includes('ignores: record.ignores') &&
 // Syncthing 的监听字段是 listenAddresses（数组）：写成单数会被静默丢掉，退回默认 22000 口。
 check('同步监听口绑全体网卡', host.includes('listenAddresses: [`tcp://0.0.0.0:${state.listenPort}`]') && !host.includes('listenAddress: `'))
 check('网关节点的同步口走转发口', host.includes('GATEWAY.syncPortBase') && host.includes('function syncDeviceAddressOf') && host.includes("method: 'PUT'"))
-// receiveonly 不会自动删本机多出来的文件：下载落完之后主动 revert 一次。
-check('对端为准会回退本机多余文件', host.includes("record.mode === 'remote') await syncRevertIfIdle(id)") && host.includes('/rest/db/revert?folder='))
-// 本机删掉的文件几秒内就得被拉回来，不能等下一次对账。
-check('对端为准定时回退', host.includes('syncRevertTimer = setInterval') && host.includes('globalFiles'))
+// folder 一律双向：只发/只收不出现在业务里，「谁为准」只在启用前清一次目录。
+check('folder 固定双向', host.includes("type: 'sendreceive',") && !host.includes('SYNC_FOLDER_TYPES'))
+check('首同步按模式清目标目录', host.includes('async function syncPrime(record, peer)') && host.includes('syncClearPeerDir') && host.includes('syncClearLocalDir'))
+check('清理只做一次', host.includes('record.primed === false') && host.includes("syncPatchRecord(record.uuid, { primed: true })"))
+check('镜像记录不触发清理', host.includes('record.primed = true'))
 // 对端是 Windows：盘符路径按它的写法显示，读目录内部仍走 `/`。
 check('对端 Windows 路径显示反斜杠', client.includes('function nativePeerPath') && client.includes('nativePeerPath(record.peerPath)'))
 

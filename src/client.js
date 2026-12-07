@@ -3994,14 +3994,14 @@ const markdownLabels = {
           ))
       }
 
-      /** 首同步确认：两边都有东西时才问口径；两种单向覆盖要求把词打全。 */
+      /** 首同步确认：两边都有东西时才问口径；清空动作只发生这一次，之后一律双向。 */
       function renderSyncFirstAsk() {
         if (syncFirst === null) return null
         const close = () => setSyncFirst(null)
         const options = [
           { id: 'merge', label: '合并', hint: '两边内容都留下，同路径不同内容留冲突副本（默认）' },
-          { id: 'local', label: '本机为准', hint: '本机目录覆盖对端目录，对端独有的文件会消失' },
-          { id: 'remote', label: '对端为准', hint: '对端目录覆盖本机目录，本机独有的文件会消失' },
+          { id: 'local', label: '本机为准', hint: '先清空对端目录（含被忽略的文件），再双向同步' },
+          { id: 'remote', label: '对端为准', hint: '先清空本机目录（含被忽略的文件），再双向同步' },
         ]
         const needed = syncFirst.mode === 'local' ? '覆盖对端' : syncFirst.mode === 'remote' ? '覆盖本机' : ''
         const typed = syncFirst.confirmText.trim() === needed
