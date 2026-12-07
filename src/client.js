@@ -4150,19 +4150,15 @@ const markdownLabels = {
                 navButton('回到工作目录', !canHome, navHomeGlyph(16), () => go(syncPicker.home)),
                 h('select', {
                   style: {
-                    ...styles.input, width: 132, flexShrink: 0, marginLeft: 6, height: 26, padding: '0 4px',
+                    ...styles.input, width: 110, flexShrink: 0, marginLeft: 6, height: 26, padding: '0 4px',
                     fontSize: 12, color: T.pri, cursor: 'pointer',
                   },
-                  title: syncPicker.roots.length > 0 && String(syncPicker.roots[0].path).startsWith('/')
-                    ? '根目录下的一级目录'
-                    : '根目录下的各盘',
-                  value: '',
-                  onChange: (event) => {
-                    const picked = event.target.value
-                    if (picked !== '') go(picked)
-                  },
+                  title: '根目录下的一级',
+                  value: syncPicker.roots.reduce((found, root) => (
+                    syncPicker.path.replace(/\\/gu, '/').startsWith(root.path) && root.path.length > found.length ? root.path : found
+                  ), ''),
+                  onChange: (event) => go(event.target.value),
                 },
-                  h('option', { value: '' }, syncPicker.roots.length > 0 && String(syncPicker.roots[0].path).startsWith('/') ? '根目录' : '此电脑'),
                   syncPicker.roots.map((root) => h('option', { key: root.path, value: root.path }, root.label)),
                 ),
                 // 面包屑：每一层可点，最后一层加粗表示「你现在在这」。
