@@ -419,10 +419,17 @@ export function apply(ctx, config = {}) {
           if (state.master) {
             void startSyncDaemon()
               .then(() => syncReconcileAll())
-              .catch((error) => hostDiag(`sync start: ${String(error?.message ?? error)}`))
+              .catch((error) => {
+                // 失败原因留在面板上：启动是一次性的，卡住不报错时用户只能看到「生成中…」。
+                syncLastError = String(error?.message ?? error)
+                syncSetPhase('error')
+                hostDiag(`sync start: ${syncLastError}`)
+              })
           } else {
             await syncReconcileAll()
             await stopSyncDaemon()
+            syncLastError = ''
+            syncSetPhase('idle')
           }
           return ok(syncStatusOf())
         }
@@ -3578,6 +3585,20 @@ export function apply(ctx, config = {}) {
   const syncStateFile = join(syncRootDir, 'state.json')
   const syncLogName = join(syncRootDir, 'syncthing.log')
 
+  /**
+   * 启动阶段：面板靠它说清「卡在哪」，不用只显示一句「生成中…」。
+   * `download` 下载二进制 → `init` 生成配置 → `start` 起实例等 REST → `ready` 就绪；失败落 `error` 并带上原文。
+   */
+  let syncPhase = 'idle'
+  let syncPhaseDetail = ''
+  let syncLastError = ''
+  /** 下载进度：源给了 content-length 就有总数，否则只报已收字节。 */
+  const syncDownload = { received: 0, total: 0 }
+  function syncSetPhase(phase, detail = '') {
+    syncPhase = phase
+    syncPhaseDetail = detail
+  }
+
   /** 同步侧的持久状态：身份、端口、区块总开关、记录与墓碑。 */
   let syncState
   function syncLoad() {
@@ -3620,21 +3641,34 @@ export function apply(ctx, config = {}) {
     const base = `${SYNC.downloadBase}/v${SYNC.version}/${asset}`
     mkdirSync(syncBinDir, { recursive: true })
     const archive = join(syncBinDir, asset)
+    syncDownload.received = 0
+    syncDownload.total = 0
     let downloaded = false
+    let lastFailure = ''
     for (const prefix of SYNC.downloadMirrors) {
       const url = `${prefix}${base}`
       logger.info('remote-peers: 首次启用远端同步，下载 Syncthing %s', url)
+      syncSetPhase('download', prefix === '' ? 'GitHub 直连' : prefix.replace(/^https:\/\//, '').replace(/\/$/, '') + ' 镜像')
+      syncDownload.received = 0
+      syncDownload.total = 0
       try {
         const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(120000) })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        await pipeline(Readable.fromWeb(response.body), createWriteStream(archive))
+        syncDownload.total = Number(response.headers.get('content-length') ?? 0) || 0
+        const source = Readable.fromWeb(response.body)
+        source.on('data', (chunk) => { syncDownload.received += chunk.length })
+        await pipeline(source, createWriteStream(archive))
+        if (syncDownload.received === 0) throw new Error('拿到的文件是空的')
         downloaded = true
         break
       } catch (error) {
-        hostDiag(`syncthing download ${url}: ${String(error?.message ?? error)}`)
+        lastFailure = String(error?.message ?? error)
+        rmSync(archive, { force: true })
+        hostDiag(`syncthing download ${url}: ${lastFailure}`)
       }
     }
-    if (!downloaded) throw new Error('下载 Syncthing 失败（直连与镜像都没通），可手动放一份到 ' + syncBinDir)
+    if (!downloaded) throw new Error(`下载 Syncthing 失败（直连与镜像都没通）：${lastFailure}；也可手动放一份到 ${syncBinDir}`)
+    syncSetPhase('download', '校验与解压')
     const digest = createHash('sha256').update(readFileSync(archive)).digest('hex')
     if (digest !== SYNC.sha256[key]) {
       rmSync(archive, { force: true })
@@ -3714,15 +3748,19 @@ export function apply(ctx, config = {}) {
     if (syncChild !== undefined) return
     if (syncBoot !== undefined) return syncBoot
     syncBoot = (async () => {
+      syncLastError = ''
       const exe = await ensureSyncBinary()
+      syncSetPhase('init', '生成配置与证书')
       await ensureSyncConfig(exe)
       mkdirSync(syncRootDir, { recursive: true })
       if (state.guiPort !== 0 && await syncReachable()) {
         state.listenPort = syncListenPortOf()
         syncSave()
+        syncSetPhase('ready')
         void startSyncEvents()
         return
       }
+      syncSetPhase('start', '启动实例')
       // 上次客户端崩掉留下的实例（v2 的 monitor 树）：先整棵清掉，再挑空闲口起新的。
       const stalePid = Number(state.pid ?? 0)
       if (pidAlive(stalePid)) {
@@ -3756,11 +3794,14 @@ export function apply(ctx, config = {}) {
       })
       const deadline = Date.now() + 20000
       while (Date.now() < deadline && !(await syncReachable())) await new Promise((resolve) => setTimeout(resolve, 400))
-      if (!(await syncReachable())) throw new Error('Syncthing 20 秒内没有就绪（详见 syncthing.log）')
+      if (!(await syncReachable())) throw new Error(`Syncthing 20 秒内没有就绪（详见 ${syncLogName}）`)
+      syncSetPhase('start', '读取设备 ID')
       await syncHarden()
       const status = await syncApi('/rest/system/status')
       state.deviceId = String(status?.myID ?? '')
+      if (state.deviceId === '') throw new Error('Syncthing 起来了但没有报出设备 ID')
       syncSave()
+      syncSetPhase('ready')
       void startSyncEvents()
       void syncReconcileAll().catch((error) => hostDiag(`sync reconcile: ${String(error?.message ?? error)}`))
     })().finally(() => { syncBoot = undefined })
@@ -4049,6 +4090,10 @@ export function apply(ctx, config = {}) {
     return {
       version: SYNC.version,
       ready: state.deviceId !== '' && syncChild !== undefined,
+      phase: syncPhase,
+      phaseDetail: syncPhaseDetail,
+      download: { received: syncDownload.received, total: syncDownload.total },
+      error: syncLastError,
       deviceId: state.deviceId,
       syncPort: state.listenPort,
       address: syncAddressOf(),
@@ -4241,7 +4286,11 @@ export function apply(ctx, config = {}) {
 
   // 上次开着远端同步：客户端启动就把实例带起来（先接管残留实例，再补配对），不必等用户点开面板。
   if (syncLoad().master === true) {
-    void startSyncDaemon().catch((error) => hostDiag(`sync boot: ${String(error?.message ?? error)}`))
+    void startSyncDaemon().catch((error) => {
+      syncLastError = String(error?.message ?? error)
+      syncSetPhase('error')
+      hostDiag(`sync boot: ${syncLastError}`)
+    })
   }
   // 客户端退出 / 插件热重载：实例跟着停，不留后台进程。
   ctx.effect(() => () => { void stopSyncDaemon() })

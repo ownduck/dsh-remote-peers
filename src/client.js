@@ -3689,16 +3689,39 @@ const markdownLabels = {
         return { text: value === 'syncing' ? '同步中' : value === 'scanning' ? '扫描中' : value, color: '#0969da' }
       }
 
+      /** 未就绪时的一句话：阶段 + 下载进度 + 失败原文，不让面板只剩「生成中…」。 */
+      function syncBootLine(status) {
+        const error = String(status?.error ?? '')
+        if (error !== '') return `启动失败：${error}`
+        const phase = String(status?.phase ?? '')
+        const received = Number(status?.download?.received ?? 0)
+        const total = Number(status?.download?.total ?? 0)
+        const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`
+        if (phase === 'download') {
+          if (total > 0) return `正在下载 Syncthing ${Math.floor((received / total) * 100)}%（${mb(received)} / ${mb(total)}）`
+          return received > 0 ? `正在下载 Syncthing（已收 ${mb(received)}）` : '正在下载 Syncthing'
+        }
+        if (phase === 'init') return '正在生成 Syncthing 配置与证书'
+        if (phase === 'start') return `正在启动 Syncthing 实例${status?.phaseDetail === '' ? '' : `（${status.phaseDetail}）`}`
+        if (phase === 'idle') return '还没开始启动'
+        return '正在准备 Syncthing'
+      }
+
       /** 「远端同步」卡片：区块总开关 + 记录表；记录本身两端各有一份、改哪端都双向同步。 */
       function renderSyncCard() {
         const status = syncStatus
         const busyHere = syncBusy !== ''
         const master = status?.master === true
+        const failed = master && String(status?.error ?? '') !== ''
         const badge = status === null
           ? { text: '读取中', color: T.ter }
-          : master
-            ? (status.ready === true ? { text: '已启用', color: '#1a7f37' } : { text: '正在启动', color: '#0969da' })
-            : { text: '未开启', color: T.ter }
+          : !master
+            ? { text: '未开启', color: T.ter }
+            : failed
+              ? { text: '启动失败', color: '#c0392b' }
+              : status.ready === true
+                ? { text: '已启用', color: '#1a7f37' }
+                : { text: '正在启动', color: '#0969da' }
         const peerLabel = (id) => {
           const peer = peers.find((item) => item.id === id)
           return peer === undefined ? '（已移除的节点）' : peerHeaderLabel(peer)
@@ -3712,6 +3735,13 @@ const markdownLabels = {
             h('h3', { style: styles.title }, '远程同步'),
             statePill(badge.text, badge.color),
             h('div', { style: { flex: 1 } }),
+            failed
+              ? h('button', {
+                  style: { ...styles.tableAction, width: 76 },
+                  disabled: busyHere,
+                  onClick: () => syncAct('master', () => call('sync/enable', { on: true })),
+                }, '重试')
+              : null,
             h('button', {
               style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
               disabled: busyHere,
@@ -3725,8 +3755,13 @@ const markdownLabels = {
                 h('span', { style: styles.muted }, '本机'),
                 h('span', { style: styles.mono }, `${status?.address === '' ? '—' : status?.address}:${status?.syncPort ?? 0}`),
                 h('span', { style: styles.muted }, '设备'),
-                h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, status?.deviceId === '' ? '生成中…' : status?.deviceId),
+                h('span', { style: { ...styles.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, status?.deviceId === '' ? '未就绪' : status?.deviceId),
               )
+            : null,
+
+          // 还没就绪时把「现在在干什么、卡在哪」摆出来：下载给出百分比，失败给出原文。
+          master && !live && status !== null
+            ? h('div', { style: { ...styles.muted, color: failed ? '#c0392b' : T.sec, overflowWrap: 'anywhere' } }, syncBootLine(status))
             : null,
 
           live

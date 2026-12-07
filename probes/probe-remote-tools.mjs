@@ -160,5 +160,10 @@ check('同步浏览需要完全权限', client.includes("!== 'full'") && client.
 check('关掉选择器就撤销提权', client.includes("mode: '' })") && client.includes("call('ssh/elevate/peer', { id: peerId"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
+// 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。
+check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.includes("syncSetPhase('init'") && host.includes("syncSetPhase('start'"))
+check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))
+check('启动失败留在面板上', host.includes('syncLastError = String(error?.message ?? error)') && client.includes('启动失败：'))
+check('未就绪给阶段说明与重试', client.includes('正在下载 Syncthing') && client.includes("'重试'"))
 
 finish()
