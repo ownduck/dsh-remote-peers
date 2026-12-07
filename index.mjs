@@ -600,9 +600,9 @@ export function apply(ctx, config = {}) {
             return fail(error?.code ?? 'ssh/sftp-failed', error instanceof Error ? error.message : String(error))
           }
         }
-        case 'ssh/access/peer': {
+        case 'ssh/elevate/peer': {
           try {
-            return ok(await sshSetPeerAccess(String(payload?.id ?? ''), String(payload?.mode ?? 'full')))
+            return ok(await sshElevatePeer(String(payload?.id ?? ''), String(payload?.mode ?? ''), payload?.ttlMs))
           } catch (error) {
             return fail(error?.code ?? 'ssh/peer-access-failed', error instanceof Error ? error.message : String(error))
           }
@@ -1500,6 +1500,11 @@ export function apply(ctx, config = {}) {
   const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
   /** 文件访问范围：`readonly` / `workspace` / `full`，启动时由 `ssh/access.json` 填入。 */
   let sshAccess = 'workspace'
+  /**
+   * 临时提权：只在内存里，`access.json` 一个字都不改，过期自动失效。
+   * 给「这一次要整机路径」的任务用（远程同步浏览），不能被当成改设置。
+   */
+  let sshElevation = null
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
   let sshHostKeyPromise = null
 
@@ -1552,6 +1557,7 @@ export function apply(ctx, config = {}) {
       port: sshServer.port > 0 ? sshServer.port : settings.sshServerPort,
       error: sshServer.error,
       access: sshAccess,
+      elevated: sshEffectiveAccess(),
       root: sshHomeDir(),
       nodeName: hostname(),
       platform: process.platform,
@@ -1952,6 +1958,33 @@ export function apply(ctx, config = {}) {
     return sshSnapshot()
   }
 
+  /**
+   * 这一刻真正生效的档位：临时提权还在有效期内就按它走，否则按用户自己的设置。
+   * 提权不落盘，进程重启即消失。
+   * @returns 生效的档位
+   */
+  function sshEffectiveAccess() {
+    return sshElevation !== null && Date.now() < sshElevation.until ? sshElevation.mode : sshAccess
+  }
+
+  const SSH_ELEVATION_TTL = 15 * 60_000
+
+  /**
+   * 开 / 撤临时提权：只改内存里的 `sshElevation`，用户的「远程访问」档位保持不变。
+   * @param mode - 目标档位；空串或 `off` 表示立刻撤销
+   * @param ttlMs - 有效期（毫秒），不传按 15 分钟
+   * @returns 提权后的快照
+   */
+  function sshSetElevation(mode, ttlMs) {
+    if (typeof mode !== 'string' || mode === '' || mode === 'off') {
+      sshElevation = null
+      return sshSnapshot()
+    }
+    const ttl = Number(ttlMs) > 0 ? Math.min(Number(ttlMs), SSH_ELEVATION_TTL) : SSH_ELEVATION_TTL
+    sshElevation = { mode: normalizeSshAccess(mode), until: Date.now() + ttl }
+    return sshSnapshot()
+  }
+
   /** 客户端给的路径 → 真实路径，并在前两档挡住越界（含 `..` 绕出主目录）。 */
   function sftpRealPath(raw) {
     const text = String(raw ?? '').replace(/\\/gu, '/')
@@ -1962,7 +1995,7 @@ export function apply(ctx, config = {}) {
       full = /^[A-Za-z]:/u.test(rest) ? rest : join(sshHomeDir(), rest)
     } else full = join(sshHomeDir(), text)
     const target = resolve(full)
-    if (sshAccess !== 'full') {
+    if (sshEffectiveAccess() !== 'full') {
       const roots = sshWorkspaceRoots()
       if (!roots.some((root) => insideRoot(target, root))) {
         throw sshError('sftp/denied', '这个路径不在允许范围内')
@@ -1993,7 +2026,7 @@ export function apply(ctx, config = {}) {
   function startSftpSession(sftp) {
     const handles = new Map()
     let seq = 0
-    const writable = () => sshAccess !== 'readonly'
+    const writable = () => sshEffectiveAccess() !== 'readonly'
     const DENIED = 3
     const FAILURE = 4
     const MISSING = 2
@@ -2346,6 +2379,8 @@ export function apply(ctx, config = {}) {
         running: body?.running === true,
         port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
         access: normalizeSshAccess(body?.access),
+        // 对端临时提权时的生效档位：只用于「这次要整机路径」的功能，不是对端的设置。
+        elevated: normalizeSshAccess(body?.elevated),
         // 对端的平台决定「完全权限」下的初始位置：Windows 列盘符，其余从根目录开始。
         platform: typeof body?.platform === 'string' ? body.platform : '',
       }
@@ -2355,22 +2390,24 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 请对端换一个权限档：对端的 SFTP 只有一档范围，需要整机路径的功能（远程同步）只能把
-   * 对端切到 `full`，不能在这边另开一条不受限制的通道。
+   * 给对端要一段临时提权：对端的 SFTP 只有一档范围，需要整机路径的功能（远程同步）
+   * 只能在对端内存里挂一段有效期，`access.json` 与它的「远程访问」档位都不动。
+   * 传空 `mode` 就是立刻撤销。
    * @param id - 对端记录 id
-   * @param mode - `readonly` / `workspace` / `full`
-   * @returns 对端切换后的快照
+   * @param mode - `full` 或空串（撤销）
+   * @param ttlMs - 有效期（毫秒），默认 15 分钟
+   * @returns 对端提权后的快照
    */
-  async function sshSetPeerAccess(id, mode) {
+  async function sshElevatePeer(id, mode, ttlMs) {
     const gate = peerForAccess(id)
     if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
     const peerEntry = gate.entry
     let response
     try {
-      response = await fetch(upstreamUrl(peerEntry, '/remote-peers/ssh/access'), {
+      response = await fetch(upstreamUrl(peerEntry, '/remote-peers/ssh/elevate'), {
         method: 'POST',
         headers: { ...peerHeaders(peerEntry), 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: normalizeSshAccess(mode) }),
+        body: JSON.stringify({ mode: String(mode ?? ''), ttlMs: Number(ttlMs) || 0 }),
         signal: AbortSignal.timeout(8000),
       })
     } catch (error) {
@@ -2379,7 +2416,7 @@ export function apply(ctx, config = {}) {
     if (response.status === 401) throw sshError('ssh/peer-denied', '对端拒绝了共享密钥')
     if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
     const body = await response.json()
-    return { ...sshSnapshot(), access: normalizeSshAccess(body?.access) }
+    return { ...sshSnapshot(), elevated: normalizeSshAccess(body?.elevated) }
   }
 
   /**
@@ -2893,6 +2930,7 @@ export function apply(ctx, config = {}) {
       const reported = await sshPeerStatus(session.peerId)
       if (reported.reachable === true) {
         if (typeof reported.access === 'string') session.remoteAccess = normalizeSshAccess(reported.access)
+        if (typeof reported.elevated === 'string') session.remoteElevated = normalizeSshAccess(reported.elevated)
         if (typeof reported.platform === 'string' && reported.platform !== '') session.remotePlatform = reported.platform
       }
     } catch {
@@ -2908,6 +2946,7 @@ export function apply(ctx, config = {}) {
       session,
       sessionId: String(payload.sessionId),
       access: await refreshRemoteAccess(session),
+      elevated: session.remoteElevated ?? session.remoteAccess ?? 'workspace',
       platform: session.remotePlatform ?? '',
     }
   }
@@ -3021,13 +3060,14 @@ export function apply(ctx, config = {}) {
    */
   async function sshSftpRoots(payload) {
     const view = await sftpViewOf(payload)
-    const { sessionId, access, platform } = view
+    const { sessionId, access, elevated, platform } = view
     const home = await resolveRemoteHome(view.session, payload?.dshSessionId)
     return {
       sessionId,
       access,
+      elevated,
       platform,
-      writable: access !== 'readonly',
+      writable: elevated !== 'readonly',
       home,
     }
   }
@@ -5913,15 +5953,15 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
     }
 
     // 对端自己只有一档权限：SFTP 不分「谁在问」，要么工作区要么整机。
-    // 所以要全机路径的功能（远程同步）只能请对端把档位切过去，不能在这里开第二条路。
-    if (url.pathname === '/remote-peers/ssh/access' && method === 'POST') {
+    // 要全机路径的功能（远程同步）只能申请一段临时提权：只进内存，不写 access.json，过期自动失效。
+    if (url.pathname === '/remote-peers/ssh/elevate' && method === 'POST') {
       let payload = {}
       try {
         payload = JSON.parse((await readBody(req)).toString('utf8'))
-      } catch { /* 空体按默认档处理 */ }
-      const snapshot = sshSetAccess(String(payload?.mode ?? ''))
+      } catch { /* 空体按撤销处理 */ }
+      const snapshot = sshSetElevation(String(payload?.mode ?? ''), payload?.ttlMs)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/ssh-access', ...snapshot }))
+      res.end(JSON.stringify({ type: 'remote-peers/ssh-elevate', ...snapshot }))
       return
     }
 

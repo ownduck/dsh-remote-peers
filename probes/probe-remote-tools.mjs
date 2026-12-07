@@ -151,9 +151,11 @@ check('本机目录用系统目录选择器', client.includes("ctx.get('remote.d
 check('对端选择器有盘符、地址栏与面包屑', client.includes('syncPicker.drives.length') && client.includes('输入绝对路径，回车跳转') && client.includes('crumbButton'))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
-// 对端只有一档权限：需要整机路径的同步只能请对端切到完全权限，不在这边另开通道。
-check('对端可被请求切到完全权限', host.includes("url.pathname === '/remote-peers/ssh/access'") && host.includes("case 'ssh/access/peer'"))
-check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('切到完全权限并继续'))
+// 对端只有一档权限：需要整机路径的同步只能在对端挂临时提权，不改它的权限设置。
+check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'") && host.includes('sshEffectiveAccess'))
+check('提权不落盘且自动过期', host.includes('let sshElevation = null') && host.includes('SSH_ELEVATION_TTL') && host.includes('Date.now() < sshElevation.until'))
+check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('临时提权并继续') && client.includes("mode: 'full', ttlMs"))
+check('关掉选择器就撤销提权', client.includes("mode: '' })") && client.includes("call('ssh/elevate/peer', { id: peerId"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
 

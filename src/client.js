@@ -3588,12 +3588,12 @@ const markdownLabels = {
         if (form === null || form.peerId === '' || syncPicker !== null) return
         const peer = peers.find((item) => item.id === form.peerId)
         const label = peer === undefined ? '' : peerHeaderLabel(peer)
-        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], home: '', loading: true, error: '' })
+        setSyncPicker({ sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], drives: [], home: '', loading: true, error: '' })
         try {
           const session = await call('ssh/connect', { id: form.peerId })
           const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
-          // 对端只有一档权限：要浏览整机就得让对端切到完全权限，不在这边开第二条通道。
-          if (String(roots.access ?? '') !== 'full') {
+          // 对端只有一档权限：要浏览整机只能在对端挂一段临时提权，它的「远程访问」设置不动。
+          if (String(roots.elevated ?? roots.access ?? '') !== 'full') {
             void call('ssh/close', { sessionId: session.sessionId }).catch(() => {})
             setSyncPicker(null)
             setSyncScope({ peerId: form.peerId, label, access: String(roots.access ?? '') })
@@ -3606,13 +3606,13 @@ const markdownLabels = {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
       }
-      /** 请对端切到完全权限后重新打开选择器。 */
+      /** 请对端挂一段临时提权后重新打开选择器。 */
       async function allowFullAccess() {
         const scope = syncScope
         if (scope === null) return
         setSyncBusy('access')
         try {
-          await call('ssh/access/peer', { id: scope.peerId, mode: 'full' })
+          await call('ssh/elevate/peer', { id: scope.peerId, mode: 'full', ttlMs: 15 * 60_000 })
           setSyncScope(null)
           await openSyncPicker()
         } catch (failure) {
@@ -3668,8 +3668,11 @@ const markdownLabels = {
       }
       async function closeSyncPicker() {
         const sessionId = syncPicker?.sessionId ?? ''
+        const peerId = syncPicker?.peerId ?? ''
         setSyncPicker(null)
         if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
+        // 临时提权用完即撤：对端的「远程访问」档位从头到尾没变，这里只是把内存里的那段收掉。
+        if (peerId !== '') void call('ssh/elevate/peer', { id: peerId, mode: '' }).catch(() => {})
       }
 
       /** 一条记录的短状态：只看本端 folder 的回话，没建出来就是「未连接」。 */
@@ -3949,19 +3952,19 @@ const markdownLabels = {
           ))
       }
 
-      /** 对端权限档不够时先问一句：要把对端切成完全权限再浏览。 */
+      /** 对端权限档不够时先问一句：给对端挂一段临时提权再浏览。 */
       function renderSyncScopeDialog() {
         if (syncScope === null) return null
         const close = () => setSyncScope(null)
         const busy = syncBusy === 'access'
         return dialogShell(close, 520,
           h('div', { style: styles.permDialogContent },
-            dialogHead(null, '对端权限不够', close),
+            dialogHead(null, '需要临时提权', close),
             h('div', { style: styles.permDialogBody },
               h('div', { style: styles.gatewayHint },
-                `远程同步要看到对端全部路径。对端的文件通道只有一档权限，不能只给同步开一条特例通道，所以要先把${syncScope.label === '' ? '对端' : syncScope.label}的「远程访问」切成「完全权限」。`),
+                `远程同步要看到对端全部路径。对端的文件通道只有一档范围，不能只给同步开特例，所以会给${syncScope.label === '' ? '对端' : syncScope.label}挂一段临时提权。`),
               h('div', { style: { ...styles.gatewayHint, marginTop: 8 } },
-                '切开后那边的「远程访问」也会能看到整台机器，随时可以在那边改回「工作区内修改」。'),
+                '只存在内存里，15 分钟自动失效；关掉这个选择器也会立刻撤销。对端「远程访问」原来的档位不会被改。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
@@ -3970,7 +3973,7 @@ const markdownLabels = {
               style: busy ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
               disabled: busy,
               onClick: () => void allowFullAccess(),
-            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '切换中') : '切到完全权限并继续'),
+            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '提权中') : '临时提权并继续'),
           ))
       }
 
