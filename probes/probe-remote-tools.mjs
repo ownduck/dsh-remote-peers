@@ -149,6 +149,8 @@ check('添加同步是弹窗', client.includes('renderSyncFormDialog()') && clie
 check('节点下拉用备注(机器名)', client.includes('peerHeaderLabel(peer)'))
 check('本机目录用系统目录选择器', client.includes("ctx.get('remote.directoryPicker')") && client.includes('pickDirectory: pickLocalDirectory'))
 check('对端选择器有盘符、地址栏与面包屑', client.includes('syncPicker.drives.length') && client.includes('输入绝对路径，回车跳转') && client.includes('crumbButton'))
+check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
+check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
 

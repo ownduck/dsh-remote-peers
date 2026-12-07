@@ -3584,18 +3584,21 @@ const markdownLabels = {
       async function openSyncPicker() {
         const form = syncForm
         if (form === null || form.peerId === '' || syncPicker !== null) return
-        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], loading: true, error: '' })
+        setSyncPicker({ sessionId: '', path: '', input: '', entries: [], drives: [], home: '', access: '', loading: true, error: '' })
         try {
           const session = await call('ssh/connect', { id: form.peerId })
           const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
           const start = form.peerPath.trim() !== '' ? form.peerPath.trim() : (roots.home !== '' ? roots.home : '')
+          setSyncPicker((previous) => (previous === null ? previous : { ...previous, home: String(roots.home ?? ''), access: String(roots.access ?? '') }))
           await pickerLoad(session.sessionId, start, true)
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
       }
       /**
-       * 读一层目录。根（`/`）那一次顺便把盘符收上来：Windows 的盘在 SFTP 里就是根下的 `C:`。
+       * 读一层目录。根（`/`）那一次顺便把盘符收上来：Windows 的盘在 SFTP 里就是根下的 `C:`；
+       * 收不全时至少补上对端 home 与当前目录所在的盘，盘符条不会是空的。
+       * 失败只报错、不改当前目录——地址栏退回原路径，免得列表与地址栏说的不是一处。
        * @param sessionId - 连接 id
        * @param path - 目标目录（绝对路径，`\` 与 `/` 都认）
        * @param withDrives - 这一跑要不要同时更新盘符条
@@ -3605,12 +3608,24 @@ const markdownLabels = {
         setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
           const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
-          let drives = []
+          let drives = syncPicker?.drives ?? []
           if (withDrives === true) {
             const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
-            drives = (Array.isArray(root?.entries) ? root.entries : [])
+            const found = (Array.isArray(root?.entries) ? root.entries : [])
               .filter((entry) => entry.directory === true && /^[A-Za-z]:$/u.test(String(entry.name ?? '')))
               .map((entry) => String(entry.name))
+            const driveOf = (value) => /^[A-Za-z]:/u.exec(String(value ?? '').replace(/\\/gu, '/'))?.[0] ?? ''
+            const candidates = [...new Set([...found, driveOf(syncPicker?.home), driveOf(list.path)].filter((drive) => drive !== ''))]
+            // 只留真读得到的盘：权限档把范围锁在工作区时，点一个只会报错的盘没有意义。
+            const probes = await Promise.all(candidates.map(async (drive) => {
+              try {
+                await call('ssh/sftpList', { sessionId, path: `${drive}/`, limit: 1 })
+                return drive
+              } catch {
+                return ''
+              }
+            }))
+            drives = probes.filter((drive) => drive !== '')
           }
           setSyncPicker((previous) => (previous === null ? previous : {
             ...previous,
@@ -3618,11 +3633,11 @@ const markdownLabels = {
             path: list.path,
             input: list.path,
             entries: (Array.isArray(list.entries) ? list.entries : []).filter((entry) => entry.directory === true),
-            drives: withDrives === true ? drives : previous.drives,
+            drives,
             error: '',
           }))
         } catch (failure) {
-          setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
+          setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, input: previous.path, error: errorText(failure) }))
         }
       }
       async function closeSyncPicker() {
@@ -3986,14 +4001,17 @@ const markdownLabels = {
                   : syncPicker.entries.length === 0
                     ? h('div', { style: { ...styles.muted, padding: 10 } }, '这里没有子目录')
                     : syncPicker.entries.map(entryRow)),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：范围由对端「远程访问」的权限档决定。点目录直接进入。'),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } },
+                syncPicker.access === '' || syncPicker.access === 'full'
+                  ? '只浏览、不写入：点目录直接进入。'
+                  : `对端现在是${syncPicker.access === 'readonly' ? '「仅可查看」' : '「工作区内修改」'}权限：只能浏览已登记的工作区目录，要选整机任意位置得先去对端把权限改成「完全」。`),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
             h('button', { style: styles.permCancel, onClick: close }, '取消'),
             h('button', {
-              style: syncPicker.path === '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
-              disabled: syncPicker.path === '',
+              style: syncPicker.path === '' || syncPicker.error !== '' ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
+              disabled: syncPicker.path === '' || syncPicker.error !== '',
               onClick: () => {
                 const picked = syncPicker.path
                 setSyncForm((previous) => (previous === null ? previous : { ...previous, peerPath: picked, error: '' }))
