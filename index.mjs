@@ -1974,6 +1974,8 @@ export function apply(ctx, config = {}) {
   }
 
   const SSH_ELEVATION_TTL = 15 * 60_000
+  /** `ttlMs` 传 0 表示「不用过期」：一直有效到对端进程重启或显式撤销。 */
+  const SSH_ELEVATION_FOREVER = Number.MAX_SAFE_INTEGER
   /** 同时在手的提权凭据上限：超了先清过期的，再清最早的一条。 */
   const SSH_ELEVATION_MAX = 16
   /**
@@ -2009,9 +2011,11 @@ export function apply(ctx, config = {}) {
       return { mode: '', until: 0, token: '' }
     }
     sshPruneElevations()
-    const ttl = Number(ttlMs) > 0 ? Math.min(Number(ttlMs), SSH_ELEVATION_TTL) : SSH_ELEVATION_TTL
+    const ttl = Number(ttlMs) === 0
+      ? 0
+      : (Number(ttlMs) > 0 ? Math.min(Number(ttlMs), SSH_ELEVATION_TTL) : SSH_ELEVATION_TTL)
     const key = randomBytes(8).toString('hex')
-    const grant = { mode: normalizeSshAccess(mode), until: Date.now() + ttl }
+    const grant = { mode: normalizeSshAccess(mode), until: ttl === 0 ? SSH_ELEVATION_FOREVER : Date.now() + ttl }
     sshElevationGrants.set(key, grant)
     sshPruneElevations()
     return { mode: grant.mode, until: grant.until, token: key }
@@ -2595,7 +2599,7 @@ export function apply(ctx, config = {}) {
     // 口令就是对端的局域网密钥：它本来就在节点记录里，不需要用户复制或填写。
     // 需要整机路径的会话再多带一段提权凭据，对端只认这一条连接。
     const authSecret = String(peerEntry.token ?? '')
-    const elevation = peerElevations.get(peerEntry.id)
+    const elevation = payload?.elevated === true ? peerElevations.get(peerEntry.id) : undefined
     const elevated = elevation !== undefined && elevation.until > Date.now() ? elevation : null
     const password = elevated === null ? authSecret : `${authSecret}#${elevated.token}`
     const { Client } = await loadSsh2()

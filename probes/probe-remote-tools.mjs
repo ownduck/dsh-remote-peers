@@ -157,8 +157,8 @@ check('对端可被临时提权', host.includes("url.pathname === '/remote-peers
 check('提权只认领到那条连接', host.includes('sshAccessFor(client)') && host.includes('dshElevationUntil') && host.includes("`${authSecret}#${elevated.token}`"))
 check('提权凭据按请求方分开存', host.includes('sshElevationGrants') && host.includes('SSH_ELEVATION_MAX') && host.includes('sshPruneElevations'))
 check('提权不落盘且自动过期', host.includes('SSH_ELEVATION_TTL') && host.includes('until <= now'))
-check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('提权并继续') && client.includes("mode: 'full', ttlMs"))
-check('关掉选择器就撤销提权', client.includes("mode: '' })") && client.includes("call('ssh/elevate/peer', { id: peerId"))
+check('提权可以被记住、不随选择器撤销', host.includes('SSH_ELEVATION_FOREVER') && !client.includes("call('ssh/elevate/peer', { id: peerId"))
+check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('同意并继续') && client.includes("mode: 'full', ttlMs"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
 // 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。

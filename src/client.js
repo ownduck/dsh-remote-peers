@@ -3590,9 +3590,10 @@ const markdownLabels = {
         const label = peer === undefined ? '' : peerHeaderLabel(peer)
         setSyncPicker({ sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], drives: [], home: '', loading: true, error: '' })
         try {
-          const session = await call('ssh/connect', { id: form.peerId })
+          // 带上缓存的那份凭据：同一个对端授权过一次就一直用，不再每次弹窗。
+          const session = await call('ssh/connect', { id: form.peerId, elevated: true })
           const roots = await call('ssh/sftpRoots', { sessionId: session.sessionId })
-          // 对端只有一档权限：要浏览整机只能在对端挂一段临时提权，它的「远程访问」设置不动。
+          // 对端只有一档权限：要浏览整机只能在对端挂一段提权，它的「远程访问」设置不动。
           if (String(roots.elevated ?? roots.access ?? '') !== 'full') {
             void call('ssh/close', { sessionId: session.sessionId }).catch(() => {})
             setSyncPicker(null)
@@ -3606,13 +3607,13 @@ const markdownLabels = {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
       }
-      /** 请对端挂一段临时提权后重新打开选择器。 */
+      /** 请对端挂一段提权后重新打开选择器：授权一次就记住，之后不再问。 */
       async function allowFullAccess() {
         const scope = syncScope
         if (scope === null) return
         setSyncBusy('access')
         try {
-          await call('ssh/elevate/peer', { id: scope.peerId, mode: 'full', ttlMs: 15 * 60_000 })
+          await call('ssh/elevate/peer', { id: scope.peerId, mode: 'full', ttlMs: 0 })
           setSyncScope(null)
           await openSyncPicker()
         } catch (failure) {
@@ -3670,11 +3671,9 @@ const markdownLabels = {
       }
       async function closeSyncPicker() {
         const sessionId = syncPicker?.sessionId ?? ''
-        const peerId = syncPicker?.peerId ?? ''
         setSyncPicker(null)
+        // 提权不跟着选择器撤销：同一个对端授权过一次就留着，下次点开直接进。
         if (sessionId !== '') void call('ssh/close', { sessionId }).catch(() => {})
-        // 临时提权用完即撤：对端的「远程访问」档位从头到尾没变，这里只是把内存里的那段收掉。
-        if (peerId !== '') void call('ssh/elevate/peer', { id: peerId, mode: '' }).catch(() => {})
       }
 
       /** 一条记录的短状态：只看本端 folder 的回话，没建出来就是「未连接」。 */
@@ -4004,9 +4003,9 @@ const markdownLabels = {
             dialogHead(null, '需要临时提权', close),
             h('div', { style: styles.permDialogBody },
               h('div', { style: { ...styles.gatewayHint, color: T.pri } },
-                `远程同步要浏览${syncScope.label === '' ? '对端' : ` ${syncScope.label} `}的整机目录，需要一段临时提权。`),
+                `远程同步要浏览${syncScope.label === '' ? '对端' : ` ${syncScope.label} `}的整机目录，需要它给一段提权。`),
               h('div', { style: { ...styles.gatewayHint, color: T.pri, marginTop: 8 } },
-                '15 分钟后自动失效，关掉选择器立刻撤销；对端「远程访问」的设置不变。'),
+                '同意一次就记住，以后一直有效，不再重复询问；对端重启后需要重新同意。它的「远程访问」设置不变。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
@@ -4015,7 +4014,7 @@ const markdownLabels = {
               style: busy ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
               disabled: busy,
               onClick: () => void allowFullAccess(),
-            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '提权中') : '提权并继续'),
+            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '授权中') : '同意并继续'),
           ))
       }
 
