@@ -3846,7 +3846,6 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '添加同步', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: styles.gatewayHint }, '同步的是目录本身，递归带上里面全部内容；忽略列表里的东西不搬。两端的开关默认都关，添加完再决定什么时候开始。'),
               row('节点',
                 h('select', {
                   style: { ...styles.input, flex: 1 },
