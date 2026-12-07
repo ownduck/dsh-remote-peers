@@ -3601,6 +3601,9 @@ export function apply(ctx, config = {}) {
   const syncBinDir = join(syncRootDir, 'bin')
   const syncStateFile = join(syncRootDir, 'state.json')
   const syncLogName = join(syncRootDir, 'syncthing.log')
+  /** 最近同步的落盘文件：重启后接着看，只留最近 20 条。 */
+  const syncRecentFile = join(syncRootDir, 'recent.json')
+  const SYNC_RECENT_KEEP = 20
 
   /**
    * 启动阶段：面板靠它说清「卡在哪」，不用只显示一句「生成中…」。
@@ -3866,6 +3869,10 @@ export function apply(ctx, config = {}) {
 
   /** 优雅关闭：先 REST shutdown，等不到退出就整棵进程树杀掉（v2 的 monitor 会留子进程）。 */
   async function stopSyncDaemon() {
+    if (syncRecentTimer !== undefined) {
+      clearTimeout(syncRecentTimer)
+      syncRecentSave()
+    }
     const state = syncLoad()
     const child = syncChild
     syncChild = undefined
@@ -4206,6 +4213,50 @@ export function apply(ctx, config = {}) {
   /** 事件长轮询：只留 folder 状态、最近完成的文件与错误，前端读聚合结果。 */
   const syncFolderView = new Map()
   const syncRecentItems = []
+  let syncRecentLoaded = false
+  let syncRecentTimer
+
+  /** 读回上一次落盘的最近同步；文件不在就从空开始。 */
+  function syncRecentLoad() {
+    if (syncRecentLoaded) return
+    syncRecentLoaded = true
+    let raw
+    try { raw = readFileSync(syncRecentFile, 'utf8') } catch { return }
+    let list
+    try { list = JSON.parse(raw) } catch { return }
+    for (const item of Array.isArray(list) ? list : []) {
+      syncRecentItems.push({
+        folder: String(item?.folder ?? ''),
+        path: String(item?.path ?? ''),
+        action: String(item?.action ?? ''),
+        error: String(item?.error ?? ''),
+        at: Number(item?.at ?? 0),
+      })
+    }
+    syncRecentTrim()
+  }
+
+  function syncRecentTrim() {
+    if (syncRecentItems.length > SYNC_RECENT_KEEP) syncRecentItems.splice(0, syncRecentItems.length - SYNC_RECENT_KEEP)
+  }
+
+  function syncRecentSave() {
+    syncRecentTimer = undefined
+    try {
+      mkdirSync(syncRootDir, { recursive: true })
+      writeFileSync(syncRecentFile, `${JSON.stringify(syncRecentItems)}\n`)
+    } catch { /* 落盘失败只影响这一栏，同步照旧 */ }
+  }
+
+  /** 一条完成的文件：攒半秒再落盘，批量同步时不至于每个文件都写一次盘。 */
+  function syncRecentPush(item) {
+    syncRecentLoad()
+    syncRecentItems.push(item)
+    syncRecentTrim()
+    if (syncRecentTimer !== undefined) return
+    syncRecentTimer = setTimeout(syncRecentSave, 500)
+  }
+
   async function startSyncEvents() {
     if (syncEventsBusy) return
     syncEventsBusy = true
@@ -4237,14 +4288,13 @@ export function apply(ctx, config = {}) {
             syncFolderView.set(folderId, view)
           }
           if (event.type === 'ItemFinished') {
-            syncRecentItems.push({
+            syncRecentPush({
               folder: folderId,
               path: String(data?.item ?? ''),
               action: String(data?.action ?? ''),
               error: data?.error === null || data?.error === undefined ? '' : String(data.error),
               at: Date.now(),
             })
-            if (syncRecentItems.length > 40) syncRecentItems.splice(0, syncRecentItems.length - 40)
           }
         }
       }
@@ -4256,6 +4306,7 @@ export function apply(ctx, config = {}) {
   /** 给面板与 hello 的一份聚合：身份、块开关、记录、folder 状态、最近事件。 */
   function syncStatusOf() {
     const state = syncLoad()
+    syncRecentLoad()
     return {
       version: SYNC.version,
       ready: state.deviceId !== '' && syncChild !== undefined,
@@ -4269,7 +4320,7 @@ export function apply(ctx, config = {}) {
       master: state.master,
       records: state.records,
       folders: [...syncFolderView.values()],
-      recent: syncRecentItems.slice(-10),
+      recent: syncRecentItems,
       ignores: SYNC.ignores,
     }
   }

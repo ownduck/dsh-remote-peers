@@ -4304,12 +4304,20 @@ const markdownLabels = {
           ))
       }
 
-      /** 最近同步：只列这条记录自己 folder 下的事件，按时间倒序，最多 40 条。 */
+      /** 最近同步：只列这条记录自己 folder 下的事件，按时间倒序（Host 侧只留最近 20 条）。 */
       function renderSyncRecentDialog() {
         if (syncRecent === null) return null
         const close = () => setSyncRecent(null)
         const folderId = `sync-${syncRecent.uuid}`
         const items = (syncStatus?.recent ?? []).filter((item) => item.folder === folderId)
+        /** 事件自带的毫秒时刻 → `12-07 16:12`；没时间就留空。 */
+        const stampOf = (ms) => {
+          const value = Number(ms ?? 0)
+          if (!(value > 0)) return ''
+          const date = new Date(value)
+          const pad = (n) => String(n).padStart(2, '0')
+          return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+        }
         return dialogShell(close, 520,
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '最近同步', close),
@@ -4318,9 +4326,13 @@ const markdownLabels = {
                 ? h('div', { style: styles.muted }, '还没有同步记录。')
                 : items.slice().reverse().map((item, index) => h('div', {
                     key: `${item.at}-${index}`,
-                    style: { ...styles.mono, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                    title: item.path,
-                  }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`))),
+                    style: { display: 'flex', alignItems: 'center', gap: 8 },
+                  },
+                    h('span', {
+                      style: { ...styles.mono, fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                      title: item.path,
+                    }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`),
+                    h('span', { style: { ...styles.muted, fontSize: 12, flexShrink: 0 } }, stampOf(item.at))))),
           ),
           h('div', { style: styles.permDialogFooter },
             h('button', { style: styles.permConfirm, onClick: close }, '关闭'),

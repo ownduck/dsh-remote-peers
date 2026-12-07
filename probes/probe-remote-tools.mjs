@@ -187,5 +187,8 @@ check('对端 Windows 路径显示反斜杠', client.includes('function nativePe
 // 最近同步不占面板正文：记录行一个小入口，弹窗里按这条记录的 folder 过滤。
 check('最近同步改小入口', client.includes("setSyncRecent(record)") && client.includes('function renderSyncRecentDialog') && client.includes('item.folder === folderId'))
 check('卡片正文不再列最近同步', !client.includes("h('span', null, '最近同步')"))
+// 最近同步落盘：重启后接得上，只留 20 条，每条带完成时刻。
+check('最近同步落盘', host.includes("syncRecentFile = join(syncRootDir, 'recent.json')") && host.includes('SYNC_RECENT_KEEP = 20') && host.includes('function syncRecentLoad'))
+check('最近同步显示时间', client.includes('stampOf(item.at)') && client.includes('date.getMonth()'))
 
 finish()
