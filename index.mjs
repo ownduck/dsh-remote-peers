@@ -4051,6 +4051,7 @@ export function apply(ctx, config = {}) {
       .map(([uuid, updatedAt]) => ({ uuid, updatedAt }))
     await peerJson(peer, '/remote-peers/sync/records', {
       fromAddress: syncAddressOf(),
+      fromName: hostname(),
       records: state.records.filter((record) => record.peerId === peer.id).map(syncRecordForPeer),
       deleted,
     }, AbortSignal.timeout(15000))
@@ -4059,19 +4060,32 @@ export function apply(ctx, config = {}) {
   /** 收到对端镜像过来的记录：按 uuid 以 updatedAt 后写胜，然后就地重放。 */
   async function syncReceiveRecords(payload) {
     const state = syncLoad()
-    // 对端只会说「我是 10.126.126.166」这种地址：用地址反查本机清单里的节点，记录才能落到正确的 peerId 上。
+    // 对端只会说「我是 10.126.126.1」这种地址：用地址或机器名反查本机清单里的节点，记录才能落到正确的 peerId 上。
     const fromAddress = String(payload?.fromAddress ?? '')
-    const sender = peers.find((item) => fromAddress !== '' && item.host === fromAddress)
+    const fromName = String(payload?.fromName ?? '')
+    const sender = peers.find((item) => (fromAddress !== '' && item.host === fromAddress) || (fromName !== '' && item.name === fromName))
     let touched = false
     for (const incoming of Array.isArray(payload?.records) ? payload.records : []) {
-      const swapped = syncRecordForPeer(incoming)
-      if (sender !== undefined) swapped.peerId = sender.id
-      const existing = state.records.find((record) => record.uuid === swapped.uuid)
-      if (existing !== undefined && existing.updatedAt >= swapped.updatedAt) continue
-      state.records = state.records.filter((record) => record.uuid !== swapped.uuid)
-      state.records.push(swapped)
+      let record
+      try {
+        // 对端发来的已经按我的视角换过（它的 local 就是我的 peer），这里直接收下；再换一次会把两端对调回原样。
+        record = syncNormalizeRecord(incoming)
+      } catch (error) {
+        hostDiag(`sync receive ${String(incoming?.uuid ?? '')}: ${String(error?.message ?? error)}`)
+        continue
+      }
+      if (sender !== undefined) {
+        record.peerId = sender.id
+      } else {
+        // 清单里没这个节点（比如对端刚换了地址）：把它的机器名存下来当显示名，别写成「已移除」。
+        record.peerName = fromName !== '' ? fromName : fromAddress
+      }
+      const existing = state.records.find((item) => item.uuid === record.uuid)
+      if (existing !== undefined && existing.updatedAt >= record.updatedAt) continue
+      state.records = state.records.filter((item) => item.uuid !== record.uuid)
+      state.records.push(record)
       touched = true
-      await syncApplyRecord(swapped).catch((error) => hostDiag(`sync apply ${swapped.uuid}: ${String(error?.message ?? error)}`))
+      await syncApplyRecord(record).catch((error) => hostDiag(`sync apply ${record.uuid}: ${String(error?.message ?? error)}`))
     }
     for (const gone of Array.isArray(payload?.deleted) ? payload.deleted : []) {
       const uuid = String(gone?.uuid ?? '')

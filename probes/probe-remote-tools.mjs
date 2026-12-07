@@ -167,5 +167,10 @@ check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))
 check('启动失败留在面板上', host.includes('syncLastError = String(error?.message ?? error)') && client.includes('启动失败：'))
 check('未就绪给阶段说明与重试', client.includes('正在下载 Syncthing') && client.includes("'重试'"))
+// 记录镜像只在发出去时换一次视角，接收侧照原样收；换两次会把两端目录对调回发起方视角。
+check('镜像记录只换一次视角', host.includes('function syncRecordForPeer') && !host.includes('syncRecordForPeer(incoming)'))
+check('镜像记录带机器名，清单里没这个节点也能显示', host.includes('fromName: hostname()') && client.includes('record.peerName'))
+check('启停两端一起改', client.includes('enabledLocal: turningOn, enabledRemote: turningOn'))
+check('同步面板跑起来之后持续刷新', client.includes('void loadSync() }, 2000)'))
 
 finish()

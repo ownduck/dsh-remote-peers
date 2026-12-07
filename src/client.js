@@ -3517,6 +3517,12 @@ const markdownLabels = {
         const timer = setInterval(() => { void loadSync() }, 3000)
         return () => clearInterval(timer)
       }, [loadSync, syncStatus?.master, syncStatus?.ready])
+      /** 跑起来之后也要持续刷新：对端镜像过来的记录、folder 进度都只有重查才看得到。 */
+      useEffect(() => {
+        if (syncStatus?.master !== true || syncStatus?.ready !== true) return
+        const timer = setInterval(() => { void loadSync() }, 2000)
+        return () => clearInterval(timer)
+      }, [loadSync, syncStatus?.master, syncStatus?.ready])
 
       /** 同步动作统一收口：一次只跑一件，回包本身就是新的面板快照。 */
       async function syncAct(label, run) {
@@ -3755,9 +3761,11 @@ const markdownLabels = {
               : status.ready === true
                 ? { text: '已启用', color: '#1a7f37' }
                 : { text: '正在启动', color: '#0969da' }
-        const peerLabel = (id) => {
+        const peerLabel = (id, fallback) => {
           const peer = peers.find((item) => item.id === id)
-          return peer === undefined ? '（已移除的节点）' : peerHeaderLabel(peer)
+          if (peer !== undefined) return peerHeaderLabel(peer)
+          // 镜像记录来自哪台机器由对端随记录带过来：清单里查不到时就用它，不写「已移除」。
+          return typeof fallback === 'string' && fallback !== '' ? fallback : '（已移除的节点）'
         }
         const records = (Array.isArray(status?.records) ? status.records : []).filter((record) => typeof record?.uuid === 'string')
         // 真正跑起来（设备就绪）才给记录区：读取中、启动中、下载安装中都只留上面那行事实。
@@ -3820,7 +3828,7 @@ const markdownLabels = {
                   h('th', { style: styles.th }, ''),
                 )),
                 h('tbody', null, records.map((record) => h('tr', { key: record.uuid },
-                  h('td', { style: { ...styles.td, minWidth: 0 } }, peerLabel(record.peerId)),
+                  h('td', { style: { ...styles.td, minWidth: 0 } }, peerLabel(record.peerId, record.peerName)),
                   h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.localPath),
                   h('td', { style: { ...styles.td, ...styles.mono, minWidth: 0, overflowWrap: 'anywhere' } }, record.peerPath),
                   h('td', { style: styles.td },
@@ -3839,17 +3847,17 @@ const markdownLabels = {
                       h('button', {
                         style: busyHere ? { ...styles.rowAction, cursor: 'default', opacity: 0.7 } : styles.rowAction,
                         disabled: busyHere,
-                        title: record.enabledLocal === true ? '停用本机这一端' : '启用本机这一端',
+                        title: record.enabledLocal === true ? '停用这条（两端一起）' : '启用这条（两端一起）',
                         onClick: () => {
                           const turningOn = record.enabledLocal !== true
                           ask(
                             turningOn ? '启用这条同步？' : '停用这条同步？',
                             turningOn
-                              ? `会打开本机这一端；「${peerLabel(record.peerId)}」那边也要开着才真的开始传。`
-                              : `只关本机这一端，对端那条记录与已同步的文件都不动。`,
+                              ? `两端都会打开：「${record.localPath}」↔「${record.peerPath}」。`
+                              : '两端都会关掉，已同步的文件留在各自目录里。',
                             turningOn ? '启用' : '停用',
                             () => void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', {
-                              record: { ...record, enabledLocal: turningOn },
+                              record: { ...record, enabledLocal: turningOn, enabledRemote: turningOn },
                             })),
                           )
                         },
