@@ -11039,8 +11039,10 @@ const markdownLabels = {
       async function pickLocalDirectory() {
         const picker = ctx.get('remote.directoryPicker')
         if (picker === undefined || typeof picker?.pick !== 'function') throw new Error('当前环境没有系统目录选择器，直接填绝对路径')
-        const picked = await picker.pick()
-        return typeof picked === 'string' ? picked : ''
+        // 这条 RPC 回的是 RemoteResult：取消时 `{ ok: true, value: null }`。
+        const result = await picker.pick()
+        if (result?.ok !== true) throw new Error(result?.error?.message ?? '系统目录选择器没有返回')
+        return typeof result.value === 'string' ? result.value : ''
       }
 
       const api = {
