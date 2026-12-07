@@ -141,7 +141,7 @@ check('远程端页面挂上同步卡片', client.includes('renderSyncCard()'))
 check('总开关调 sync/enable', client.includes("call('sync/enable'"))
 check('记录改动走 upsert', client.includes("call('sync/record/upsert'"))
 check('删除记录走 record/delete', client.includes("call('sync/record/delete'"))
-check('首同步两种单向覆盖要打确认串', client.includes("'覆盖对端'") && client.includes("'覆盖本端'"))
+check('首同步两种单向覆盖要打确认串', client.includes("'覆盖对端'") && client.includes("'覆盖本机'"))
 check('对端目录用访问弹窗浏览', client.includes("call('ssh/sftpList'") && client.includes('选择文件夹'))
 
 // 添加同步弹窗：节点按「备注(机器名)」、本机目录走系统选择器、对端选择器带盘符/地址栏/面包屑。

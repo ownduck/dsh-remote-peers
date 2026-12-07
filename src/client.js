@@ -3963,17 +3963,17 @@ const markdownLabels = {
         const close = () => setSyncFirst(null)
         const options = [
           { id: 'merge', label: '合并', hint: '两边内容都留下，同路径不同内容留冲突副本（默认）' },
-          { id: 'local', label: '本端为准', hint: '本端目录覆盖对端目录，对端独有的文件会消失' },
-          { id: 'remote', label: '对端为准', hint: '对端目录覆盖本端目录，本端独有的文件会消失' },
+          { id: 'local', label: '本机为准', hint: '本机目录覆盖对端目录，对端独有的文件会消失' },
+          { id: 'remote', label: '对端为准', hint: '对端目录覆盖本机目录，本机独有的文件会消失' },
         ]
-        const needed = syncFirst.mode === 'local' ? '覆盖对端' : syncFirst.mode === 'remote' ? '覆盖本端' : ''
+        const needed = syncFirst.mode === 'local' ? '覆盖对端' : syncFirst.mode === 'remote' ? '覆盖本机' : ''
         const typed = syncFirst.confirmText.trim() === needed
         const ready = needed === '' || typed
         return dialogShell(close, 520,
           h('div', { style: styles.permDialogContent },
             dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), '两边的目录都不是空的', close),
             h('div', { style: styles.permDialogBody },
-              h('p', { style: { margin: 0 } }, '首次同步前要定个口径：本端和对端都已经有文件，直接合并会把两份内容叠在一起，单向覆盖则会删掉另一端的独有文件。'),
+              h('p', { style: { margin: 0 } }, '首次同步前要定个口径：本机和对端都已经有文件，直接合并会把两份内容叠在一起，单向覆盖则会删掉另一端的独有文件。'),
               h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 } },
                 options.map((option) => {
                   const active = syncFirst.mode === option.id
