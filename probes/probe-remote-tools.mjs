@@ -166,7 +166,7 @@ check('同步浏览需要完全权限', client.includes("!== 'full'") && client.
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes('enabledLocal: true, enabledRemote: true'))
 check('总开关只管本机：不推给对端', !host.includes('async function syncPushMaster') && !host.includes('peerJson(peer, \'/remote-peers/sync/master\''))
-check('收到对端推来的总开关不理', host.includes('// 老版本的对端还会往这里推总开关：一律不理，大开关只归本机。'))
+check('没有「对端关本机」这条路径', !host.includes("'/remote-peers/sync/master'"))
 // 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。
 check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.includes("syncSetPhase('init'") && host.includes("syncSetPhase('start'"))
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))
@@ -184,7 +184,7 @@ check('网关节点的同步口走转发口', host.includes('GATEWAY.syncPortBas
 // folder 一律双向：只发/只收不出现在业务里，「谁为准」只在启用前清一次目录。
 check('folder 固定双向', host.includes("type: 'sendreceive',") && !host.includes('SYNC_FOLDER_TYPES'))
 check('首同步按模式清目标目录', host.includes('async function syncPrime(record, peer)') && host.includes('syncClearPeerDir') && host.includes('syncClearLocalDir'))
-check('清理只做一次', host.includes('record.primed === false') && host.includes("syncPatchRecord(record.uuid, { primed: true })"))
+check('清理只做一次', host.includes('if (!record.primed)') && host.includes("syncPatchRecord(record.uuid, { primed: true })"))
 check('镜像记录不触发清理', host.includes('record.primed = true'))
 // 对端是 Windows：盘符路径按它的写法显示，读目录内部仍走 `/`。
 check('对端 Windows 路径显示反斜杠', client.includes('function nativePeerPath') && client.includes('nativePeerPath(record.peerPath)'))

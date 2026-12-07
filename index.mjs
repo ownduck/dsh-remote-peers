@@ -3627,6 +3627,10 @@ export function apply(ctx, config = {}) {
     try { raw = JSON.parse(readFileSync(syncStateFile, 'utf8')) } catch { /* 首次启用：下面给默认值 */ }
     syncState = { apiKey: '', deviceId: '', guiPort: 0, listenPort: 0, master: false, records: [], tombstones: {}, ...raw }
     if (syncState.apiKey === '') syncState.apiKey = randomBytes(16).toString('hex')
+    // 老状态里的记录没有 `primed`：它们早已清过一次，补成已清理，免得升级后把目录再清一遍。
+    syncState.records = (Array.isArray(syncState.records) ? syncState.records : [])
+      .map((record) => ({ primed: true, ...record }))
+    syncState.tombstones = syncState.tombstones ?? {}
     return syncState
   }
   function syncSave() {
@@ -3916,7 +3920,9 @@ export function apply(ctx, config = {}) {
     if (typeof info?.deviceId !== 'string' || info.deviceId === '') throw new Error('对端还没开启远端同步（或同步实例未就绪）')
     // 两端都启用才会真的同步：对端区块没开就先别建 folder，避免这边一直「未连接」。
     if (info.enabled !== true) throw new Error('对端还没在「远程同步」里打开总开关')
-    return { deviceId: info.deviceId, syncPort: Number(info.syncPort ?? 0) }
+    const syncPort = Number(info.syncPort ?? 0)
+    if (syncPort <= 0) throw new Error('对端没报同步口（远程同步可能还没跑起来）')
+    return { deviceId: info.deviceId, syncPort }
   }
 
   /** 已经开过的 Syncthing 转发：键是「虚拟地址:对端同步口」，避免重复加规则。 */
@@ -3946,12 +3952,12 @@ export function apply(ctx, config = {}) {
   /** 把对端设备加进信任列表：地址指向它真正的入口（网关节点是转发口），已存在就原地换址。 */
   async function ensureSyncDevice(peer, info) {
     const template = await syncApi('/rest/config/defaults/device')
-    const target = info.syncPort > 0 ? await syncDeviceAddressOf(peer, info.syncPort) : null
+    const target = await syncDeviceAddressOf(peer, info.syncPort)
     const device = {
       ...template,
       deviceID: info.deviceId,
       name: nodeLabelOf(peer),
-      addresses: target === null ? [] : [`tcp://${target.host}:${target.port}`],
+      addresses: [`tcp://${target.host}:${target.port}`],
       paused: false,
       introducedBy: '',
     }
@@ -3986,7 +3992,7 @@ export function apply(ctx, config = {}) {
     await syncApi('/rest/config/folders', { method: 'POST', body: JSON.stringify(folder) })
     await syncApi(`/rest/db/ignores?folder=${encodeURIComponent(id)}`, {
       method: 'POST',
-      body: JSON.stringify({ ignore: Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : SYNC.ignores }),
+      body: JSON.stringify({ ignore: record.ignores }),
     })
   }
 
@@ -4048,7 +4054,7 @@ export function apply(ctx, config = {}) {
       await pauseSyncFolder(id, true)
       return
     }
-    if (record.primed === false) {
+    if (!record.primed) {
       await syncPrime(record, peer)
       syncPatchRecord(record.uuid, { primed: true })
     }
@@ -4208,20 +4214,9 @@ export function apply(ctx, config = {}) {
   function syncRecentLoad() {
     if (syncRecentLoaded) return
     syncRecentLoaded = true
-    let raw
-    try { raw = readFileSync(syncRecentFile, 'utf8') } catch { return }
     let list
-    try { list = JSON.parse(raw) } catch { return }
-    for (const item of Array.isArray(list) ? list : []) {
-      syncRecentItems.push({
-        folder: String(item?.folder ?? ''),
-        path: String(item?.path ?? ''),
-        action: String(item?.action ?? ''),
-        error: String(item?.error ?? ''),
-        at: Number(item?.at ?? 0),
-      })
-    }
-    syncRecentTrim()
+    try { list = JSON.parse(readFileSync(syncRecentFile, 'utf8')) } catch { return }
+    if (Array.isArray(list)) syncRecentItems.push(...list.slice(-SYNC_RECENT_KEEP))
   }
 
   function syncRecentTrim() {
@@ -4261,10 +4256,10 @@ export function apply(ctx, config = {}) {
         for (const event of Array.isArray(events) ? events : []) {
           since = Math.max(since, Number(event?.id ?? 0))
           const data = event?.data ?? {}
-          const folderId = String(data?.folder ?? data?.folderID ?? '')
+          const folderId = String(data?.folder ?? '')
           if (event.type === 'StateChanged' && folderId !== '') {
             const view = syncFolderView.get(folderId) ?? { id: folderId, state: 'unknown', errors: 0 }
-            view.state = String(data?.to ?? data?.state ?? view.state)
+            view.state = String(data?.to ?? view.state)
             view.at = Date.now()
             syncFolderView.set(folderId, view)
           }
@@ -6255,12 +6250,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       return
     }
 
-    // 老版本的对端还会往这里推总开关：一律不理，大开关只归本机。
-    if (url.pathname === '/remote-peers/sync/master' && method === 'POST') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ type: 'remote-peers/sync-master', master: syncLoad().master }))
-      return
-    }
+    // 总开关只归本机，没有「对端让我关」这条路径：老版本推过来会直接 404，被对端自己忽略掉。
 
     if (url.pathname === '/remote-peers/sync/probe' && method === 'POST') {
       let payload = {}

@@ -3776,7 +3776,7 @@ const markdownLabels = {
           // 镜像记录来自哪台机器由对端随记录带过来：清单里查不到时就用它，不写「已移除」。
           return typeof fallback === 'string' && fallback !== '' ? fallback : '（已移除的节点）'
         }
-        const records = (Array.isArray(status?.records) ? status.records : []).filter((record) => typeof record?.uuid === 'string')
+        const records = status?.records ?? []
         // 真正跑起来（设备就绪）才给记录区：读取中、启动中、下载安装中都只留上面那行事实。
         const live = master && status?.ready === true
 
@@ -3857,12 +3857,9 @@ const markdownLabels = {
                   h('td', { style: styles.td },
                     h('button', {
                       style: styles.iconAction,
-                      title: `忽略列表（${(Array.isArray(record.ignores) ? record.ignores : status?.ignores ?? []).length} 条）`,
+                      title: `忽略列表（${record.ignores.length} 条）`,
                       'aria-label': '编辑忽略列表',
-                      onClick: () => setSyncIgnore({
-                        record,
-                        lines: (Array.isArray(record.ignores) && record.ignores.length > 0 ? record.ignores : (status?.ignores ?? [])).join('\n'),
-                      }),
+                      onClick: () => setSyncIgnore({ record, lines: record.ignores.join('\n') }),
                     }, editOutlineGlyph(14))),
                   h('td', { style: styles.td }, statePill(syncFolderBadge(record).text, syncFolderBadge(record).color)),
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
