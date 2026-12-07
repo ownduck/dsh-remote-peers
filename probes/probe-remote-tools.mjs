@@ -161,7 +161,8 @@ check('提权可以被记住、不随选择器撤销', host.includes('SSH_ELEVAT
 check('本端记住的提权凭据落盘：插件重载后不用重新同意', host.includes("join(sshDir, 'elevations.json')") && host.includes('savePeerElevations()') && host.includes('readSshJson(sshElevationsPath())'))
 check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('同意并继续') && client.includes("mode: 'full', ttlMs"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
-check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))
+check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes('enabledLocal: true, enabledRemote: true'))
+check('总开关也双向：一端开/关同步推给对端', host.includes('async function syncPushMaster') && host.includes("'/remote-peers/sync/master'") && host.includes('syncSetMaster(payload?.master === true, false)'))
 // 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。
 check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.includes("syncSetPhase('init'") && host.includes("syncSetPhase('start'"))
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))

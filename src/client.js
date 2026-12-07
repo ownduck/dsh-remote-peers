@@ -3786,7 +3786,15 @@ const markdownLabels = {
             h('button', {
               style: busyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 },
               disabled: busyHere,
-              onClick: () => syncAct('master', () => call('sync/enable', { on: !master })),
+              onClick: () => {
+                const turningOn = !master
+                ask(
+                  turningOn ? '启用远程同步？' : '停用远程同步？',
+                  turningOn ? '两端都会启动同步。' : '两端都会停掉同步，已同步的文件留在各自目录里。',
+                  turningOn ? '启用' : '停用',
+                  () => void syncAct('master', () => call('sync/enable', { on: turningOn })),
+                )
+              },
             }, syncBusy === 'master'
               ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), master ? '停用中' : '启用中')
               : (master ? '停用' : '启用')),
@@ -3975,7 +3983,7 @@ const markdownLabels = {
               style: styles.permConfirm,
               onClick: () => {
                 close()
-                void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', { record: { ...record, enabledLocal: true } }))
+                void syncAct(`record:${record.uuid}`, () => call('sync/record/upsert', { record: { ...record, enabledLocal: true, enabledRemote: true } }))
               },
             }, '启用'),
           ))
