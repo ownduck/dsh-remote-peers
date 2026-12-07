@@ -158,6 +158,7 @@ check('提权只认领到那条连接', host.includes('sshAccessFor(client)') &&
 check('提权凭据按请求方分开存', host.includes('sshElevationGrants') && host.includes('SSH_ELEVATION_MAX') && host.includes('sshPruneElevations'))
 check('提权不落盘且自动过期', host.includes('SSH_ELEVATION_TTL') && host.includes('until <= now'))
 check('提权可以被记住、不随选择器撤销', host.includes('SSH_ELEVATION_FOREVER') && !client.includes("call('ssh/elevate/peer', { id: peerId"))
+check('本端记住的提权凭据落盘：插件重载后不用重新同意', host.includes("join(sshDir, 'elevations.json')") && host.includes('savePeerElevations()') && host.includes('readSshJson(sshElevationsPath())'))
 check('同步浏览需要完全权限', client.includes("!== 'full'") && client.includes('同意并继续') && client.includes("mode: 'full', ttlMs"))
 check('新建记录两端开关默认关', client.includes('enabledLocal: false') && client.includes('enabledRemote: false'))
 check('添加完问是否立即开始', client.includes('现在开始同步吗') && client.includes("enabledLocal: true"))

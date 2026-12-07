@@ -1500,7 +1500,11 @@ export function apply(ctx, config = {}) {
   /** 运行中的 SSH 会话：sessionId → { client, peerId, startedAt, fingerprint }。 */
   /** 每条 SSH 会话的派生物都在这里：sftp 通道、目录缓存、上传句柄都按它分组。 */
   const sshSessions = new Map()
-  /** 对端给出的临时提权凭据（按节点）：只用来给下一次建连的口令加 token，不落盘。 */
+  /**
+   * 对端给出的提权凭据（按节点）：只用来给下一次建连的口令加 token。
+   * 授权本身记在对端，这里只是「我手上那张票」；落盘到 `ssh/elevations.json`，
+   * 插件重载后照旧能用，只有对端重启（token 表被清）才需要重新同意。
+   */
   const peerElevations = new Map()
 
   /** 带错误码的失败：RPC 用例据此回 `ssh/*` 而不是笼统的内部错误。 */
@@ -1952,6 +1956,30 @@ export function apply(ctx, config = {}) {
   /** 没有权限文件时默认「工作区内修改」。 */
   const readSshAccess = () => normalizeSshAccess(readSshJson(sshAccessPath())?.mode)
   const writeSshAccess = (mode) => writeSshJson(sshAccessPath(), { mode })
+
+  const sshElevationsPath = () => join(sshDir, 'elevations.json')
+
+  /** 提权凭据表落盘：`peers[peerId] = { token, mode, until }`，过期条目顺便丢掉。 */
+  function savePeerElevations() {
+    const now = Date.now()
+    const peers = {}
+    for (const [peerId, grant] of peerElevations) {
+      if (grant.until <= now) {
+        peerElevations.delete(peerId)
+        continue
+      }
+      peers[peerId] = { token: grant.token, mode: grant.mode, until: grant.until }
+    }
+    writeSshJson(sshElevationsPath(), { peers })
+  }
+
+  /** 启动时把上次的凭据装回来：对端没重启就一直有效，被撤销或对端重启后自然失效。 */
+  for (const [peerId, saved] of Object.entries(readSshJson(sshElevationsPath())?.peers ?? {})) {
+    const token = String(saved?.token ?? '')
+    const until = Number(saved?.until) || 0
+    if (token === '' || until <= Date.now()) continue
+    peerElevations.set(peerId, { token, mode: normalizeSshAccess(saved?.mode), until })
+  }
 
   /** 正在连着的 SFTP 会话在下一次请求时就按新一档走，不需要断开重连。 */
   sshAccess = readSshAccess()
@@ -2473,12 +2501,14 @@ export function apply(ctx, config = {}) {
     if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
     if (revoke) {
       peerElevations.delete(peerEntry.id)
+      savePeerElevations()
       return { token: '', mode: '', until: 0 }
     }
     const grantBody = await response.json()
     const grant = { token: String(grantBody?.token ?? ''), mode: normalizeSshAccess(grantBody?.mode), until: Number(grantBody?.until) || 0 }
     if (grant.token === '' || grant.until <= Date.now()) throw sshError('ssh/elevate-failed', '对端没有给出有效的提权凭据')
     peerElevations.set(peerEntry.id, grant)
+    savePeerElevations()
     return { ...grant }
   }
 
