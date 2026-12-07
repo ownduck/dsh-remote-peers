@@ -3658,7 +3658,9 @@ const markdownLabels = {
             loading: false,
             path: list.path,
             input: list.path,
-            entries: (Array.isArray(list.entries) ? list.entries : []).filter((entry) => entry.directory === true),
+            entries: Array.isArray(list.entries)
+              ? [...list.entries].sort((a, b) => (b.directory === true) - (a.directory === true) || String(a.name).localeCompare(String(b.name)))
+              : [],
             drives,
             error: '',
           }))
@@ -4029,6 +4031,7 @@ const markdownLabels = {
           title: target,
           onClick: () => go(target),
         }, label)
+        // 文件也列出来（只是不能进）：挑目录时得能看清里面到底有什么。
         const entryRow = (entry) => h('button', {
           key: entry.path,
           style: {
@@ -4041,14 +4044,18 @@ const markdownLabels = {
             border: 'none',
             borderRadius: 6,
             background: 'transparent',
-            cursor: 'pointer',
-            color: T.pri,
+            cursor: entry.directory === true ? 'pointer' : 'default',
+            color: entry.directory === true ? T.pri : T.sec,
             font: 'inherit',
           },
           title: entry.path,
-          onDoubleClick: () => go(entry.path),
-          onClick: () => go(entry.path),
-        }, folderGlyph(14), entry.name)
+          disabled: entry.directory !== true,
+          onDoubleClick: () => { if (entry.directory === true) go(entry.path) },
+          onClick: () => { if (entry.directory === true) go(entry.path) },
+        },
+        entry.directory === true ? folderGlyph(14) : fileGlyph(14),
+        h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name),
+        entry.directory === true ? null : h('span', { style: { ...styles.mono, fontSize: 12, color: T.ter, flexShrink: 0 } }, formatBytes(Number(entry.size ?? 0))))
         return dialogShell(close, 680,
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '选择对端目录', close),
@@ -4093,9 +4100,9 @@ const markdownLabels = {
                 syncPicker.loading
                   ? h('div', { style: { ...styles.muted, padding: 10 } }, h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '读取中…'))
                   : syncPicker.entries.length === 0
-                    ? h('div', { style: { ...styles.muted, padding: 10 } }, '这里没有子目录')
+                    ? h('div', { style: { ...styles.muted, padding: 10 } }, '这个目录是空的')
                     : syncPicker.entries.map(entryRow)),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：点目录直接进入。'),
+              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } }, '只浏览、不写入：点目录进入选择；文件只看不点。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },

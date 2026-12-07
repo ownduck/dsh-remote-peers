@@ -150,6 +150,7 @@ check('节点下拉用备注(机器名)', client.includes('peerHeaderLabel(peer)
 check('本机目录用系统目录选择器', client.includes("ctx.get('remote.directoryPicker')") && client.includes('pickDirectory: pickLocalDirectory'))
 check('对端选择器有盘符、地址栏与面包屑', client.includes('syncPicker.drives.length') && client.includes('输入绝对路径，回车跳转') && client.includes('crumbButton'))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
+check('对端选择器也列出文件', client.includes('fileGlyph(14)') && client.includes('这个目录是空的') && !client.includes('filter((entry) => entry.directory === true)'))
 check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
 // 对端只有一档权限：需要整机路径的同步只能在对端挂带 token 的临时提权，不改它的权限设置。
 check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'"))
