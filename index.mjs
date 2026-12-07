@@ -3994,6 +3994,16 @@ export function apply(ctx, config = {}) {
     return record.enabledLocal === true && record.enabledRemote === true && syncLoad().master === true
   }
 
+  /**
+   * 对端为准的 folder 是 receiveonly，但它不会自己删掉本机多出来的文件：
+   * 等这一轮下载都落完，再调一次 revert，把本机独有/被改过的内容按对端状态回退。
+   */
+  async function syncRevertIfIdle(id) {
+    const status = await syncApi(`/rest/db/status?folder=${encodeURIComponent(id)}`)
+    if (Number(status?.needFiles ?? 0) !== 0 || Number(status?.needBytes ?? 0) !== 0) return
+    await syncApi(`/rest/db/revert?folder=${encodeURIComponent(id)}`, { method: 'POST' })
+  }
+
   async function syncApplyRecord(record) {
     const peer = peerById(record.peerId)
     const id = syncFolderIdOf(record)
@@ -4004,6 +4014,7 @@ export function apply(ctx, config = {}) {
     const info = await syncPeerInfo(peer)
     await ensureSyncDevice(peer, info)
     await ensureSyncFolder(record, info)
+    if (record.mode === 'remote') await syncRevertIfIdle(id)
   }
 
   async function syncReconcileAll() {
