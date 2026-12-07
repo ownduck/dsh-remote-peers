@@ -154,7 +154,7 @@ check('本机目录用系统目录选择器', client.includes("ctx.get('remote.d
 check('对端选择器照 Windows 选择文件夹：导航组 + 根目录下拉 + 列名称/修改日期/类型', client.includes("navButton('上一级'") && client.includes("navButton('回到工作目录'") && client.includes('syncPicker.roots.map') && client.includes("h('span', null, '修改日期')") && client.includes("'文件夹：'"))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('对端选择器也列出文件', client.includes('entry.directory === true ? folderGlyph(14) : fileGlyph(14)') && client.includes('这个目录是空的'))
-check('根下拉列的是根下一级：宿主问对端要盘符/', host.includes('Get-PSDrive -PSProvider FileSystem') && host.includes('roots: await sshRootDirs') && client.includes('Array.isArray(remote?.roots)'))
+check('根下拉列的是根下一级：宿主问对端要盘符/', host.includes('Get-PSDrive -PSProvider FileSystem') && host.includes('roots: await sshRootDirs') && client.includes('roots: Array.isArray(roots.roots) ? roots.roots : []'))
 check('当前根按下去不动，换盘才跳', client.includes('const rootHere = syncPicker.roots.reduce') && client.includes('if (event.target.value !== rootHere) go(event.target.value)'))
 // 对端只有一档权限：需要整机路径的同步只能在对端挂带 token 的临时提权，不改它的权限设置。
 check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'"))

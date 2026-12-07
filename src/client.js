@@ -3626,7 +3626,11 @@ const markdownLabels = {
           setSyncPicker((previous) => (previous === null
             ? previous
             : { ...previous, home: String(roots.home ?? ''), platform: String(roots.platform ?? '') }))
-          await pickerLoad(session.sessionId, start, true, undefined, { platform: String(roots.platform ?? ''), home: String(roots.home ?? '') })
+          await pickerLoad(session.sessionId, start, true, undefined, {
+            platform: String(roots.platform ?? ''),
+            home: String(roots.home ?? ''),
+            roots: Array.isArray(roots.roots) ? roots.roots : [],
+          })
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
