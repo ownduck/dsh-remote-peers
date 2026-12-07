@@ -3516,6 +3516,8 @@ const markdownLabels = {
       const [syncStartAsk, setSyncStartAsk] = useState(null)
       /** 对端权限不够浏览整机时的提示：`{ peerId, label, access }`。 */
       const [syncScope, setSyncScope] = useState(null)
+      /** 最近同步弹窗：存这条记录，列表从 `status.recent` 里按 folder 过滤。 */
+      const [syncRecent, setSyncRecent] = useState(null)
 
       /** 读一次同步面板快照：总开关、记录、folder 状态、最近文件。 */
       const loadSync = useCallback(async () => {
@@ -3860,6 +3862,11 @@ const markdownLabels = {
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
                       h('button', {
+                        style: styles.rowAction,
+                        title: '最近同步的文件',
+                        onClick: () => setSyncRecent(record),
+                      }, '最近'),
+                      h('button', {
                         style: busyHere ? { ...styles.rowAction, cursor: 'default', opacity: 0.7 } : styles.rowAction,
                         disabled: busyHere,
                         title: record.enabledLocal === true ? '停用这条' : '启用这条',
@@ -3885,16 +3892,6 @@ const markdownLabels = {
                 )))),
               )
             : null,
-
-          (status?.recent ?? []).length === 0
-            ? null
-            : h('div', { style: { ...styles.muted, display: 'flex', flexDirection: 'column', gap: 2 } },
-                h('span', null, '最近同步'),
-                (status.recent).map((item, index) => h('span', {
-                  key: `${item.at}-${index}`,
-                  style: { ...styles.mono, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                  title: item.path,
-                }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`))),
         )
       }
 
@@ -4307,6 +4304,29 @@ const markdownLabels = {
           ))
       }
 
+      /** 最近同步：只列这条记录自己 folder 下的事件，按时间倒序，最多 40 条。 */
+      function renderSyncRecentDialog() {
+        if (syncRecent === null) return null
+        const close = () => setSyncRecent(null)
+        const folderId = `sync-${syncRecent.uuid}`
+        const items = (syncStatus?.recent ?? []).filter((item) => item.folder === folderId)
+        return dialogShell(close, 520,
+          h('div', { style: styles.permDialogContent },
+            dialogHead(null, '最近同步', close),
+            h('div', { style: { ...styles.permDialogBody, maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 } },
+              items.length === 0
+                ? h('div', { style: styles.muted }, '还没有同步记录。')
+                : items.slice().reverse().map((item, index) => h('div', {
+                    key: `${item.at}-${index}`,
+                    style: { ...styles.mono, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                    title: item.path,
+                  }, `${item.action === 'delete' ? '删除' : item.action === 'dir' ? '目录' : '更新'} ${item.path}`))),
+          ),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { style: styles.permConfirm, onClick: close }, '关闭'),
+          ))
+      }
+
       // 会话页按原生版式铺满，不进管理页的卡片布局。
       if (openSession !== null && activePeer !== '') return renderConversation()
 
@@ -4389,6 +4409,7 @@ const markdownLabels = {
         renderSyncPicker(),
         renderSyncFirstAsk(),
         renderSyncIgnoreDialog(),
+        renderSyncRecentDialog(),
 
         isFocused ? null : h('div', { style: styles.card },
           h('div', { style: styles.row },

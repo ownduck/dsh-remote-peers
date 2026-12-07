@@ -184,5 +184,8 @@ check('清理只做一次', host.includes('record.primed === false') && host.inc
 check('镜像记录不触发清理', host.includes('record.primed = true'))
 // 对端是 Windows：盘符路径按它的写法显示，读目录内部仍走 `/`。
 check('对端 Windows 路径显示反斜杠', client.includes('function nativePeerPath') && client.includes('nativePeerPath(record.peerPath)'))
+// 最近同步不占面板正文：记录行一个小入口，弹窗里按这条记录的 folder 过滤。
+check('最近同步改小入口', client.includes("setSyncRecent(record)") && client.includes('function renderSyncRecentDialog') && client.includes('item.folder === folderId'))
+check('卡片正文不再列最近同步', !client.includes("h('span', null, '最近同步')"))
 
 finish()
