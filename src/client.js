@@ -1,7 +1,7 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
 import { SCROLL_SKIN, T, styles } from './theme.js'
-import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph, viewOptionsGlyph, groupByGlyph, orderByGlyph, archivedFilterGlyph } from './icons.js'
+import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, navBackGlyph, navForwardGlyph, navUpGlyph, navHomeGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph, viewOptionsGlyph, groupByGlyph, orderByGlyph, archivedFilterGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
 import { FilesPanel, fmJoin } from './files.js'
 import { ScreenLocalCard, ScreenPanel } from './screen.js'
@@ -3588,7 +3588,10 @@ const markdownLabels = {
         if (form === null || form.peerId === '' || syncPicker !== null) return
         const peer = peers.find((item) => item.id === form.peerId)
         const label = peer === undefined ? '' : peerHeaderLabel(peer)
-        setSyncPicker({ sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], drives: [], home: '', loading: true, error: '' })
+        setSyncPicker({
+          sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], drives: [], roots: [], home: '',
+          platform: '', history: [], historyAt: -1, loading: true, error: '',
+        })
         try {
           // 带上缓存的那份凭据：同一个对端授权过一次就一直用，不再每次弹窗。
           const session = await call('ssh/connect', { id: form.peerId, elevated: true })
@@ -3601,7 +3604,9 @@ const markdownLabels = {
             return
           }
           const start = form.peerPath.trim() !== '' ? form.peerPath.trim() : (roots.home !== '' ? roots.home : '')
-          setSyncPicker((previous) => (previous === null ? previous : { ...previous, home: String(roots.home ?? '') }))
+          setSyncPicker((previous) => (previous === null
+            ? previous
+            : { ...previous, home: String(roots.home ?? ''), platform: String(roots.platform ?? '') }))
           await pickerLoad(session.sessionId, start, true)
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
@@ -3623,23 +3628,26 @@ const markdownLabels = {
         }
       }
       /**
-       * 读一层目录。根（`/`）那一次顺便把盘符收上来：Windows 的盘在 SFTP 里就是根下的 `C:`；
-       * 收不全时至少补上对端 home 与当前目录所在的盘，盘符条不会是空的。
-       * 失败只报错、不改当前目录——地址栏退回原路径，免得列表与地址栏说的不是一处。
+       * 读一层目录。根（`/`）那一次顺便把根下的直接目录收上来：Windows 是各盘符，Linux/macOS 是 `/` 下的一级目录。
+       * 这些既是左侧导航，也是工具条上那个「快捷跳到根下一层」的下拉。
+       * 失败只报错、不改当前目录——路径与列表说的必须是同一处。
        * @param sessionId - 连接 id
        * @param path - 目标目录（绝对路径，`\` 与 `/` 都认）
-       * @param withDrives - 这一跑要不要同时更新盘符条
+       * @param withDrives - 这一跑要不要同时更新根下快捷目录
+       * @param historyAt - 指定历史指针（后退/前进用），不传就按「换了目录才追加」处理
        */
-      async function pickerLoad(sessionId, path, withDrives) {
+      async function pickerLoad(sessionId, path, withDrives, historyAt) {
         const target = String(path ?? '').replace(/\\/gu, '/').trim()
         setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
           const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
           let drives = syncPicker?.drives ?? []
+          let roots = syncPicker?.roots ?? []
           if (withDrives === true) {
             const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
-            const found = (Array.isArray(root?.entries) ? root.entries : [])
-              .filter((entry) => entry.directory === true && /^[A-Za-z]:$/u.test(String(entry.name ?? '')))
+            const entries = (Array.isArray(root?.entries) ? root.entries : []).filter((entry) => entry.directory === true)
+            const found = entries
+              .filter((entry) => /^[A-Za-z]:$/u.test(String(entry.name ?? '')))
               .map((entry) => String(entry.name))
             const driveOf = (value) => /^[A-Za-z]:/u.exec(String(value ?? '').replace(/\\/gu, '/'))?.[0] ?? ''
             const candidates = [...new Set([...found, driveOf(syncPicker?.home), driveOf(list.path)].filter((drive) => drive !== ''))]
@@ -3653,18 +3661,40 @@ const markdownLabels = {
               }
             }))
             drives = probes.filter((drive) => drive !== '')
+            // Windows 有盘符就用盘符；否则（Linux/macOS）列 `/` 下的一级目录。
+            roots = drives.length > 0
+              ? drives.map((drive) => ({ label: drive, path: `${drive}/` }))
+              : entries
+                  .filter((entry) => !String(entry.name ?? '').startsWith('.'))
+                  .slice(0, 40)
+                  .map((entry) => ({ label: String(entry.name), path: `/${String(entry.name)}` }))
           }
-          setSyncPicker((previous) => (previous === null ? previous : {
-            ...previous,
-            loading: false,
-            path: list.path,
-            input: list.path,
-            entries: Array.isArray(list.entries)
-              ? [...list.entries].sort((a, b) => (b.directory === true) - (a.directory === true) || String(a.name).localeCompare(String(b.name)))
-              : [],
-            drives,
-            error: '',
-          }))
+          setSyncPicker((previous) => {
+            if (previous === null) return previous
+            const history = Array.isArray(previous.history) ? previous.history : []
+            const at = Number.isInteger(previous.historyAt) ? previous.historyAt : -1
+            let nextHistory = history
+            let nextAt = at
+            if (Number.isInteger(historyAt)) nextAt = historyAt
+            else if (list.path !== previous.path) {
+              nextHistory = [...history.slice(0, at + 1), list.path]
+              nextAt = nextHistory.length - 1
+            }
+            return {
+              ...previous,
+              loading: false,
+              path: list.path,
+              input: list.path,
+              entries: Array.isArray(list.entries)
+                ? [...list.entries].sort((a, b) => (b.directory === true) - (a.directory === true) || String(a.name).localeCompare(String(b.name)))
+                : [],
+              drives,
+              roots,
+              history: nextHistory,
+              historyAt: nextAt,
+              error: '',
+            }
+          })
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, input: previous.path, error: errorText(failure) }))
         }
@@ -4024,6 +4054,49 @@ const markdownLabels = {
         if (syncPicker === null) return null
         const close = () => void closeSyncPicker()
         const go = (path) => void pickerLoad(syncPicker.sessionId, path)
+        /** 上一级：Windows 停在盘符根、*nix 停在 `/`，再往上没有意义。 */
+        const parentOf = (path) => {
+          const clean = String(path ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '')
+          if (clean === '' || clean === '/') return '/'
+          const cut = clean.replace(/\/[^/]*$/u, '')
+          if (/^[A-Za-z]:$/u.test(cut)) return `${cut}/`
+          return cut === '' ? '/' : cut
+        }
+        /** 面包屑：Windows 从盘符起，Linux/macOS 从 `/` 起；最后一层是「你在哪」。 */
+        const crumbStackOfPath = (path) => {
+          const clean = String(path ?? '').replace(/\\/gu, '/').replace(/\/+$/u, '')
+          if (clean === '' || clean === '/') return [{ label: '/', target: '/' }]
+          if (/^[A-Za-z]:/u.test(clean)) return absoluteCrumbStackOf(clean)
+          const parts = clean.split('/').filter(Boolean)
+          return [{ label: '/', target: '/' }, ...parts.map((part, index) => ({ label: part, target: `/${parts.slice(0, index + 1).join('/')}` }))]
+        }
+        const crumbs = crumbStackOfPath(syncPicker.path)
+        const history = Array.isArray(syncPicker.history) ? syncPicker.history : []
+        const historyAt = Number.isInteger(syncPicker.historyAt) ? syncPicker.historyAt : -1
+        const canBack = historyAt > 0
+        const canForward = historyAt >= 0 && historyAt < history.length - 1
+        const canUp = syncPicker.path !== '' && parentOf(syncPicker.path) !== syncPicker.path
+        const atHome = syncPicker.home !== '' && syncPicker.path.replace(/\/+$/u, '') === syncPicker.home.replace(/\/+$/u, '')
+        const canHome = syncPicker.home !== '' && !atHome
+        const goHistory = (at) => {
+          if (at < 0 || at >= history.length) return
+          void pickerLoad(syncPicker.sessionId, history[at], false, at)
+        }
+        const navButton = (label, disabled, glyph, onClick) => h('button', {
+          style: {
+            boxSizing: 'border-box', width: 26, height: 26, flexShrink: 0, display: 'inline-flex',
+            alignItems: 'center', justifyContent: 'center', padding: 0, borderRadius: 6,
+            border: 'none', background: 'transparent', color: T.pri,
+            cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.35 : 1,
+          },
+          title: label,
+          'aria-label': label,
+          disabled,
+          onMouseEnter: (event) => { if (!disabled) event.currentTarget.style.background = T.hover },
+          onMouseLeave: (event) => { event.currentTarget.style.background = 'transparent' },
+          onClick: disabled ? undefined : onClick,
+        }, glyph)
+        const crumbSeparator = () => h('span', { style: { display: 'inline-flex', flex: 'none', color: T.ter } }, chevronRightGlyph(12))
         const bar = (label, target, active, key) => h('button', {
           key,
           style: {
@@ -4070,30 +4143,57 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '选择对端目录', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: { ...styles.row, gap: 6, flexWrap: 'nowrap', alignItems: 'center' } },
-                h('button', {
-                  style: syncPicker.path === '' || syncPicker.path === '/' ? { ...styles.button, opacity: 0.55 } : styles.button,
-                  disabled: syncPicker.path === '' || syncPicker.path === '/',
-                  title: '上一级',
-                  onClick: () => go(syncPicker.path.replace(/[\\/][^\\/]*$/u, '') || '/'),
-                }, '↑'),
-                h('input', {
-                  style: { ...styles.input, flex: 1, minWidth: 0 },
-                  value: syncPicker.input,
-                  placeholder: '输入绝对路径，回车跳转',
-                  onChange: (event) => setSyncPicker({ ...syncPicker, input: event.target.value }),
-                  onKeyDown: (event) => {
-                    if (event.key !== 'Enter') return
-                    event.preventDefault()
-                    const target = syncPicker.input.trim()
-                    if (target !== '') go(target)
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 2, minWidth: 0, width: '100%' } },
+                navButton('后退', !canBack, navBackGlyph(16), () => goHistory(historyAt - 1)),
+                navButton('前进', !canForward, navForwardGlyph(16), () => goHistory(historyAt + 1)),
+                navButton('上一级', !canUp, navUpGlyph(16), () => go(parentOf(syncPicker.path))),
+                navButton('回到工作目录', !canHome, navHomeGlyph(16), () => go(syncPicker.home)),
+                h('select', {
+                  style: {
+                    ...styles.input, width: 132, flexShrink: 0, marginLeft: 6, height: 26, padding: '0 4px',
+                    fontSize: 12, color: T.pri, cursor: 'pointer',
                   },
-                }),
-                h('button', {
-                  style: styles.button,
-                  title: '刷新',
-                  onClick: () => go(syncPicker.path === '' ? '/' : syncPicker.path),
-                }, '刷新'),
+                  title: syncPicker.roots.length > 0 && String(syncPicker.roots[0].path).startsWith('/')
+                    ? '根目录下的一级目录'
+                    : '根目录下的各盘',
+                  value: '',
+                  onChange: (event) => {
+                    const picked = event.target.value
+                    if (picked !== '') go(picked)
+                  },
+                },
+                  h('option', { value: '' }, syncPicker.roots.length > 0 && String(syncPicker.roots[0].path).startsWith('/') ? '根目录' : '此电脑'),
+                  syncPicker.roots.map((root) => h('option', { key: root.path, value: root.path }, root.label)),
+                ),
+                // 面包屑：每一层可点，最后一层加粗表示「你现在在这」。
+                h('div', {
+                  style: {
+                    display: 'flex', alignItems: 'center', gap: 2, flex: 1, minWidth: 0,
+                    overflow: 'hidden', fontSize: 13, lineHeight: '20px',
+                  },
+                },
+                  crumbs.map((crumb, index) => h('span', {
+                    key: crumb.target,
+                    style: { display: 'inline-flex', alignItems: 'center', minWidth: 0, flexShrink: index === crumbs.length - 1 ? 1 : 0 },
+                  },
+                    index === 0 ? null : crumbSeparator(),
+                    index === crumbs.length - 1
+                      ? h('span', {
+                          style: { fontWeight: 600, color: T.pri, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                          title: crumb.target,
+                        }, crumb.label)
+                      : h('button', {
+                          style: {
+                            border: 'none', background: 'transparent', cursor: 'pointer', padding: '2px 4px',
+                            borderRadius: 6, color: T.sec, font: 'inherit', maxWidth: 160,
+                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                          },
+                          title: crumb.target,
+                          onClick: () => go(crumb.target),
+                        }, crumb.label))),
+                ),
+                syncPicker.loading ? spinnerGlyph(14) : null,
+                navButton('刷新', false, refreshGlyph(14), () => go(syncPicker.path === '' ? '/' : syncPicker.path)),
               ),
               syncPicker.error === '' ? null : h('div', { style: { ...styles.error, marginTop: 6 } }, syncPicker.error),
               h('div', {
