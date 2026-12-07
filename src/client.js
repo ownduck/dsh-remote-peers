@@ -3704,6 +3704,8 @@ const markdownLabels = {
           return peer === undefined ? '（已移除的节点）' : peerHeaderLabel(peer)
         }
         const records = (Array.isArray(status?.records) ? status.records : []).filter((record) => typeof record?.uuid === 'string')
+        // 真正跑起来（设备就绪）才给记录区：读取中、启动中、下载安装中都只留上面那行事实。
+        const live = master && status?.ready === true
 
         return h('div', { style: styles.card },
           h('div', { style: styles.row },
@@ -3727,21 +3729,20 @@ const markdownLabels = {
               )
             : null,
 
-          h('div', { style: styles.row },
-            h('span', { style: styles.muted }, `同步 ${records.length} 条`),
-            h('div', { style: { flex: 1 } }),
-            master
-              ? h('button', {
-                  style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
-                  disabled: busyHere,
-                  onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
-                }, '添加同步')
-              : null,
-          ),
-
-          records.length === 0
-            ? h('div', { style: styles.muted }, master ? '还没有同步。点「添加同步」，指定节点与两端的绝对路径。' : '还没启用同步。点右上「启用」后再添加。')
-            : h('table', { style: styles.table },
+          live
+            ? h(react.Fragment, null,
+                h('div', { style: styles.row },
+                  h('span', { style: styles.muted }, `同步 ${records.length} 条`),
+                  h('div', { style: { flex: 1 } }),
+                  h('button', {
+                    style: busyHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+                    disabled: busyHere,
+                    onClick: () => setSyncForm({ peerId: '', localPath: '', peerPath: '', error: '' }),
+                  }, '添加同步'),
+                ),
+                records.length === 0
+                  ? h('div', { style: styles.muted }, '还没有同步。点「添加同步」，指定节点与两端的绝对路径。')
+                  : h('table', { style: styles.table },
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '节点'),
                   h('th', { style: styles.th }, '本机目录'),
@@ -3780,6 +3781,8 @@ const markdownLabels = {
                       }, '删除'),
                     )),
                 )))),
+              )
+            : null,
 
           (status?.recent ?? []).length === 0
             ? null
