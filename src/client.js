@@ -3589,7 +3589,7 @@ const markdownLabels = {
         const peer = peers.find((item) => item.id === form.peerId)
         const label = peer === undefined ? '' : peerHeaderLabel(peer)
         setSyncPicker({
-          sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], drives: [], roots: [], home: '',
+          sessionId: '', peerId: form.peerId, path: '', input: '', entries: [], roots: [], home: '',
           platform: '', history: [], historyAt: -1, loading: true, error: '',
         })
         try {
@@ -3641,7 +3641,6 @@ const markdownLabels = {
         setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
           const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
-          let drives = syncPicker?.drives ?? []
           let roots = syncPicker?.roots ?? []
           if (withDrives === true) {
             const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
@@ -3660,7 +3659,7 @@ const markdownLabels = {
                 return ''
               }
             }))
-            drives = probes.filter((drive) => drive !== '')
+            const drives = probes.filter((drive) => drive !== '')
             // Windows 有盘符就用盘符；否则（Linux/macOS）列 `/` 下的一级目录。
             roots = drives.length > 0
               ? drives.map((drive) => ({ label: drive, path: `${drive}/` }))
@@ -3688,7 +3687,6 @@ const markdownLabels = {
               entries: Array.isArray(list.entries)
                 ? [...list.entries].sort((a, b) => (b.directory === true) - (a.directory === true) || String(a.name).localeCompare(String(b.name)))
                 : [],
-              drives,
               roots,
               history: nextHistory,
               historyAt: nextAt,
@@ -4097,16 +4095,6 @@ const markdownLabels = {
           onClick: disabled ? undefined : onClick,
         }, glyph)
         const crumbSeparator = () => h('span', { style: { display: 'inline-flex', flex: 'none', color: T.ter } }, chevronRightGlyph(12))
-        const bar = (label, target, active, key) => h('button', {
-          key,
-          style: {
-            display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left',
-            padding: '5px 8px', border: 'none', borderRadius: 4, cursor: 'pointer', font: 'inherit', fontSize: 13,
-            background: active ? 'var(--dsw-alias-fill-secondary, #ececec)' : 'transparent',
-            color: T.pri,
-          },
-          onClick: () => go(target),
-        }, label === '/' ? h('span', { style: { color: T.ter } }, '此电脑') : label)
         const stampOf = (ms) => {
           const value = Number(ms ?? 0)
           if (!(value > 0)) return ''
@@ -4136,9 +4124,6 @@ const markdownLabels = {
           h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name)),
         h('span', { style: { color: T.ter, fontSize: 12 } }, stampOf(entry.mtime)),
         h('span', { style: { color: T.ter, fontSize: 12, textAlign: 'right' } }, kindOf(entry)))
-        const current = syncPicker.path
-        const normalized = current.replace(/\/$/u, '')
-        const home = String(syncPicker.home ?? '')
         return dialogShell(close, 760,
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '选择对端目录', close),
@@ -4198,17 +4183,6 @@ const markdownLabels = {
                   borderRadius: 6, overflow: 'hidden', background: 'var(--dsw-alias-surface-fill, #fff)',
                 },
               },
-                h('div', {
-                  style: {
-                    width: 180, flexShrink: 0, overflowY: 'auto', padding: 4,
-                    borderRight: '1px solid var(--dsw-alias-border-l2, #e3e4e6)',
-                    background: 'var(--dsw-alias-bg-base, #fafafa)',
-                  },
-                },
-                  bar('/', '/', current === '/', 'nav-home'),
-                  syncPicker.drives.map((drive) => bar(drive, `${drive}/`, normalized === `${drive}/` || normalized === drive, `nav-${drive}`)),
-                  home === '' ? null : bar(`主目录 ${home}`, home, normalized === home.replace(/\/$/u, ''), 'nav-home-dir'),
-                ),
                 h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
                   h('div', {
                     style: {

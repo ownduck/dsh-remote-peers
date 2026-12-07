@@ -148,7 +148,7 @@ check('对端目录用访问弹窗浏览', client.includes("call('ssh/sftpList'"
 check('添加同步是弹窗', client.includes('renderSyncFormDialog()') && client.includes("dialogHead(null, '添加同步'"))
 check('节点下拉用备注(机器名)', client.includes('peerHeaderLabel(peer)'))
 check('本机目录用系统目录选择器', client.includes("ctx.get('remote.directoryPicker')") && client.includes('pickDirectory: pickLocalDirectory'))
-check('对端选择器照 Windows 选择文件夹：左导航、列名称/修改日期/类型', client.includes('syncPicker.drives.map((drive) => bar(') && client.includes("navButton('上一级'") && client.includes("navButton('回到工作目录'") && client.includes("h('span', null, '修改日期')") && client.includes("'文件夹：'"))
+check('对端选择器照 Windows 选择文件夹：导航组 + 根目录下拉 + 列名称/修改日期/类型', client.includes("navButton('上一级'") && client.includes("navButton('回到工作目录'") && client.includes('syncPicker.roots.map') && client.includes("h('span', null, '修改日期')") && client.includes("'文件夹：'"))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('对端选择器也列出文件', client.includes('entry.directory === true ? folderGlyph(14) : fileGlyph(14)') && client.includes('这个目录是空的'))
 check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
