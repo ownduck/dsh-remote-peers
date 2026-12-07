@@ -154,7 +154,7 @@ check('本机目录用系统目录选择器', client.includes("ctx.get('remote.d
 check('对端选择器照 Windows 选择文件夹：导航组 + 根目录下拉 + 列名称/修改日期/类型', client.includes("navButton('上一级'") && client.includes("navButton('回到工作目录'") && client.includes('syncPicker.roots.map') && client.includes("h('span', null, '修改日期')") && client.includes("'文件夹：'"))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('对端选择器也列出文件', client.includes('entry.directory === true ? folderGlyph(14) : fileGlyph(14)') && client.includes('这个目录是空的'))
-check('盘符只留真读得到的', client.includes("path: `${drive}/`, limit: 1"))
+check('根下拉列的是根下一级：Windows 逐个盘符探、Unix 列 / 的直接目录', client.includes("'ABCDEFGHIJKLMNOPQRSTUVWXYZ'") && client.includes("path: `${letter}:/`, limit: 1") && client.includes("path: `/${String(entry.name)}`"))
 // 对端只有一档权限：需要整机路径的同步只能在对端挂带 token 的临时提权，不改它的权限设置。
 check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'"))
 check('提权只认领到那条连接', host.includes('sshAccessFor(client)') && host.includes('dshElevationUntil') && host.includes("`${authSecret}#${elevated.token}`"))

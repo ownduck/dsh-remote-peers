@@ -3626,7 +3626,7 @@ const markdownLabels = {
           setSyncPicker((previous) => (previous === null
             ? previous
             : { ...previous, home: String(roots.home ?? ''), platform: String(roots.platform ?? '') }))
-          await pickerLoad(session.sessionId, start, true)
+          await pickerLoad(session.sessionId, start, true, undefined, { platform: String(roots.platform ?? ''), home: String(roots.home ?? '') })
         } catch (failure) {
           setSyncPicker((previous) => (previous === null ? previous : { ...previous, loading: false, error: errorText(failure) }))
         }
@@ -3654,38 +3654,38 @@ const markdownLabels = {
        * @param path - 目标目录（绝对路径，`\` 与 `/` 都认）
        * @param withDrives - 这一跑要不要同时更新根下快捷目录
        * @param historyAt - 指定历史指针（后退/前进用），不传就按「换了目录才追加」处理
+       * @param remote - 刚连上的那份对端信息（平台与工作目录）：状态还没落到渲染里，这一跑先用它
        */
-      async function pickerLoad(sessionId, path, withDrives, historyAt) {
+      async function pickerLoad(sessionId, path, withDrives, historyAt, remote) {
         const target = String(path ?? '').replace(/\\/gu, '/').trim()
         setSyncPicker((previous) => (previous === null ? previous : { ...previous, sessionId, loading: true, error: '', input: target }))
         try {
           const list = await call('ssh/sftpList', { sessionId, path: target === '' ? '/' : target, limit: 2000 })
           let roots = syncPicker?.roots ?? []
           if (withDrives === true) {
-            const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
-            const entries = (Array.isArray(root?.entries) ? root.entries : []).filter((entry) => entry.directory === true)
-            const found = entries
-              .filter((entry) => /^[A-Za-z]:$/u.test(String(entry.name ?? '')))
-              .map((entry) => String(entry.name))
-            const driveOf = (value) => /^[A-Za-z]:/u.exec(String(value ?? '').replace(/\\/gu, '/'))?.[0] ?? ''
-            const candidates = [...new Set([...found, driveOf(syncPicker?.home), driveOf(list.path)].filter((drive) => drive !== ''))]
-            // 只留真读得到的盘：权限档把范围锁在工作区时，点一个只会报错的盘没有意义。
-            const probes = await Promise.all(candidates.map(async (drive) => {
-              try {
-                await call('ssh/sftpList', { sessionId, path: `${drive}/`, limit: 1 })
-                return drive
-              } catch {
-                return ''
-              }
-            }))
-            const drives = probes.filter((drive) => drive !== '')
-            // Windows 有盘符就用盘符；否则（Linux/macOS）列 `/` 下的一级目录。
-            roots = drives.length > 0
-              ? drives.map((drive) => ({ label: drive, path: `${drive}/` }))
-              : entries
-                  .filter((entry) => !String(entry.name ?? '').startsWith('.'))
-                  .slice(0, 40)
-                  .map((entry) => ({ label: String(entry.name), path: `/${String(entry.name)}` }))
+            // 下拉列的是「根下的一级」：Windows 上就是所有盘符，Unix 上才是 `/` 下的直接目录。
+            // 对端 `/` 未必就是系统根（有的 SSH 把它落在工作区上），Windows 只能按盘符逐个探。
+            const win = String(remote?.platform ?? syncPicker?.platform ?? '').startsWith('win')
+              || /^[A-Za-z]:/u.test(String(remote?.home ?? syncPicker?.home ?? ''))
+            if (win) {
+              const probes = await Promise.all([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(async (letter) => {
+                try {
+                  await call('ssh/sftpList', { sessionId, path: `${letter}:/`, limit: 1 })
+                  return letter
+                } catch {
+                  return ''
+                }
+              }))
+              roots = probes
+                .filter((letter) => letter !== '')
+                .map((letter) => ({ label: `${letter}:`, path: `${letter}:/` }))
+            } else {
+              const root = await call('ssh/sftpList', { sessionId, path: '/', limit: 2000 }).catch(() => null)
+              roots = (Array.isArray(root?.entries) ? root.entries : [])
+                .filter((entry) => entry.directory === true && !String(entry.name ?? '').startsWith('.'))
+                .slice(0, 40)
+                .map((entry) => ({ label: String(entry.name), path: `/${String(entry.name)}` }))
+            }
           }
           setSyncPicker((previous) => {
             if (previous === null) return previous
