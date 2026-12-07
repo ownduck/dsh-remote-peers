@@ -4001,10 +4001,10 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(null, '需要临时提权', close),
             h('div', { style: styles.permDialogBody },
-              h('div', { style: styles.gatewayHint },
-                `远程同步要看到对端全部路径。对端的文件通道只有一档范围，不能只给同步开特例，所以会给${syncScope.label === '' ? '对端' : syncScope.label}挂一段临时提权。`),
-              h('div', { style: { ...styles.gatewayHint, marginTop: 8 } },
-                '只存在内存里，15 分钟自动失效；关掉这个选择器也会立刻撤销。对端「远程访问」原来的档位不会被改。'),
+              h('div', { style: { ...styles.gatewayHint, color: T.pri } },
+                `远程同步要浏览${syncScope.label === '' ? '对端' : ` ${syncScope.label} `}的整机目录，需要一段临时提权。`),
+              h('div', { style: { ...styles.gatewayHint, color: T.pri, marginTop: 8 } },
+                '15 分钟后自动失效，关掉选择器立刻撤销；对端「远程访问」的设置不变。'),
             ),
           ),
           h('div', { style: styles.permDialogFooter },
@@ -4013,7 +4013,7 @@ const markdownLabels = {
               style: busy ? { ...styles.permConfirm, opacity: 0.6 } : styles.permConfirm,
               disabled: busy,
               onClick: () => void allowFullAccess(),
-            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '提权中') : '临时提权并继续'),
+            }, busy ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '提权中') : '提权并继续'),
           ))
       }
 
