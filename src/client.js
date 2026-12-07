@@ -3973,8 +3973,7 @@ const markdownLabels = {
           h('div', { style: styles.permDialogContent },
             dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), '两边的目录都不是空的', close),
             h('div', { style: styles.permDialogBody },
-              h('p', { style: { margin: 0 } }, '首次同步前要定个口径：本机和对端都已经有文件，直接合并会把两份内容叠在一起，单向覆盖则会删掉另一端的独有文件。'),
-              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 } },
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
                 options.map((option) => {
                   const active = syncFirst.mode === option.id
                   return h('button', {
