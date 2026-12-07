@@ -169,6 +169,10 @@ check('总开关只管本机：不推给对端', !host.includes('async function 
 check('没有「对端关本机」这条路径', !host.includes("'/remote-peers/sync/master'"))
 // 启动卡住要说得清：分阶段、给下载进度、把失败原文留在面板上。
 check('同步启动分阶段', host.includes("syncSetPhase('download'") && host.includes("syncSetPhase('init'") && host.includes("syncSetPhase('start'"))
+// 阶段要赶在第一个 await 之前落到面板上：准备启动、生成配置、启动实例都不能靠后就只留一句「还没开始启动」。
+check('启动先报准备启动', host.includes("syncSetPhase('start', '准备启动')") && !client.includes('还没开始启动'))
+// 死实例留下的子进程句柄不能当成「已跑着」直接返回，要确认实例应答。
+check('句柄在也要核实实例', host.includes('if (syncChild !== undefined) {') && host.includes('      syncChild = undefined'))
 check('下载报进度', host.includes("content-length") && host.includes('download: { received: syncDownload.received'))
 check('启动失败留在面板上', host.includes('syncLastError = String(error?.message ?? error)') && client.includes('启动失败：'))
 check('未就绪给阶段说明与重试', client.includes('正在下载 Syncthing') && client.includes("'重试'"))

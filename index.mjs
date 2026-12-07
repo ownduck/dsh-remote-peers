@@ -3786,8 +3786,17 @@ export function apply(ctx, config = {}) {
   /** 起守护进程：接管上次留下的实例，否则 spawn 一个新的（stdio 落盘，无窗口）。 */
   async function startSyncDaemon() {
     const state = syncLoad()
-    if (syncChild !== undefined) return
     if (syncBoot !== undefined) return syncBoot
+    // 子进程句柄在、实例已不应答：句柄是死实例留下的，清掉重来，别当成「已跑着」直接返回。
+    if (syncChild !== undefined) {
+      if (await syncReachable()) {
+        syncSetPhase('ready')
+        return
+      }
+      syncChild = undefined
+    }
+    // 阶段在第一个 await 之前就落到面板上：否则生成配置、清残实例这几十秒里界面只会停在「还没开始启动」。
+    syncSetPhase('start', '准备启动')
     syncBoot = (async () => {
       syncLastError = ''
       const exe = await ensureSyncBinary()

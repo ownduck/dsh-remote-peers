@@ -3751,7 +3751,7 @@ const markdownLabels = {
         }
         if (phase === 'init') return '正在生成 Syncthing 配置与证书'
         if (phase === 'start') return `正在启动 Syncthing 实例${status?.phaseDetail === '' ? '' : `（${status.phaseDetail}）`}`
-        if (phase === 'idle') return '还没开始启动'
+        if (phase === 'idle') return '正在准备启动'
         return '正在准备 Syncthing'
       }
 
