@@ -176,8 +176,10 @@ export const styles = {
   /** 连接码：一行等宽、过长省略，右侧留给复制钮。 */
   gatewayCode: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #4b5563)' },
   gatewayHint: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
-  /** 中继弹窗：自建地址按行排「地址 / 端口 / 删除」。 */
+  /** 中继弹窗：自建地址按行排「地址 / 端口 / 测试 / 删除」。 */
   relayRow: { display: 'flex', alignItems: 'center', gap: 6 },
+  /** 行内「测试」：与输入框同高的描边小按钮，结果直接用文字和颜色回在同一处。 */
+  relayTest: { flex: 'none', boxSizing: 'border-box', height: 32, minWidth: 48, padding: '0 8px', border: '1px solid var(--dsw-alias-border-l4, #dcdde0)', borderRadius: 8, background: 'var(--dsw-alias-bg-base, #fff)', font: 'inherit', fontSize: 12.5, lineHeight: 1, cursor: 'pointer', whiteSpace: 'nowrap' },
   /** SSH 状态徽标：与网关角标同一档，只多一个状态点。 */
   sshBadge: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, height: 18, padding: '0 6px', borderRadius: 4, background: 'var(--dsw-alias-fill-tag, #eef1f6)', fontSize: 11, lineHeight: '18px', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
   sshDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'currentColor' },

@@ -5998,58 +5998,54 @@ const markdownLabels = {
             h('div', { style: { ...styles.peerTabs, alignSelf: 'flex-start' } }, tab('public', '公共中继'), tab('custom', '自建中继')),
             custom
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-                  rows.map((row, index) => h('div', { key: `relay-row-${index}`, style: styles.relayRow },
-                    h('input', {
-                      type: 'text',
-                      value: row.host,
-                      placeholder: '地址，如 1.2.3.4',
-                      'aria-label': '中继地址',
-                      style: { ...smallInput, flex: '1 1 0px', minWidth: 0 },
-                      onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { host: event.target.value }) },
-                    }),
-                    h('input', {
-                      type: 'text',
-                      value: row.port,
-                      placeholder: String(RELAY_PORT),
-                      'aria-label': '端口',
-                      style: { ...smallInput, width: 62, padding: '0 8px', flex: 'none' },
-                      onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
-                    }),
-                    (() => {
-                      const probe = relayProbes[index] ?? { state: '', text: '测试', reason: '' }
-                      return h('button', {
-                        type: 'button',
-                        style: {
-                          ...styles.ghostButton,
-                          width: 'auto',
-                          minWidth: 40,
-                          padding: '0 4px',
-                          fontSize: 12.5,
-                          whiteSpace: 'nowrap',
-                          color: probe.state === 'ok'
-                            ? 'var(--dsw-alias-label-success, #1a7f37)'
-                            : probe.state === 'fail' ? CHANNEL_ALARM_COLOR : 'var(--dsw-alias-label-tertiary, #a8adb5)',
-                        },
-                        title: probe.reason === '' ? '试连一下这个地址' : probe.reason,
-                        disabled: probe.state === 'busy',
-                        onClick: () => void probeRelayRow(index, row),
-                      }, probe.text)
-                    })(),
-                    h('button', {
-                      type: 'button',
-                      style: {
-                        ...styles.ghostButton,
-                        width: 24,
-                        height: 24,
-                        marginLeft: 2,
-                        color: 'var(--dsw-alias-label-tertiary, #a8adb5)',
-                        opacity: rows.length === 1 ? 0.35 : 1,
-                      },
-                      disabled: rows.length === 1,
-                      'aria-label': '删除这一行',
-                      onClick: () => draftOf({ rows: rows.filter((_, at) => at !== index) }),
-                    }, '×')),
-                ),
+                  rows.map((row, index) => {
+                    const probe = relayProbes[index] ?? { state: '', text: '测试', reason: '' }
+                    const tone = probe.state === 'ok'
+                      ? 'var(--dsw-alias-label-success, #1a7f37)'
+                      : probe.state === 'fail' ? CHANNEL_ALARM_COLOR : 'var(--dsw-alias-label-secondary, #5f6368)'
+                    return h('div', { key: `relay-row-${index}`, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                      h('div', { style: styles.relayRow },
+                        h('input', {
+                          type: 'text',
+                          value: row.host,
+                          placeholder: '地址，如 1.2.3.4',
+                          'aria-label': '中继地址',
+                          style: { ...smallInput, flex: '1 1 0px', minWidth: 0 },
+                          onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { host: event.target.value }) },
+                        }),
+                        h('input', {
+                          type: 'text',
+                          value: row.port,
+                          placeholder: String(RELAY_PORT),
+                          'aria-label': '端口',
+                          style: { ...smallInput, width: 62, padding: '0 8px', flex: 'none' },
+                          onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
+                        }),
+                        h('button', {
+                          type: 'button',
+                          style: { ...styles.relayTest, color: tone, borderColor: probe.state === '' || probe.state === 'busy' ? 'var(--dsw-alias-border-l4, #dcdde0)' : tone },
+                          disabled: probe.state === 'busy',
+                          onClick: () => void probeRelayRow(index, row),
+                        }, probe.text),
+                        h('button', {
+                          type: 'button',
+                          style: {
+                            ...styles.ghostButton,
+                            width: 24,
+                            height: 24,
+                            marginLeft: 2,
+                            color: 'var(--dsw-alias-label-tertiary, #a8adb5)',
+                            opacity: rows.length === 1 ? 0.35 : 1,
+                          },
+                          disabled: rows.length === 1,
+                          'aria-label': '删除这一行',
+                          onClick: () => draftOf({ rows: rows.filter((_, at) => at !== index) }),
+                        }, '×')),
+                      probe.state === 'fail' && probe.reason !== ''
+                        ? h('div', { style: { ...styles.gatewayHint, paddingLeft: 2 } }, probe.reason)
+                        : null,
+                    )
+                  }),
                 h('div', { style: { ...styles.row, gap: 8 } },
                   h('button', {
                     type: 'button',
