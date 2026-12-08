@@ -6045,7 +6045,7 @@ const markdownLabels = {
               }),
             ),
             h('div', { style: styles.gatewayHint }, `新网叫「${relayDraft.prefix.trim()}」+ 8 位随机；自建中继的放行白名单按「${relayDraft.prefix.trim()}*」生成。已建好的网名不变。`),
-            gatewayEnabled && (gateway?.networkName ?? '') !== '' && !String(gateway.networkName).startsWith(relayDraft.prefix.trim())
+            gateway?.enabled === true && (gateway?.networkName ?? '') !== '' && !String(gateway.networkName).startsWith(relayDraft.prefix.trim())
               ? h('div', { style: styles.gatewayHint }, `当前网名「${gateway.networkName}」不在这条前缀下，自建中继会拒绝转发；点卡片上的「重置」换网后才用新前缀。`)
               : null,
             relayError === '' ? null : h('div', { style: styles.error }, relayError)),

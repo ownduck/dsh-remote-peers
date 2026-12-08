@@ -213,5 +213,9 @@ check('脚本下载源有镜像兜底', host.includes('ghfast.top') && host.incl
 check('网名前缀可配且默认 dsh-remote-', host.includes("networkPrefix: 'dsh-remote-'") && host.includes('const newNetworkName = () =>') && client.includes('网名前缀'))
 check('中继配置落盘并随码传播', host.includes('gateway.relaySource') && host.includes("if (gateway.relaySource === 'default' && code.relay.length > 0)") && host.includes("case 'gateway/relay'"))
 check('卡片显示当前中继', client.includes('公共中继') && client.includes('relayText'))
+// 弹窗在组件作用域渲染，只能读组件状态与模块常量；误引用 renderConnectionModes 里的局部量会整页白屏。
+const relayDialogSource = client.slice(client.indexOf('function renderRelayDialog()'), client.indexOf('function renderPeerNoteDialog()'))
+check('中继弹窗只读组件级数据', relayDialogSource.includes('gateway?.enabled === true')
+  && !/gatewayEnabled|lanEnabled|lanBusyHere|refreshing|resetting/u.test(relayDialogSource))
 
 finish()
