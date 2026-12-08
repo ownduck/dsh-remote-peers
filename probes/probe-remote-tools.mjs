@@ -223,7 +223,7 @@ check('卡片中继不摆 tcp 前缀', client.includes("replace(/^tcp:\\/\\//u, 
 // 每行都能试连：只做 TCP 握手，失败原因按「防火墙上能改的那几样」说人话。
 check('中继可以逐行试连', client.includes('probeRelayRow(index, row)') && client.includes("call('gateway/relay-probe'")
   && host.includes('function probeRelay(row)') && host.includes("case 'gateway/relay-probe'") && host.includes('probeTimeout: 3000'))
-check('试连失败说人话', host.includes("if (code === 'ECONNREFUSED') return '端口没开'") && host.includes("'3 秒内没响应'"))
+check('试连失败说人话', host.includes("ECONNREFUSED: '端口没开'") && host.includes("'3 秒内没响应'"))
 // 弹窗在组件作用域渲染，只能读组件状态与模块常量；误引用 renderConnectionModes 里的局部量会整页白屏。
 check('中继弹窗只读组件级数据', relayDialogSource.includes('dialogShell(close, 400')
   && !/gatewayEnabled|lanEnabled|lanBusyHere|refreshing|resetting/u.test(relayDialogSource))

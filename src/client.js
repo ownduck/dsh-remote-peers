@@ -27,6 +27,13 @@ const CHANNEL_STATE_WORD = { on: '可用', failed: '异常', off: '未开启', u
 const CHANNEL_ALARM_COLOR = '#c0392b'
 /** 自建中继的默认端口：同一个号上 tcp/udp/ws 都在监听，所以一个地址就够。 */
 const RELAY_PORT = 11010
+/** 表单里一行中继的初始样子：协议默认 tcp（表单不选协议），端口用默认号。 */
+const blankRelayRow = () => ({ proto: 'tcp', host: '', port: String(RELAY_PORT) })
+/** `scheme://host:port` 摊成表单一行；端口缺省时用默认号。 */
+const relayRowOf = (url) => {
+  const [, proto = 'tcp', host = String(url), port = String(RELAY_PORT)] = /^([a-z]+):\/\/([^:]+?)(?::(\d+))?$/u.exec(String(url)) ?? []
+  return { proto, host, port }
+}
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
 const PROCESS_ROW_ICONS = {
   think: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"></path><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"></path><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"></path></svg>',
@@ -2660,13 +2667,8 @@ const markdownLabels = {
       /** 打开中继弹窗：把当前生效的配置摊成一行行，自建才展开参数。 */
       const openRelay = useCallback(() => {
         const custom = gateway?.relaySource === 'custom'
-        const rows = custom
-          ? (gateway?.relay ?? []).map((url) => {
-              const parsed = /^([a-z]+):\/\/([^:]+)(?::(\d+))?$/u.exec(String(url)) ?? []
-              return { proto: parsed[1] ?? 'tcp', host: parsed[2] ?? String(url), port: parsed[3] ?? String(RELAY_PORT) }
-            })
-          : []
-        setRelayDraft({ kind: custom ? 'custom' : 'public', rows: rows.length > 0 ? rows : [{ proto: 'tcp', host: '', port: String(RELAY_PORT) }], prefix: gateway?.prefix ?? '' })
+        const rows = (custom ? (gateway?.relay ?? []) : []).map(relayRowOf)
+        setRelayDraft({ kind: custom ? 'custom' : 'public', rows: rows.length > 0 ? rows : [blankRelayRow()], prefix: gateway?.prefix ?? '' })
         setRelayError('')
         setRelayCopied('')
         setRelayProbes({})
@@ -2708,21 +2710,18 @@ const markdownLabels = {
 
       /**
        * 试连一行中继：只做 TCP 握手（UDP 没握手，能不能真走等组网后看）。
-       * 结果就写在按钮上，失败原因挂在 title 里，不另外占一行。
+       * 结果原地写在按钮上，失败原因由弹窗补一行小字，不弹 toast。
        */
       const probeRelayRow = useCallback(async (index, row) => {
-        const busy = { state: 'busy', text: '测试中', reason: '' }
-        setRelayProbes((probes) => ({ ...probes, [index]: busy }))
+        const report = (patch) => setRelayProbes((probes) => ({ ...probes, [index]: patch }))
+        report({ state: 'busy', text: '测试中', reason: '' })
         try {
           const result = await call('gateway/relay-probe', { proto: row.proto, host: row.host.trim(), port: row.port })
-          setRelayProbes((probes) => ({
-            ...probes,
-            [index]: result.ok
-              ? { state: 'ok', text: `通 ${result.ms}ms`, reason: result.address }
-              : { state: 'fail', text: '不通', reason: result.error },
-          }))
+          report(result.ok
+            ? { state: 'ok', text: `通 ${result.ms}ms`, reason: result.address }
+            : { state: 'fail', text: '不通', reason: result.error })
         } catch (failure) {
-          setRelayProbes((probes) => ({ ...probes, [index]: { state: 'fail', text: '不通', reason: errorText(failure) } }))
+          report({ state: 'fail', text: '不通', reason: errorText(failure) })
         }
       }, [call])
 
@@ -5975,16 +5974,20 @@ const markdownLabels = {
       function renderRelayDialog() {
         const custom = relayDraft.kind === 'custom'
         const rows = relayDraft.rows
-        const draftOf = (next) => setRelayDraft((draft) => ({ ...draft, ...next }))
-        const patchRow = (index, patch) => setRelayDraft((draft) => ({
-          ...draft,
-          rows: draft.rows.map((row, at) => (at === index ? { ...row, ...patch } : row)),
-        }))
+        // 一改动就清掉提示和旧试连结果：位置会变，旧的结论不能再挂在新行上。
+        const draftOf = (next) => {
+          setRelayError('')
+          setRelayProbes({})
+          setRelayDraft((draft) => ({ ...draft, ...next }))
+        }
+        const patchRow = (index, patch) => draftOf({
+          rows: rows.map((row, at) => (at === index ? { ...row, ...patch } : row)),
+        })
         const close = () => { if (relayBusy === '') { setRelayOpen(false); setRelayError('') } }
         const tab = (kind, label) => h('button', {
           type: 'button',
           style: relayDraft.kind === kind ? styles.peerTabOn : styles.peerTabOff,
-          onClick: () => { setRelayError(''); draftOf({ kind }) },
+          onClick: () => draftOf({ kind }),
         }, label)
         const copyButton = (mode, label) => h('button', {
           type: 'button',
@@ -6011,7 +6014,7 @@ const markdownLabels = {
                           placeholder: '地址，如 1.2.3.4',
                           'aria-label': '中继地址',
                           style: { ...smallInput, flex: '1 1 0px', minWidth: 0 },
-                          onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { host: event.target.value }) },
+                          onChange: (event) => patchRow(index, { host: event.target.value }),
                         }),
                         h('input', {
                           type: 'text',
@@ -6019,7 +6022,7 @@ const markdownLabels = {
                           placeholder: String(RELAY_PORT),
                           'aria-label': '端口',
                           style: { ...smallInput, width: 62, padding: '0 8px', flex: 'none' },
-                          onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
+                          onChange: (event) => patchRow(index, { port: event.target.value.replace(/\D/gu, '') }),
                         }),
                         h('button', {
                           type: 'button',
@@ -6050,7 +6053,7 @@ const markdownLabels = {
                   h('button', {
                     type: 'button',
                     style: styles.button,
-                    onClick: () => draftOf({ rows: [...rows, { proto: 'tcp', host: '', port: String(RELAY_PORT) }] }),
+                    onClick: () => draftOf({ rows: [...rows, blankRelayRow()] }),
                   }, '＋ 添加地址'),
                   h('span', { style: { flex: 1 } }),
                   copyButton('install', '复制安装命令'),
@@ -6065,7 +6068,7 @@ const markdownLabels = {
                 value: relayDraft.prefix,
                 'aria-label': '网络名前缀',
                 style: smallInput,
-                onChange: (event) => { setRelayError(''); draftOf({ prefix: event.target.value }) },
+                onChange: (event) => draftOf({ prefix: event.target.value }),
               }),
             ),
             relayError === '' ? null : h('div', { style: styles.error }, relayError)),

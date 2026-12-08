@@ -911,6 +911,11 @@ export function apply(ctx, config = {}) {
     return core === undefined ? undefined : join(dirname(core), gatewayCliName())
   }
 
+  /** 网名前缀的规则：建网、改前缀共用一条，别两处各写一份。 */
+  const NETWORK_PREFIX_RE = /^[a-z0-9][a-z0-9-]{0,30}-$/u
+  /** 内核认的接入协议；表单不再选协议，但从别人连接码带过来的可能不是 tcp。 */
+  const RELAY_PROTOS = ['tcp', 'udp', 'ws', 'wss']
+
   function loadGateway(file) {
     const base = {
       enabled: false,
@@ -927,7 +932,7 @@ export function apply(ctx, config = {}) {
     }
     const parsed = existsSync(file) ? safeParse(readFileSync(file, 'utf8')) : undefined
     if (parsed === null || typeof parsed !== 'object') return base
-    const prefix = typeof parsed.prefix === 'string' && /^[a-z0-9][a-z0-9-]{0,30}-$/u.test(parsed.prefix)
+    const prefix = typeof parsed.prefix === 'string' && NETWORK_PREFIX_RE.test(parsed.prefix)
       ? parsed.prefix
       : GATEWAY.networkPrefix
     return {
@@ -964,24 +969,24 @@ export function apply(ctx, config = {}) {
     const host = String(row?.host ?? '').trim()
     if (host === '') throw new Error('自建中继要填地址')
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*)$/u.test(host)) throw new Error(`中继地址不合法：${host}`)
-    const proto = ['tcp', 'udp', 'ws', 'wss'].includes(String(row?.proto)) ? String(row.proto) : 'tcp'
+    const proto = RELAY_PROTOS.includes(String(row?.proto)) ? String(row.proto) : 'tcp'
     const port = Number(row?.port ?? GATEWAY.relayPort)
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`中继端口不合法：${String(row?.port)}`)
     return `${proto}://${host}:${port}`
   }
 
   /** 连接失败的码翻成人话：这些是用户在防火墙上唯一要改的东西。 */
-  function relayProbeWord(error) {
-    const code = String(error?.code ?? '')
-    if (code === 'ECONNREFUSED') return '端口没开'
-    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return '地址解析不了'
-    if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') return '地址不可达'
-    if (code === 'ECONNRESET') return '连上被重置'
-    return code === '' ? String(error?.message ?? error) : code
+  const PROBE_WORDS = {
+    ECONNREFUSED: '端口没开',
+    ENOTFOUND: '地址解析不了',
+    EAI_AGAIN: '地址解析不了',
+    EHOSTUNREACH: '地址不可达',
+    ENETUNREACH: '地址不可达',
+    ECONNRESET: '连上被重置',
   }
 
   /**
-   * 试连一个中继：只做 TCP 握手，3 秒为限。
+   * 试连一个中继：3 秒内做一次 TCP 握手。
    * UDP 没有握手，能不能真走只能等组网后看，所以这里统一探同一端口的 TCP。
    */
   function probeRelay(row) {
@@ -995,18 +1000,19 @@ export function apply(ctx, config = {}) {
     return new Promise((settle) => {
       const started = Date.now()
       const socket = createConnection({ host: hostname, port: Number(port) })
-      const finish = (result) => {
-        clearTimeout(timer)
+      const done = (result) => {
+        socket.removeAllListeners()
         socket.destroy()
         settle({ ...result, address })
       }
-      const timer = setTimeout(() => finish({ ok: false, error: '3 秒内没响应' }), GATEWAY.probeTimeout)
-      socket.once('connect', () => finish({ ok: true, ms: Date.now() - started }))
-      socket.once('error', (error) => finish({ ok: false, error: relayProbeWord(error) }))
+      socket.once('connect', () => done({ ok: true, ms: Date.now() - started }))
+      socket.once('error', (error) => done({ ok: false, error: PROBE_WORDS[error?.code] ?? String(error?.code || error?.message || error) }))
+      socket.setTimeout(GATEWAY.probeTimeout, () => done({ ok: false, error: '3 秒内没响应' }))
     })
   }
 
-  function coreArgs() {    const args = [
+  function coreArgs() {
+    const args = [
       '--no-tun',
       '-i', gateway.vip,
       '--network-name', gateway.network.name,
@@ -1352,14 +1358,12 @@ export function apply(ctx, config = {}) {
    */
   async function setRelay(payload) {
     const kind = payload?.kind === 'custom' ? 'custom' : 'public'
-    const prefix = typeof payload?.prefix === 'string' ? payload.prefix.trim() : gateway.prefix
-    if (!/^[a-z0-9][a-z0-9-]{0,30}-$/u.test(prefix)) throw new Error('网名前缀只能用小写字母、数字和短横线，并以短横线结尾（如 dsh-remote-）')
-    let relays = [GATEWAY.relay]
-    if (kind === 'custom') {
-      const rows = Array.isArray(payload?.relays) ? payload.relays : []
-      relays = [...new Set(rows.map((row) => normalizeRelay(row)))]
-      if (relays.length === 0) throw new Error('自建中继至少要填一个地址')
-    }
+    const prefix = String(payload?.prefix ?? gateway.prefix).trim()
+    if (!NETWORK_PREFIX_RE.test(prefix)) throw new Error('网名前缀只能用小写字母、数字和短横线，并以短横线结尾（如 dsh-remote-）')
+    const relays = kind === 'public'
+      ? [GATEWAY.relay]
+      : [...new Set((Array.isArray(payload?.relays) ? payload.relays : []).map(normalizeRelay))]
+    if (relays.length === 0) throw new Error('自建中继至少要填一个地址')
     gateway.relay = relays
     gateway.relaySource = kind
     gateway.prefix = prefix
@@ -1388,9 +1392,8 @@ export function apply(ctx, config = {}) {
         '# 卸载自建中继：停服务、删服务单元、删内核。整段粘到中继服务器的 root shell 里执行。',
         'set -uo pipefail',
         'systemctl disable --now easytier-relay 2>/dev/null || true',
-        'rm -f /etc/systemd/system/easytier-relay.service',
+        'rm -f /etc/systemd/system/easytier-relay.service /usr/local/bin/easytier-core',
         'systemctl daemon-reload 2>/dev/null || true',
-        'rm -f /usr/local/bin/easytier-core',
         'echo "已卸载：服务、服务单元、内核都清掉了。"',
       ].join('\n')
     }
@@ -1410,17 +1413,12 @@ export function apply(ctx, config = {}) {
       'esac',
       'ASSET="easytier-linux-${ARCH}-${VER}.zip"',
       'TMP="$(mktemp -d)"; trap \'rm -rf "$TMP"\' EXIT',
-      'ok=""',
-      'for base in \\',
-      `  "https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
-      `  "https://ghfast.top/https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
-      `  "https://gh-proxy.com/https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
-      `  "https://ghproxy.net/https://github.com/EasyTier/EasyTier/releases/download/$VER"`,
-      'do',
+      // 一个 for 循环按顺序试：GitHub 直连不通就换镜像，`-f` 让 4xx/5xx 直接算失败。
+      `for base in "https://github.com/EasyTier/EasyTier/releases/download/$VER" "https://ghfast.top/https://github.com/EasyTier/EasyTier/releases/download/$VER" "https://gh-proxy.com/https://github.com/EasyTier/EasyTier/releases/download/$VER" "https://ghproxy.net/https://github.com/EasyTier/EasyTier/releases/download/$VER"; do`,
       '  echo "下载 $base/$ASSET"',
-      '  if curl -fsSL --connect-timeout 8 --max-time 180 "$base/$ASSET" -o "$TMP/et.zip"; then ok="1"; break; fi',
+      '  curl -fsSL --connect-timeout 8 --max-time 180 "$base/$ASSET" -o "$TMP/et.zip" && break || true',
       'done',
-      '[ "$ok" = "1" ] || { echo "所有下载源都失败，请手动上传 $ASSET 后重试"; exit 1; }',
+      '[ -s "$TMP/et.zip" ] || { echo "所有下载源都失败，请手动上传 $ASSET 后重试"; exit 1; }',
       'mkdir -p "$TMP/x"',
       'if command -v unzip >/dev/null 2>&1; then unzip -q "$TMP/et.zip" -d "$TMP/x"; else',
       '  python3 -c \'import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])\' "$TMP/et.zip" "$TMP/x"',
