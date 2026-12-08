@@ -5991,11 +5991,18 @@ const markdownLabels = {
                     }),
                     h('button', {
                       type: 'button',
-                      style: { ...styles.tableAction, padding: '0 6px', opacity: rows.length === 1 ? 0.4 : 1 },
+                      style: {
+                        ...styles.ghostButton,
+                        width: 24,
+                        height: 24,
+                        marginLeft: 2,
+                        color: 'var(--dsw-alias-label-tertiary, #a8adb5)',
+                        opacity: rows.length === 1 ? 0.35 : 1,
+                      },
                       disabled: rows.length === 1,
                       'aria-label': '删除这一行',
                       onClick: () => draftOf({ rows: rows.filter((_, at) => at !== index) }),
-                    }, '✕')),
+                    }, '×')),
                 ),
                 h('div', { style: { ...styles.row, gap: 8 } },
                   h('button', {
