@@ -5962,32 +5962,31 @@ const markdownLabels = {
           style: relayDraft.kind === kind ? styles.peerTabOn : styles.peerTabOff,
           onClick: () => { setRelayError(''); draftOf({ kind }) },
         }, label)
-        return h('div', { key: 'relay', style: styles.permDialogOverlay, onClick: close },
-          h('div', {
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': '中继节点',
-            style: { ...styles.renameDialog, width: 'min(560px, 100%)' },
-            onClick: (event) => event.stopPropagation(),
-          },
-          h('div', { style: styles.permDialogHead }, '中继节点'),
-          h('div', { style: { ...styles.permDialogBody, gap: 12 } },
-            h('div', { style: styles.peerTabs }, tab('public', '公共中继'), tab('custom', '自建中继')),
+        const copyButton = (mode, label) => h('button', {
+          type: 'button',
+          style: relayCopied === mode ? styles.buttonCopied : styles.button,
+          onClick: () => void copyRelayScript(mode),
+        }, relayCopied === mode ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制') : label)
+        const smallInput = { ...styles.renameInput, height: 32, borderRadius: 8 }
+        return dialogShell(close, 400,
+          dialogHead(null, '中继节点', close),
+          h('div', { style: { ...styles.permDialogBody, gap: 14 } },
+            h('div', { style: { ...styles.peerTabs, alignSelf: 'flex-start' } }, tab('public', '公共中继'), tab('custom', '自建中继')),
             custom
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
                   rows.map((row, index) => h('div', { key: `relay-row-${index}`, style: styles.relayRow },
                     h('select', {
                       value: row.proto,
-                      style: styles.relayProto,
+                      style: { ...styles.relayProto, height: 32, padding: '0 4px 0 8px' },
                       'aria-label': '协议',
                       onChange: (event) => patchRow(index, { proto: event.target.value }),
                     }, RELAY_PROTOS.map((proto) => h('option', { key: proto, value: proto }, proto))),
                     h('input', {
                       type: 'text',
                       value: row.host,
-                      placeholder: '中继地址，如 1.2.3.4',
+                      placeholder: '地址，如 1.2.3.4',
                       'aria-label': '中继地址',
-                      style: { ...styles.renameInput, flex: '1 1 0px', height: 36 },
+                      style: { ...smallInput, flex: '1 1 0px', minWidth: 0 },
                       onChange: (event) => { setRelayError(''); patchRow(index, { host: event.target.value }) },
                     }),
                     h('input', {
@@ -5995,52 +5994,39 @@ const markdownLabels = {
                       value: row.port,
                       placeholder: String(RELAY_PORT),
                       'aria-label': '端口',
-                      style: { ...styles.relayProto, width: 76, height: 36 },
+                      style: { ...smallInput, width: 62, padding: '0 8px', flex: 'none' },
                       onChange: (event) => { setRelayError(''); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
                     }),
                     h('button', {
                       type: 'button',
-                      style: styles.tableAction,
+                      style: { ...styles.tableAction, padding: '0 6px', opacity: rows.length === 1 ? 0.4 : 1 },
                       disabled: rows.length === 1,
+                      'aria-label': '删除这一行',
                       onClick: () => draftOf({ rows: rows.filter((_, at) => at !== index) }),
-                    }, '删除')),
+                    }, '✕')),
                 ),
-                h('div', { style: styles.row },
+                h('div', { style: { ...styles.row, gap: 8 } },
                   h('button', {
                     type: 'button',
                     style: styles.button,
                     onClick: () => draftOf({ rows: [...rows, { proto: 'tcp', host: '', port: String(RELAY_PORT) }] }),
-                  }, '添加地址'),
-                  h('span', { style: styles.gatewayHint }, '一个端口就够：tcp、udp、ws 都走它。'),
-                ),
-                h('div', { style: styles.row },
-                  h('button', {
-                    type: 'button',
-                    style: relayCopied === 'install' ? styles.buttonCopied : styles.button,
-                    onClick: () => void copyRelayScript('install'),
-                  }, relayCopied === 'install' ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制') : '复制安装命令'),
-                  h('button', {
-                    type: 'button',
-                    style: relayCopied === 'uninstall' ? styles.buttonCopied : styles.button,
-                    onClick: () => void copyRelayScript('uninstall'),
-                  }, relayCopied === 'uninstall' ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制') : '复制卸载命令'),
+                  }, '＋ 添加地址'),
+                  h('span', { style: { flex: 1 } }),
+                  copyButton('install', '复制安装命令'),
+                  copyButton('uninstall', '复制卸载命令'),
                 ),
               )
               : null,
-            h('div', { style: styles.row },
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
               h('span', { style: styles.muted }, '网名前缀'),
               h('input', {
                 type: 'text',
                 value: relayDraft.prefix,
                 'aria-label': '网名前缀',
-                style: { ...styles.renameInput, flex: '1 1 0px', height: 36 },
+                style: smallInput,
                 onChange: (event) => { setRelayError(''); draftOf({ prefix: event.target.value }) },
               }),
             ),
-            h('div', { style: styles.gatewayHint }, `新网名 = 「${relayDraft.prefix.trim()}」+ 随机后缀，已建好的网不变。`),
-            gateway?.enabled === true && (gateway?.networkName ?? '') !== '' && !String(gateway.networkName).startsWith(relayDraft.prefix.trim())
-              ? h('div', { style: styles.gatewayHint }, `当前网名「${gateway.networkName}」不在这条前缀下，点「重置」换网后生效。`)
-              : null,
             relayError === '' ? null : h('div', { style: styles.error }, relayError)),
           h('div', { style: styles.permDialogFooter },
             h('button', { type: 'button', style: styles.permCancel, disabled: relayBusy !== '', onClick: close }, '取消'),
@@ -6049,7 +6035,7 @@ const markdownLabels = {
               style: relayBusy !== '' ? { ...styles.permConfirm, ...styles.permConfirmDisabled } : styles.permConfirm,
               disabled: relayBusy !== '',
               onClick: () => void saveRelay(),
-            }, relayBusy === '' ? '保存' : '保存中…'))))
+            }, relayBusy === '' ? '保存' : '保存中…')))
       }
 
       /** 节点备注：允许留空（清空后左栏退回原名），所以空草稿也能提交。 */
