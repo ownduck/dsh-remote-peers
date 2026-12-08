@@ -4641,6 +4641,7 @@ const markdownLabels = {
             )
           : null,
         noteAsk === null ? null : renderPeerNoteDialog(),
+        relayOpen ? renderRelayDialog() : null,
         iconHint === null ? null : renderIconHint(),
       )
 
@@ -5730,7 +5731,6 @@ const markdownLabels = {
           renderPreviewPane(),
           ),
           renderPermissionDialog(),
-          relayOpen ? renderRelayDialog() : null,
           pathMenu === null ? null : renderPathMenu(),
         noteAsk === null ? null : renderPeerNoteDialog(),
           tooltip === null ? null : h('div', { style: { ...styles.tooltipBox, top: tooltip.top, left: tooltip.centerX } }, tooltip.text),

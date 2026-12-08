@@ -204,6 +204,7 @@ check('最近同步显示时间', client.includes('stampOf(item.at)') && client.
 
 // 自建中继：公共 / 自建二选一，自建逐行填地址，脚本安装与卸载各一段。
 check('中继在卡片上有入口', client.includes("}, '中继')") && client.includes('function renderRelayDialog()') && client.includes('openRelay'))
+check('中继弹窗挂在连接方式页的渲染树里', client.includes('relayOpen ? renderRelayDialog() : null'))
 check('弹窗里两种中继二选一', client.includes("option('public', '公共中继'") && client.includes("option('custom', '自建中继'"))
 check('自建按行填协议/地址/端口', client.includes('RELAY_PROTOS') && client.includes('styles.relayRow') && client.includes('RELAY_PORT = 11010'))
 check('安装与卸载各一段脚本', client.includes("copyRelayScript('install')") && client.includes("copyRelayScript('uninstall')") && host.includes('function relayScriptOf(mode)'))
