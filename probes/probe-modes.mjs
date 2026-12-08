@@ -1,6 +1,6 @@
-// 冒烟：连接方式单开关（局域网 / 跨域网关二选一）与「内核未下载」拦截。
+// 冒烟：连接方式只剩跨域网关；没有内核时启用/加入都被拦住，网关关掉就不再监听。
 // 用假 connection 满足 apply 依赖；状态目录隔离，跑完清掉。
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apply } from '../index.mjs'
 import { check, equal, finish } from './_check.mjs'
@@ -29,32 +29,28 @@ const ctx = {
   effect: (fn) => fn(),
 }
 
-apply(ctx, { listenHost: '127.0.0.1', listenPort: 35779, stateDir, allowedCidrs: ['127.0.0.0/8'] })
+apply(ctx, { listenHost: '127.0.0.1', stateDir, allowedCidrs: ['127.0.0.0/8'] })
 
 const call = async (endpoint, payload = {}) => handler(endpoint, payload, undefined)
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 await wait(400)
 
 const initial = await call('status')
-check('初始未启用任何一种方式', initial.value.active === '')
-check('初始未监听', initial.value.listening === false)
+check('开局网关没开', initial.value.active === '')
+check('开局不监听', initial.value.listening === false)
 
-const lanOn = await call('lan/enable')
-equal('启用后方式是 lan', lanOn.value.active, 'lan')
-check('启用后已监听', lanOn.value.listening === true)
-check('监听端口非 0', Number(lanOn.value.port) > 0)
+// 没有内核时启用必须被拦住，而不是偷偷下 33MB 或直接起失败。
+const enableBlocked = await call('gateway/enable')
+check('未下载内核时启用被拦', enableBlocked.ok === false)
+check('拦截原因是内核未下载', String(enableBlocked.error?.message ?? '').includes('内核'))
 
-// 没有内核时网关必须被拦住，而不是偷偷下 33MB 或直接起失败。
 const joinBlocked = await call('gateway/join', { code: 'DSHG1-xx' })
 check('未下载内核时加入被拦', joinBlocked.ok === false)
 check('拦截原因是内核未下载', String(joinBlocked.error?.message ?? '').includes('内核'))
 
-const lanOff = await call('lan/disable')
-check('关闭后方式是空', lanOff.value.active === '')
-check('关闭后已停止监听', lanOff.value.listening === false)
-
-const saved = JSON.parse(readFileSync(join(stateDir, 'modes.json'), 'utf8'))
-equal('方式落盘是空', saved.active, '')
+// 局域网那条路已经没有了：端点不存在。
+const lanGone = await call('lan/enable')
+check('lan/enable 端点已删除', lanGone.ok === false)
 
 rmSync(stateDir, { recursive: true, force: true })
 finish()

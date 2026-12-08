@@ -24,8 +24,8 @@ const nodesWhere = (node, predicate, out = []) => {
 
 /** 端清单：`peer-1` 钉在左栏，`peer-2` 只出现在底部切换器里。 */
 const peers = [
-  { id: 'peer-1', name: 'CHINAMI-GMLCIL5', host: '192.168.130.24', port: 62907 },
-  { id: 'peer-2', name: 'nvidia', host: '192.168.130.30', port: 40000 },
+  { id: 'peer-1', name: 'CHINAMI-GMLCIL5', host: '127.0.0.1', port: 20009, via: 'gateway', gateway: { vip: '10.126.126.166', port: 20166 } },
+  { id: 'peer-2', name: 'nvidia', host: '127.0.0.1', port: 20008, via: 'gateway', gateway: { vip: '10.126.126.8', port: 20008 } },
 ]
 const sessionsPayload = {
   items: [
@@ -117,6 +117,8 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  setInterval,
+  clearInterval,
   Promise,
   AbortController,
   URL,
@@ -186,7 +188,7 @@ const ctx = {
         call: async (_scope, endpoint, payload) => {
           if (endpoint === 'peers/list') return { ok: true, value: { peers } }
           if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
-          if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: [], token: 't'.repeat(43), allowedCidrs: [] } }
+          if (endpoint === 'status') return { ok: true, value: { active: 'gateway', version: '0.3.324', listening: true, host: '0.0.0.0', port: 20101, listenError: '', addresses: ['10.126.126.1'], token: 't'.repeat(43), allowedCidrs: [] } }
           if (endpoint === 'proxy' && String(payload?.method ?? '') === 'session/list') {
             return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
           }

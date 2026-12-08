@@ -8,8 +8,8 @@ Drive another DeepSeek Harness instance from your own sidebar, over the local ne
 
 Two things, one plugin, no changes to DSH itself:
 
-1. This machine publishes its capabilities as an HTTP gateway guarded by a shared token (listening on `0.0.0.0`, port assigned by the OS).
-2. Your desktop grows a **Remote peers** panel: enter a peer's `ip:port` + token and you get that peer's sessions, grouped by *their* workspaces — read history, send messages with streaming replies, answer approvals, preview and download files.
+1. This machine publishes its capabilities as an HTTP gateway whose listening port is derived from the machine's own virtual address (see the port table below).
+2. Your desktop grows a **Remote peers** panel: paste the peer's **connection code** to join the same virtual network and you get that peer's sessions, grouped by *their* workspaces — read history, send messages with streaming replies, answer approvals, preview and download files.
 
 The peer does not need a separate API. The gateway dispatches requests into the peer's own `/api` channel as that machine's operator peer (`connection.createSharedFetchHandler('/api')`), so the peer exposes exactly what its desktop exposes.
 
@@ -31,7 +31,7 @@ The package ships `ssh2` and its pure-JS dependencies inside its own `node_modul
 dsh plugin --profile desktop remove dsh-remote-peers
 ```
 
-Both machines run this plugin. On the machine you want to reach, the panel shows its LAN address, port and token; on the machine you sit at, add that address + token as a peer.
+Both machines run this plugin. On the machine you want to reach, enable the cross-network gateway and send its **connection code** over; on the machine you sit at, paste that code and the peer shows up by itself — address, port and token are all derived from virtual addresses, nothing to type.
 
 ## What you can do
 
@@ -41,8 +41,20 @@ Both machines run this plugin. On the machine you want to reach, the panel shows
 - **Approvals and questions**: approve or answer here; the decision is relayed to the peer
 - **Files**: preview PDF / Word / Excel / PPT / images / text in the right pane; downloads land in one shared local copy, and *Open*, *Download* and *Show in folder* all reuse it
 - **Run state**: a remote session that is still working keeps showing its running state, including after you reopen the panel
-- **Cross-network link**: the *跨域网关* card at the top of the panel joins an EasyTier virtual network, so two machines on different networks can reach each other. Enable it on one machine and send its **connection code** to the other; pasting that code there brings it in, and pasting the other machine's code links back the other way. The core runs with `--no-tun` (no admin rights, no virtual adapter) and is a separate step: download it first (~33 MB into `<stateDir>/easytier/`), then enable — or paste the other side's code to join without creating your own network. Each machine then forwards through a local port derived from the peer's virtual address (`127.0.0.1:37500+` the address's last octet), and a peer joined this way is an ordinary peer record, so sessions, attachments, files and approvals behave exactly as on a LAN. The peer list has no hub and no announcements: every node reads the core's peer table for the network's virtual addresses, derives the plug-in port as `37000 + last octet`, and derives the token from the network secret, so all nodes reach the same answer without telling each other anything.
-- **One link mode at a time**: LAN and cross-network each have their own enable switch, both off on first launch (nothing listens until one is enabled). Only one can be on; whichever is on decides which peers appear in the list and in sessions and attachments. Switching turns the other off but keeps its peer records, so switching back restores them. Turning the gateway off keeps the network identity on disk, so enabling it again rejoins the same network with the same virtual address; *重置* discards that identity and starts a fresh network (new name and secret, virtual address back to `.1`), which invalidates every connection code already handed out.
+- **Cross-network link**: the *跨域网关* card at the top of the panel joins an EasyTier virtual network, so two machines on different networks can reach each other. Enable it on one machine and send its **connection code** to the other; pasting that code there brings it in, and pasting the other machine's code links back the other way. The core runs with `--no-tun` (no admin rights, no virtual adapter) and is a separate step: download it first (~33 MB into `<stateDir>/easytier/`), then enable — or paste the other side's code to join without creating your own network.
+  The peer list has no hub and no announcements: every node reads the core's peer table for the network's virtual addresses, and both ports and tokens are derived from them, so all nodes reach the same answer without telling each other anything. This is the only link mode: with the gateway off nothing listens at all (the 连接方式 section of the panel holds just this one card, there is no LAN mode any more).
+- **Ports are contract, not negotiation**: everything is indexed by the last octet `X` (0–254) of the virtual address `10.126.126.X`. Each segment is 255 wide with at least 300 between neighbours, and nothing ever falls back or picks a free port — if the port is taken the plugin fails loudly and asks you to free it, because the peer will knock on exactly that number.
+
+  | Port | Purpose |
+  | --- | --- |
+  | `20000 + own X` | plugin HTTP listener (what a peer knocks on) |
+  | `20300 + own X` | node SSH listener |
+  | `20600 + own X` | Syncthing sync listener |
+  | `20900 + peer X` | local forward to the peer's HTTP (loopback only) |
+  | `21200 + peer X` | local forward to the peer's SSH |
+  | `21500 + peer X` | local forward to the peer's Syncthing |
+  | `21800` / `21810` / `21820` | Syncthing GUI / core RPC / core relay listener (loopback, single ports, not derived) |
+
 - **Pinned peers only in the sidebar**: nothing is added to the left rail by default. Each row in the peer table carries a pin toggle; a pinned peer gets a `远程 · name` entry just below the fixed *本机端* row, and un-pinning removes it again. The pin list lives in the host state directory (`pinned.json`), so it survives restarts.
 - **The sidebar follows the peer**: the left rail is always *远程端 → 本机端 → peers*. While a peer page is open, the *workspaces* block is replaced by that peer's session tree (grouped by remote workspace, collapsible, pin/archive, one click opens the session in the main pane); returning to *本机端* or the peer list restores the host's own workspace browser immediately. A switcher at the footer lists the local side plus every peer, pinned or not.
 
@@ -53,9 +65,9 @@ Two gates, both on the gateway:
 | Gate | Default |
 | --- | --- |
 | Source CIDR allow-list | private ranges only: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `::1/128` |
-| Shared token | `x-dsh-lan-token` header or `Authorization: Bearer`, compared in fixed time |
+| Token | `x-dsh-lan-token` header or `Authorization: Bearer`, compared in fixed time |
 
-The token is generated on first launch (43 chars) and can be **reset** from the panel; resetting invalidates the old token immediately, and peers that registered this machine elsewhere must be updated. Under the cross-network gateway the token is not local: it is derived from the network `secret`, so changing it means changing the secret and rebuilding the whole network — there is no reset there, only a new connection code. Anyone holding the code can derive every node's token: the code *is* the admission ticket. The port is open on the LAN — on Windows, allow it on *Private* networks when the firewall asks.
+The token is neither generated locally nor shown in the panel: it is derived from the network `secret` with HMAC-SHA256 (43 chars), so every node in the network computes the same value. Changing it means changing the secret and rebuilding the whole network — there is no reset, only a new connection code. Anyone holding the code can derive every node's token: the code *is* the admission ticket. The port is open on the interface — on Windows, allow it on *Private* networks when the firewall asks.
 
 The gateway neither exposes DSH's source nor carries any local credential; the token stays inside the peer's Host process and is never handed to a browser.
 
@@ -69,14 +81,14 @@ Exposed through the gateway (token required):
 
 Local-only routes (the browser talks to its own Host; peer tokens stay there):
 
-- `/remote-peers` RPC: `status`, `token/reset`, `peers/list|upsert|remove|ping`, `proxy`, `file/size(s)`, `open-local`, `local/copy`, `download/status|save|cancel`, `diag`
+- `/remote-peers` RPC: `status`, `peers/list|upsert|remove|ping|sync|note`, `proxy`, `file/size(s)`, `open-local`, `local/copy`, `download/status|save|cancel`, `diag`
 - `POST /api/remote-peers/upload?id=<peer>&sessionId=<id>[&name=<name>][&mediaType=<type>]` → the raw request body is streamed to the peer's own `/api/session/uploadFileBinary`; returns that route's `{ ok, value: { receiptId, image | file } }`
 - `GET|HEAD /api/remote-peers/file?id=<peer>&path=<absolute path>[&v=<version>][&download=1]`
 - `GET /api/remote-peers/export|markdown|stream|call|diag|vendor|office|present-open|changes`
 
 ## Known limits
 
-- **LAN only.** No NAT traversal or relay yet; both machines must reach each other directly (same subnet, or a VPN that keeps layer-3 reachability).
+- **Virtual network only.** There is no same-subnet direct path: both machines must first join the same virtual network (own relay, or the other side's connection code), and with the gateway off nothing listens at all.
 - **The sidebar workspace is borrowed.** `sidebar.workspaces` is a single slot the host also owns. While a peer page is open the plugin registers a higher-priority occupant there that renders the peer's session tree, and removes it on leaving, so the host's own workspace browser comes back. Inside a peer page the host's *new workspace* is therefore absent, and *view options* becomes the peer-side three: group by, order by, archived filter — remembered locally, kept across peer switches.
 - **Peer entries stay flat.** `sidebar.panellist` has no nesting, so peers can only sit in a flat line with *远程端* and *本机端* — no folder-style menu is possible.
 - **Attachments stream as bytes.** A picked file leaves the browser as the request body of the local `/api/remote-peers/upload` route and is piped to the peer without base64 expansion, the same path the desktop app takes. Footprint is one in-flight request per file; very large archives still belong to the file *download* path.
@@ -97,7 +109,7 @@ npm run pack      # publish tarball into dist/ (same exclusions as npm publish)
 
 `npm test` runs two layers:
 
-- `tests/*.test.mjs` — `node:test` unit tests over the pure faces: gateway derivation (`vipIndex` / `gatewayPortOf` / `forwardPortOf` / `gatewayTokenOf`, with pinned vectors so both ends keep agreeing), the vendor asset whitelist (`resolveVendorAsset`), the conversation semantics in `src/conversation.js` (model/permission selection, metric folding, token and cache formatting), and the pack holdout plan.
+- `tests/*.test.mjs` — `node:test` unit tests over the pure faces: gateway derivation (`vipIndex` / `gatewayPortOf` / `sshListenPortOf` / `syncPortOf` / `forwardPortOf` / `sshForwardPortOf` / `syncForwardPortOf` / `gatewayTokenOf`, with pinned vectors so both ends keep agreeing), the vendor asset whitelist (`resolveVendorAsset`), the conversation semantics in `src/conversation.js` (model/permission selection, metric folding, token and cache formatting), and the pack holdout plan.
 - `probes/run-all.mjs` — the self-contained smoke probes (no live host, EasyTier kernel or peer needed): render page, session menu, session open, modes, identity, asset route, bundle budget, glyph execution, vendor library loading, queue, stop and the SFTP client path (two plugin instances in one process: one dials the other's node SSH, then lists, stats, downloads, streams, and creates/renames/removes/chunk-writes files over that same connection, checking the per-permission starting roots and the readonly write refusal). Each reports `ok`/`FAIL` per checkpoint and exits non-zero if any fails. Probes that need real machines (`probe-gateway-link`, `probe-live-gateway`, `probe-ssh-link`/`-status`/`-key`/`-embedded`/`-scp`/`-sftp`, `probe-peer-*`, `probe-stream`, `probe-open-cache`, …) stay manual.
 
 `npm pack` / `npm publish` run `prepack`, which builds the client with `--minify` and hides ssh2's optional native pieces (`cpu-features` and its MSVC build tree) plus its `test`/`examples`/docs before the tarball is cut; `postpack` puts them back with `scripts/holdout.mjs`. Without that step npm recurses into `cpu-features` and ships roughly 10 MB of `.pdb`/`.obj` build output.

@@ -134,6 +134,8 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  setInterval,
+  clearInterval,
   Promise,
   URL,
   TextEncoder,
@@ -158,7 +160,7 @@ let capturedMain = null
 let capturedPeerMain = null
 let capturedSidebar = null
 const selectedPanels = []
-const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '192.168.130.24', port: 62907 }]
+const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '127.0.0.1', port: 20009, via: 'gateway', gateway: { vip: '10.126.126.9', port: 20009 }, token: '' }]
 /** 主体的 `layout` 服务：当前面板就是这个端，插件才会接管左栏工作区块。 */
 const layoutStub = {
   panelInfo: { getSnapshot: () => ({ activePanelId: `${exportsObject.PANEL_ID}:peer-1` }), subscribe: () => () => {} },
@@ -174,8 +176,8 @@ const ctx = {
               if (endpoint === 'peers/list') return { ok: true, value: { peers } }
               // 左栏行只有钉住的端才注册：固定这一个，才拿得到该端自己的 main 面板。
               if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
-              if (endpoint === 'status') return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45'], token: 't'.repeat(43), allowedCidrs: [] } }
-              if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
+              if (endpoint === 'status') return { ok: true, value: { active: 'gateway', version: '0.3.324', listening: true, host: '0.0.0.0', port: 20101, listenError: '', addresses: ['10.126.126.1'], token: 't'.repeat(43), allowedCidrs: [] } }
+              if (endpoint === 'gateway/status') return { ok: true, value: { enabled: true, downloaded: true, phase: 'running', vip: '10.126.126.1', networkName: 'dsh-remote-probe', online: [], code: '' } }
               // api.call 返回 Host 的 value；client 侧再从 value.result 里解对端信封（envelopeOf）。
               if (endpoint === 'proxy' && payload?.method === 'session/list') return { ok: true, value: { result: { ok: true, value: sessionsPayload } } }
               if (endpoint === 'proxy') { proxyCalls.push(payload); return { ok: true, value: { result: { ok: true, value: {} } } } }

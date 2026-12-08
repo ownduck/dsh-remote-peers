@@ -710,20 +710,17 @@ const markdownLabels = {
       } catch { /* 上报失败不影响界面 */ }
     }
 
-    /** 节点属于哪一种连接方式：网关接入的带 via 标记，其余都算局域网。 */
+    /** 连接方式只剩跨域网关：节点都是经网关接入的，带 via 标记。 */
     const peerModeOf = (peer) => (peer?.via === 'gateway' ? 'gateway' : 'lan')
 
-    /** 只取当前启用方式的节点：方式未启用时一条都不显示（左栏也只留「远程端」入口）。 */
+    /** 只取网关模式的节点：没启用网关时一条都不显示（左栏也只留「远程端」入口）。 */
     function peersForMode(peers, mode) {
-      if (mode !== 'lan' && mode !== 'gateway') return []
-      return (peers ?? []).filter((peer) => peerModeOf(peer) === mode)
+      if (mode !== 'gateway') return []
+      return (peers ?? []).filter((peer) => peerModeOf(peer) === 'gateway')
     }
 
-    /**
-     * 会话框里的连接方式叫法：经网关接进来的是跨域节点，直连的是局域网节点。
-     * 与「连接方式」区里的开关用词（跨域网关 / 局域网）区分开，这里说的是节点本身。
-     */
-    const peerModeLabelOf = (peer) => (peerModeOf(peer) === 'gateway' ? '跨域节点' : '局域网节点')
+    /** 会话框里的节点叫法：只有一种连接方式，不再分跨域与局域网。 */
+    const peerModeLabelOf = () => '跨域节点'
 
     /**
      * 节点在网中的地址：网关取虚拟网 IP 与对端在网内监听的端口；
@@ -742,10 +739,8 @@ const markdownLabels = {
       const [pinnedPeerIds, setPinnedPeerIds] = useState(() => new Set(pin?.ids ?? []))
       const [status, setStatus] = useState(null)
       const [peers, setPeers] = useState([])
-      /** 当前启用的连接方式：'lan' / 'gateway' / ''（未启用，节点与左栏都不显示）。 */
+      /** 当前启用的连接方式：只有 'gateway' 与 ''（未启用时节点与左栏都不显示）。 */
       const [mode, setMode] = useState('')
-      /** 局域网连接方式的启用/关闭回执。 */
-      const [lanBusy, setLanBusy] = useState('')
       /** 跨域网关状态（Host 才有）：null 表示还没读到。 */
       const [gateway, setGateway] = useState(null)
       const [gatewayInput, setGatewayInput] = useState('')
@@ -762,12 +757,9 @@ const markdownLabels = {
       const [relayProbes, setRelayProbes] = useState({})
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
-      const [editing, setEditing] = useState(null)
       /** 待确认取消的下载：非 null 时弹确认框（大文件点错就没了，先问一句）。 */
       const [downloadCancelAsk, setDownloadCancelAsk] = useState(null)
-      /** 他端表单的必填校验提示：只有点过保存才显示。 */
-      const [peerFormError, setPeerFormError] = useState('')
-      /** 局域网地址逐条复制的回执：记下刚复制的那一条。 */
+      /** 「访问」里复制地址/路径的回执：记下刚复制的那一条。 */
       const [copiedAddress, setCopiedAddress] = useState('')
       /** 「访问」里复制目录绝对路径的回执：记下刚复制的那条完整路径。 */
       const [copiedPath, setCopiedPath] = useState('')
@@ -1397,7 +1389,7 @@ const markdownLabels = {
         try {
           const next = await call('status')
           setStatus(next)
-          setMode(next?.active === 'lan' || next?.active === 'gateway' ? next.active : '')
+          setMode(next?.active === 'gateway' ? 'gateway' : '')
           takeToken(next)
           const list = await call('peers/list')
           setPeers(list.peers ?? [])
@@ -2497,17 +2489,6 @@ const markdownLabels = {
         }
       }, [call])
 
-      const savePeer = useCallback(async (entry) => {        try {
-          const saved = await call('peers/upsert', entry)
-          setPeers(saved.peers ?? [])
-          if (typeof onPeersChanged === 'function') onPeersChanged(saved.peers ?? [], mode)
-          setEditing(null)
-          setError('')
-        } catch (failure) {
-          setError(errorText(failure))
-        }
-      }, [call, onPeersChanged, mode])
-
       /** 保存节点备注：空串表示清空备注，左栏名字随之退回原名。 */
       const saveNote = useCallback(async (id, note) => {
         setNoteBusy(true)
@@ -2572,7 +2553,7 @@ const markdownLabels = {
       const reload = useCallback(async () => {
         const next = await call('status')
         setStatus(next)
-        const active = next?.active === 'lan' || next?.active === 'gateway' ? next.active : ''
+        const active = next?.active === 'gateway' ? 'gateway' : ''
         setMode(active)
         const list = await call('peers/list')
         setPeers(list.peers ?? [])
@@ -2580,22 +2561,6 @@ const markdownLabels = {
         await call('gateway/status').then(setGateway).catch(() => setGateway({ unavailable: true }))
         return next
       }, [call, onPeersChanged])
-
-      /** 局域网连接方式：启用 / 关闭。 */
-      const lanAction = useCallback(async (endpoint, busyText) => {
-        setLanBusy(busyText)
-        setError('')
-        try {
-          await call(endpoint, {})
-          await reload()
-          return true
-        } catch (failure) {
-          setError(errorText(failure))
-          return false
-        } finally {
-          setLanBusy('')
-        }
-      }, [call, reload])
 
       /** 跨域网关动作：下载 / 启用 / 关闭 / 加入都走这里，成功后顺带刷新节点清单。 */
       const gatewayAction = useCallback(async (endpoint, payload, busyText) => {
@@ -3532,19 +3497,6 @@ const markdownLabels = {
           ))
       }
 
-      /** 必填项：地址、端口（显示名可空）；口令由网络派生，用户不用填。 */
-      function peerFormIssues() {
-        if (editing === null) return []
-        const issues = []
-        if (String(editing.host ?? '').trim() === '') issues.push('地址')
-        const port = String(editing.port ?? '').trim()
-        if (port === '') issues.push('端口')
-        else if (!/^\d{1,5}$/u.test(port) || Number(port) < 1 || Number(port) > 65535) issues.push('端口')
-        return issues
-      }
-
-      const peerIssues = peerFormIssues()
-
       // ── 远端同步：节点与本端文件夹（两端各跑一个 Syncthing，记录由插件双向镜像） ──────
       const [syncStatus, setSyncStatus] = useState(null)
       const [syncBusy, setSyncBusy] = useState('')
@@ -4415,13 +4367,11 @@ const markdownLabels = {
         const waitingPeer = peers.find((item) => panelKeyOf(item.id) === waiting.key) ?? focusedPeer ?? null
         return renderEntryWait(waitingPeer, waiting.kind)
       }
-      /** 列表只呈现当前启用方式下的节点；方式未启用时为空。 */
+      /** 列表只呈现网关模式下的节点；网关没启用时为空。 */
       const shownPeers = peersForMode(peers, mode)
       const emptyText = mode === ''
-        ? '还没有启用任何连接方式。先在上方启用「局域网」或「跨域网关」，节点才会出现在这里。'
-        : mode === 'gateway'
-          ? '还没有跨域节点。在上方「跨域网关」里粘贴对方的连接码即可接入。'
-          : `还没有${PEER_NOUN}。在另一台机器装上同一插件、进同一张网，再填它的地址。`
+        ? '还没有启用跨域网关。先在上方启用，节点才会出现在这里。'
+        : '还没有跨域节点。在上方「跨域网关」里粘贴对方的连接码即可接入。'
 
       /**
        * 「访问」标签：整块换成页面级左右分栏（和会话页同一套 `conversationPage` + `pageRow`）——
@@ -4456,9 +4406,6 @@ const markdownLabels = {
           h('div', { style: styles.row },
             h('h3', { style: styles.title }, PEER_NOUN),
             h('div', { style: { flex: 1 } }),
-            mode === 'lan'
-              ? h('button', { style: styles.primary, onClick: () => setEditing({ name: '', host: '', port: '' }) }, '添加')
-              : null,
             h('button', {
               style: busy === 'peers' ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
               disabled: busy === 'peers',
@@ -4500,15 +4447,15 @@ const markdownLabels = {
                         },
                       }, renameGlyph(13))),
                   ),
-                  h('td', { style: { ...styles.td, ...styles.mono, overflowWrap: 'anywhere' } }, peer.via === 'gateway'
-                    ? `${peer.gateway?.vip ?? ''}:${peer.gateway?.port ?? ''}`
-                    : `${peer.host}:${peer.port}`),
+                  h('td', { style: { ...styles.td, ...styles.mono, overflowWrap: 'anywhere' } }, peerEndpointTextOf(peer)),
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
                       ping[peer.id] === undefined
                         ? statePill('未检测', T.ter)
                         : ping[peer.id].ok
-                          ? statePill('在线', '#1a7f37')
+                          ? (typeof ping[peer.id].version === 'string' && ping[peer.id].version !== '' && status?.version !== undefined && ping[peer.id].version !== status.version
+                            ? statePill('版本不一致', '#9a6700')
+                            : statePill('在线', '#1a7f37'))
                           : statePill('不通', '#c0392b', ping[peer.id].reason),
                       h('button', {
                         style: busy === `ping:${peer.id}` ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
@@ -4548,52 +4495,13 @@ const markdownLabels = {
                           void loadSessions(peer.id)
                         },
                       }, '观看'),
-                      peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ name: peer.name, id: peer.id, host: peer.host, port: peer.port }) }, '编辑'),
                     ),
                   ),
                 ))),
-              ),
+              )),
         sshDialog === null ? null : renderSshDialog(),
         downloadCancelAsk === null ? null : renderDownloadCancelDialog(),
 
-        editing === null ? null : h('div', { style: { ...styles.card, background: 'var(--dsh-surface-weak, #fafafa)' } },
-            h('div', { style: styles.row },
-              field('显示名', editing.name, (value) => { setPeerFormError(''); setEditing({ ...editing, name: value }) }, { width: 180, placeholder: '可留空' }),
-              field('地址', editing.host, (value) => {
-                setPeerFormError('')
-                const split = splitHostPort(value)
-                setEditing({ ...editing, ...(split === null ? { host: value } : split) })
-              }, { width: 180, required: true, invalid: peerFormError !== '' && peerIssues.includes('地址'), placeholder: '192.168.1.20' }),
-              field('端口', editing.port, (value) => {
-                setPeerFormError('')
-                const split = splitHostPort(value)
-                if (split !== null) { setEditing({ ...editing, ...split }); return }
-                setEditing({ ...editing, port: value.replace(/[^\d]/gu, '') })
-              }, { width: 100, required: true, invalid: peerFormError !== '' && peerIssues.includes('端口'), placeholder: '33938' }),
-            ),
-            h('div', { style: styles.row },
-              h('button', {
-                style: styles.primary,
-                onClick: () => {
-                  if (peerIssues.length > 0) {
-                    setPeerFormError(`请先填写${peerIssues.join('、')}；端口需为 1–65535 的数字。`)
-                    return
-                  }
-                  void savePeer({
-                    ...editing,
-                    name: String(editing.name ?? '').trim(),
-                    host: String(editing.host).trim(),
-                    port: Number(editing.port),
-                  })
-                },
-              }, '保存'),
-              h('button', { style: styles.button, onClick: () => { setEditing(null); setPeerFormError('') } }, '取消'),
-              h('span', { style: peerFormError === '' ? styles.muted : styles.error }, peerFormError === ''
-                ? `显示名可留空；地址可直接粘贴 ip:端口；端口与地址取自${PEER_NOUN}「远程端互联」页面。`
-                : peerFormError),
-            ),
-          ),
-        ),
 
         screenView
           ? h('div', { style: styles.pageRow },
@@ -4775,29 +4683,20 @@ const markdownLabels = {
       }
 
       /**
-       * 跨域网关：一种新增的连接方式（EasyTier 虚拟网，免管理员）。
+       * 跨域网关：唯一的连接方式（EasyTier 虚拟网，免管理员）。
        * 本机建网后把连接码给对方，对方粘贴即接入；对方给的连接码粘进来，则本机反向接入。
-       * 接入的节点仍是一条普通对端记录（地址是 127.0.0.1 上的转发口），后续行为与局域网一致。
-       */
-      /**
-       * 「连接方式」：局域网与跨域网关二选一。
-       * 未启用任何一种时本机不监听，也就没有任何对端入口；启用后，节点清单、左栏、
-       * 会话与附件全部只走这一种方式下的节点（`peersForMode`）。
+       * 未入网时本机不监听，也就没有任何对端入口；入网后，节点清单、左栏、会话与附件
+       * 全部只走网内节点（`peersForMode`）。
        */
       function renderConnectionModes() {
         const refreshing = busy === 'status'
-        const lanEnabled = mode === 'lan'
-        const lanBusyHere = lanBusy !== ''
 
         const unavailable = gateway?.unavailable === true
         const gatewayEnabled = gateway?.enabled === true
         const downloaded = gateway?.downloaded === true
         const downloading = gateway?.downloading === true
 
-        /** 加入对方网络也会切走当前方式，所以局域网开着时先问一句。 */
-        const joinNow = () => (lanEnabled
-          ? ask('加入对方的网络？', '加入会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。', '加入', () => joinByCode())
-          : void joinByCode())
+        const joinNow = () => void joinByCode()
         const phase = gateway?.phase ?? 'off'
         // 内核的 peer 表里混着中转服务器（没有虚拟地址），只数真有地址的节点。
         const online = (gateway?.online ?? []).filter((entry) => String(entry.vip ?? '') !== '').length
@@ -4809,7 +4708,6 @@ const markdownLabels = {
 
         // 状态只给已启用的方式：没启用的不写「未启用」，标题旁留白即可。
         // `unavailable`（插件重载后网关才可用）例外：它是已启用但当下用不了，得让人看见。
-        const lanStatus = lanEnabled ? '已启用' : ''
         const gatewayStatus = !gatewayEnabled
           ? ''
           : unavailable
@@ -4857,9 +4755,7 @@ const markdownLabels = {
               : h('button', {
                   style: busyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary,
                   disabled: busyHere,
-                  onClick: () => (lanEnabled
-                    ? ask('切换到跨域网关？', '会先关闭局域网连接：本机停止监听，正在连着的节点会断开；节点记录会保留。', '切换', () => gatewayAction('gateway/enable', {}, '启用'))
-                    : void gatewayAction('gateway/enable', {}, '启用')),
+                  onClick: () => void gatewayAction('gateway/enable', {}, '启用'),
                 }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '启用中') : '启用')
 
         // 默认就是 tcp，卡片上省掉前缀；真用了别的协议才把前缀留着。
@@ -4868,33 +4764,6 @@ const markdownLabels = {
           : '公共中继'
 
         return h('div', { style: styles.card },
-          modeRow('局域网', lanStatus,
-            h('button', {
-              style: lanEnabled
-                ? (lanBusyHere ? { ...styles.tableAction, width: 76, cursor: 'default', opacity: 0.7 } : { ...styles.tableAction, width: 76 })
-                : (lanBusyHere ? { ...styles.primary, cursor: 'default', opacity: 0.7 } : styles.primary),
-              disabled: lanBusyHere || refreshing,
-              onClick: () => (lanEnabled
-                ? ask('关闭局域网连接？', '关闭后本机停止监听，正在连着的节点会断开；节点记录会保留，重新启用即可恢复。', '关闭', () => lanAction('lan/disable', '关闭'))
-                : gatewayEnabled
-                  ? ask('切换到局域网？', '会先关闭跨域网关：本机退出这张虚拟网，网内其它节点立刻看不到你；节点记录会保留。', '切换', () => lanAction('lan/enable', '启用'))
-                  : void lanAction('lan/enable', '启用')),
-            }, lanBusyHere
-              ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '处理中')
-              : (lanEnabled ? '关闭' : '启用')),
-          ),
-          lanEnabled
-            ? h('div', { style: { ...styles.row, alignItems: 'flex-start' } },
-                h('span', { style: styles.muted }, '监听'),
-                addressChips(status?.addresses ?? [], status?.port ?? 0),
-              )
-            : h('div', { style: styles.gatewayHint }, '启用后本机才开始监听，局域网里的其它机器才能接入。'),
-          lanEnabled
-            ? h('div', { style: styles.muted }, `来源白名单：${(status?.allowedCidrs ?? []).join('、')}`)
-            : null,
-
-          h('div', { style: styles.modeDivider }),
-
           modeRow('跨域网关', gatewayStatus,
             h('div', { style: styles.tableActions },
               h('button', {
@@ -4974,8 +4843,6 @@ const markdownLabels = {
                 : !downloaded
                   ? '内核是独立的一步：先下到本机，再决定启用还是用对方的连接码接入。'
                   : '内核已就绪。启用 = 由本机建网并出码；如果对方已经建网，直接在上面粘它的连接码加入即可。'),
-          h('div', { style: styles.modeDivider }),
-          h('div', { style: styles.gatewayHint }, '同一时间只启用一种连接方式。切换时另一种会自动关闭，它的节点不会出现在列表里，记录仍保留。'),
         )
       }
 
@@ -5330,8 +5197,8 @@ const markdownLabels = {
             onMouseLeave: hoverOff,
             onClick: backToPeerList,
           }, backArrowGlyph(16), h('span', null, '返回节点列表')),
-          h('h2', { style: styles.peerTitle }, peer.name || `${peer.host}:${peer.port}`),
-          h('span', { style: styles.peerAddr }, `${peer.host}:${peer.port}`),
+          h('h2', { style: styles.peerTitle }, peer.name || peerEndpointTextOf(peer)),
+          h('span', { style: styles.peerAddr }, peerEndpointTextOf(peer)),
           h('div', { style: { flex: 1 } }),
           tabsBelow ? null : renderPeerTabs(peer),
         )
@@ -9482,21 +9349,6 @@ const markdownLabels = {
       }
     }
 
-    /**
-     * 把粘进来的整串 `host:port` 拆开：`192.168.130.24:62907`、`http://host:port/`、     * `host port` 都按地址 + 端口拆；拆不出来就返回 null，交给调用方原样当地址。
-     */
-    function splitHostPort(text) {
-      const raw = String(text ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '')
-      if (raw === '') return null
-      const match = /^(?:\[([^\]]+)\]|([^/\s:]+))[:：]\s*(\d{1,5})(?:[/?#]\S*)?$/u.exec(raw)
-        ?? /^(?:\[([^\]]+)\]|([^/\s:]+))\s+(\d{1,5})$/u.exec(raw)
-      if (match === null) return null
-      const host = match[1] ?? match[2]
-      const port = String(Number(match[3]))
-      if (Number(port) < 1 || Number(port) > 65535) return null
-      return { host, port }
-    }
-
     /** 把一条 forwarded waterfall 归一成可展示、可回传的条目。 */
     function describeWaterfall(frame) {
       const request = frame?.request ?? {}
@@ -11437,7 +11289,7 @@ const markdownLabels = {
        */
       const syncPeers = (peers, mode) => {
         latestPeers = Array.isArray(peers) ? peers : []
-        latestMode = mode === 'lan' || mode === 'gateway' ? mode : ''
+        latestMode = mode === 'gateway' ? 'gateway' : ''
         /** 切换器要的是「当前隧道下的全部端」，与左栏是否 pin 过无关。 */
         publishCatalog(peersForMode(latestPeers, latestMode), latestMode)
         if (!slotsReady) return

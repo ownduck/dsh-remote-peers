@@ -1,10 +1,10 @@
 /**
- * Host 侧约定式派生：虚拟地址 → 索引 / 插件端口 / 转发口，以及网关口令。
+ * Host 侧约定式派生：虚拟地址 → 索引 / 各类端口 / 转发口，以及网关口令。
  * 这几个值是跨端互认的唯一依据（对端按你的虚拟地址算出端口和口令），写死期望值防漂移。
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { forwardPortOf, gatewayPortOf, gatewayTokenOf, vipIndex } from '../index.mjs'
+import { forwardPortOf, gatewayPortOf, gatewayTokenOf, sshForwardPortOf, sshListenPortOf, syncForwardPortOf, syncPortOf, vipIndex } from '../index.mjs'
 
 describe('vipIndex', () => {
   it('取末段十进制', () => {
@@ -18,39 +18,61 @@ describe('vipIndex', () => {
     assert.equal(vipIndex('  10.126.126.9/32 '), 9)
   })
 
-  it('非法或越界一律回 0（回 0 意味着落到网关自己的端口，不会撞上别的节点）', () => {
-    assert.equal(vipIndex(''), 0)
-    assert.equal(vipIndex('not-an-ip'), 0)
-    assert.equal(vipIndex('10.126.126.255'), 0)
-    assert.equal(vipIndex('10.126.126.256'), 0)
-    assert.equal(vipIndex('10.126.126.-1'), 0)
+  it('非法或越界直接报错：端口是约定出来的，宁可启动失败也不猜一个号', () => {
+    for (const bad of ['', 'not-an-ip', '10.126.126.255', '10.126.126.256', '10.126.126.-1']) {
+      assert.throws(() => vipIndex(bad), /虚拟地址不合法/u)
+    }
   })
 
-  it('只认「最后一段」：多段数字取末段（内核只会给出合法地址，这里不额外校验）', () => {
-    assert.equal(vipIndex('10.126.126.1.5'), 5)
+  it('四段 IPv4 才认；段数不对一律报错，不再退化成末段数字', () => {
+    assert.equal(vipIndex('10.126.126.1/24'), 1)
+    assert.throws(() => vipIndex('10.126.126.1.5'), /虚拟地址不合法/u)
   })
 })
 
 describe('端口派生', () => {
-  it('插件端口 = 37000 + 末段', () => {
-    assert.equal(gatewayPortOf('10.126.126.1'), 37001)
-    assert.equal(gatewayPortOf('10.126.126.79'), 37079)
+  it('插件端口 = 20000 + 末段', () => {
+    assert.equal(gatewayPortOf('10.126.126.1'), 20001)
+    assert.equal(gatewayPortOf('10.126.126.79'), 20079)
   })
 
-  it('转发口 = 37500 + 末段，与插件端口不同段', () => {
-    assert.equal(forwardPortOf('10.126.126.1'), 37501)
-    assert.equal(forwardPortOf('10.126.126.79'), 37579)
-    assert.notEqual(forwardPortOf('10.126.126.79'), gatewayPortOf('10.126.126.79'))
+  it('SSH、同步、三种转发口各占一段，同一虚拟地址互不相同', () => {
+    const vip = '10.126.126.79'
+    assert.equal(sshListenPortOf(vip), 20379)
+    assert.equal(syncPortOf(vip), 20679)
+    assert.equal(forwardPortOf(vip), 20979)
+    assert.equal(sshForwardPortOf(vip), 21279)
+    assert.equal(syncForwardPortOf(vip), 21579)
+    const all = new Set([gatewayPortOf(vip), sshListenPortOf(vip), syncPortOf(vip), forwardPortOf(vip), sshForwardPortOf(vip), syncForwardPortOf(vip)])
+    assert.equal(all.size, 6)
   })
 
-  it('同一虚拟地址的两种端口都只依赖末段，与前三段无关', () => {
+  it('同一虚拟地址的端口都只依赖末段，与前三段无关', () => {
     assert.equal(gatewayPortOf('10.1.2.7'), gatewayPortOf('10.126.126.7'))
     assert.equal(forwardPortOf('10.1.2.7'), forwardPortOf('10.126.126.7'))
+    assert.equal(syncPortOf('10.1.2.7'), syncPortOf('10.126.126.7'))
   })
 
-  it('非法地址回落到网关自身的端口（37000 / 37500）', () => {
-    assert.equal(gatewayPortOf(''), 37000)
-    assert.equal(forwardPortOf(''), 37500)
+  it('段内两端（0 与 254）都落在自己那一段里，不漏到相邻段', () => {
+    const segment = [
+      [gatewayPortOf, 20000],
+      [sshListenPortOf, 20300],
+      [syncPortOf, 20600],
+      [forwardPortOf, 20900],
+      [sshForwardPortOf, 21200],
+      [syncForwardPortOf, 21500],
+    ]
+    for (const [fn, base] of segment) {
+      assert.equal(fn('10.126.126.0'), base)
+      assert.equal(fn('10.126.126.254'), base + 254)
+      assert.throws(() => fn('10.126.126.255'), /虚拟地址不合法/u)
+    }
+  })
+
+  it('非法地址一律报错，没有兜底号', () => {
+    for (const fn of [gatewayPortOf, sshListenPortOf, syncPortOf, forwardPortOf, sshForwardPortOf, syncForwardPortOf]) {
+      assert.throws(() => fn(''), /虚拟地址不合法/u)
+    }
   })
 })
 

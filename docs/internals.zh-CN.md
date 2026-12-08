@@ -4,12 +4,12 @@
 
 # dsh-remote-peers
 
-DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当前只打通局域网，后续做跨域跨端。
+DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。只走 EasyTier 跨域虚拟网这一条通道（局域网直连已砍掉）。
 
 两件事：
 
-1. 本机把自己的能力公开成一个带共享密钥的 HTTP 网关（监听 `0.0.0.0`，端口随机）；
-2. 本机桌面里多一个「远程端」面板：填对端 `ip:端口 + 密钥`，就能看到对端的全部会话
+1. 本机把自己的能力公开成一个 HTTP 网关（监听 `0.0.0.0`，监听口＝插件段位表按虚拟地址算出，不再由系统分配）；
+2. 本机桌面里多一个「远程端」面板：贴对端的**连接码**加入同一张虚拟网，就能看到对端的全部会话
    （按对端工作区分组）、读历史、发消息并流式接收，还能回传审批。
 
 对端不需要另开 API —— 网关把请求以**本机操作者 Peer** 的身份直接派发进 DSH 自己的
@@ -44,33 +44,30 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 
 | 文件 | 内容 |
 | --- | --- |
-| `$DSH_HOME\remote-peers\state.json` | instanceId、监听地址与**实际端口**、本机局域网地址 |
-| `$DSH_HOME\remote-peers\token` | 共享密钥，首次启动自动生成（43 字符） |
-| `$DSH_HOME\remote-peers\peers.json` | 他端清单（id / 名称 / 地址 / 端口 / 密钥） |
+| `$DSH_HOME\remote-peers\state.json` | instanceId、监听地址与端口（端口由虚拟地址派生，不再存实际端口） |
+| `$DSH_HOME\remote-peers\gateway.json` | 网关身份：`enabled` / `role` / `network{name,secret}` / `vip` / `corePath` / 中继列表 |
+| `$DSH_HOME\remote-peers\peers.json` | 他端清单（id / 名称 / 地址 / 端口；网关节点的地址由虚拟地址推出） |
+| `$DSH_HOME\remote-peers\modes.json` | 当前连接方式，只有 `gateway` 或空 |
 
-密钥可以在面板里「重置」，重置后运行中的监听器立刻只认新密钥，已登记的他端需要重填。
+口令不由本机生成、也不落盘：它由 `gateway.json` 的 `network.secret` 用 HMAC-SHA256 派生（43 字符），
+同网所有节点算出同一把，所以面板里没有「重置」，要换只能换 secret 并重新发连接码。
 
 他端表格只有 `固定` / `访问` / `观看` / `编辑` 四枚：**不再提供 `删除` 与 `会话`** ——
 删除要连带清左栏入口与正在看的会话、误点不可逆，交回宿主侧（`peers/remove` 仍在 Host 通道上，只是面板不再入口）；
 「会话」也不再是端页的一页，会话在左栏树里点开就进那一条。
 
-### 添加 / 编辑他端表单
+### 他端从哪来
 
-- **必填**：地址、端口、密钥；**显示名可留空**（留空时列表显示「（未命名）」，左栏入口回退到
-  `host:port`）。未填就点保存 → 输入框描边转红 + 底部红字提示，不发请求。
-- **粘贴即拆**：往「地址」或「端口」里粘 `192.168.130.24:62907` 会自动拆成地址 + 端口；
-  `http://host:port/`、`host port`、`[::1]:62907` 同样识别，端口越界（>65535）则不拆、原样留着。
-- 「端口」输入框只收数字。
+没有手工表单了（`peers/upsert` 端点仍在 Host 通道上，只是面板没有入口）：节点清单只由内核的 peer 表推导，
+加入网络就有记录、退出网络就消失。
 
 ### 交互回执
 
 | 操作 | 回执 |
 | --- | --- |
 | `刷新` | 按钮禁用并换成转圈 + `刷新中…`（`busy === 'status'`），完成后恢复 |
-| `检测`（他端行） | 同上，`busy === 'ping:<peerId>'`，避免连点重复请求 |
-| `复制` 密钥 | 成功后按钮变绿 + `✓ 已复制`，1.6s 后复原（`dsh-rp-copied` 轻微弹一下）；剪贴板 API 失败时退到临时 textarea + `execCommand` |
-| `复制` 局域网地址 | 每条地址后面跟一个复制图标（原生 `copyGlyph` 13px），点一下只复制这一条，图标变绿勾并弹一下，1.4s 复原（`copiedAddress` 记当前条） |
-| `重置` 密钥 | **先弹确认框**（`renderTokenResetDialog`），说明「旧密钥立刻失效、已登记本机的他端需重填；本机对他端的记录不受影响」；确认后按钮变 `重置中…` |
+| `检测`（他端行） | 同上，`busy === 'ping:<peerId>'`，避免连点重复请求；返回的 `version` 与本机不一致时，状态胶囊写「版本不一致」 |
+| `复制` 连接码 | 成功后按钮变绿 + `✓ 已复制`，1.6s 后复原（`dsh-rp-copied` 轻微弹一下）；剪贴板 API 失败时退到临时 textarea + `execCommand` |
 
 ## 准入
 
@@ -78,19 +75,35 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 
 - 来源 CIDR 白名单，默认只放行私网段（`127/8`、`10/8`、`172.16/12`、`192.168/16`、`::1`），
   Tailscale 的 `169.254.x` 这类链路本地地址默认不放行；
-- 共享密钥，`x-dsh-lan-token` 头或 `Authorization: Bearer`，固定时间比较。
+- 口令，`x-dsh-lan-token` 头或 `Authorization: Bearer`，固定时间比较；值由 `gatewayTokenOf(secret)` 派生，不落盘。
 
-端口对局域网开放，Windows 若弹防火墙提示请允许「专用网络」。
+端口对内网卡开放，Windows 若弹防火墙提示请允许「专用网络」。
+
+## 端口段位表
+
+一切由虚拟地址 `10.126.126.X` 的末段 `X`（0–254，四段才认，否则抛 `虚拟地址不合法`）索引，
+段宽 255、段距 ≥300；`freePort()` 与 `listen(0)` 已删除，端口被占就记 `listenError` 并报错，绝不顺延。
+
+| 段基 | 用途 |
+| --- | --- |
+| `20000` | 插件 HTTP 监听口（`gatewayPortOf`） |
+| `20300` | 节点 SSH 监听口（`sshListenPortOf`） |
+| `20600` | Syncthing 同步监听口（`syncPortOf`） |
+| `20900` | 到对端的 HTTP 转发口（`forwardPortOf`，仅 127.0.0.1） |
+| `21200` | 到对端的 SSH 转发口（`sshForwardPortOf`） |
+| `21500` | 到对端的 Syncthing 转发口（`syncForwardPortOf`） |
+| 固定 | `21800` Syncthing GUI / `21810` 内核 RPC / `21820` 内核中继监听 |
 
 ## 端点
 
-连接方式（互斥，落盘在 `<stateDir>/modes.json` 的 `active`）：
+连接方式（落盘在 `<stateDir>/modes.json` 的 `active`，只有 `gateway` 或空）：
 
-- `lan/enable` / `lan/disable`：启用才监听；关闭即关端口（`status.listening` 反映真实状态）。
+- 只有网关一种：未入网就不监听（`listenerPort()` 抛「本机还没入网」），入网即按派生口开。
 - `gateway/download`：只下载解压内核，不建网、不发凭证；`gateway/enable` 与 `gateway/join`
   在内核缺失时直接回 `remote-peers/kernel-missing`，不再顺手带 33MB 下载。
-- 启停任一种方式后，另一种自动关闭；不属于当前方式的对端在 `proxy` / `peers/ping` 里被拦下。
-  网关模式仍需本机监听口（隧道把对端请求落到这里），但局域网那一侧的节点不再出现在列表里。
+- `lan/enable` / `lan/disable` 已删除；旧记录若停在局域网，启动时按「网关开着就进 gateway」迁移。
+- 界面上连接方式区只有网关一张卡。
+
 - 界面上**只给已启用的方式显示状态**：没启用的标题旁留白，不再写「未启用」这类否定句；
   已启用仍照旧显示（`已启用` / `已连接 N 个节点` / `正在连接虚拟网…` / `启动失败` / `未连接`）。
   例外是 `unavailable`（网关代码在插件重载后才可用）：已启用但当下用不了，这条必须留着。
@@ -101,16 +114,17 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 - `gateway/enable` / `gateway/disable`：起停 `easytier-core`（`--no-tun`，无管理员）
 - `gateway/join { code }`：解析 `DSHG1-<base64url>`，同网只补对端，换网连内核一起换凭证重启
 
-连接码载荷 `{ v, net, secret, relay, me:{ id, name, vip, port, token } }`。接入的对端记录仍是
-`{ host:'127.0.0.1', port:<本地转发口>, token }`，另加 `via:'gateway'` 与 `gateway:{ vip, port }`
-供列表展示；隧道由内核的 `--port-forward tcp://127.0.0.1:<n>/<对端虚拟IP>:<端口>` 落地，
+连接码载荷 `{ v, net, secret, relay, me:{ id, name, vip } }`。接入的对端记录仍是
+`{ host:'127.0.0.1', port:<本地转发口> }`，另加 `via:'gateway'` 与 `gateway:{ vip, port }`
+供列表展示；口令不随记录走，用时由 `gatewayTokenOf(secret)` 现算。隧道由内核的
+`--port-forward tcp://127.0.0.1:<n>/<对端虚拟IP>:<端口>` 落地，
 因此既有 `forward()` / 流式 / 下载代码一行未改。
 
 已知的两处坑：隧道刚建好的**第一跳**会被空掉（转发口先接受连接、路由未就绪），所以接入后先
-用 `hello` 焐一次；同一台机器跑两个网关时 `-l` 与 `--rpc-portal` 会撞车，起进程前按真实
-绑定地址（`0.0.0.0` / 回环）各探一次空闲端口。
+用 `hello` 焐一次；同一台机器跑两个网关时监听口与 `--rpc-portal` 会撞车，现在都改成固定派生口 /
+固定单口，撞车就是「端口被占」报错，不再各探一次空闲端口。
 
-对外（网关，需密钥）：
+对外（网关，需口令）：
 
 - `GET /remote-peers/hello` → `{ type, instanceId, port, version }`
 - `POST /api/<namespace>/<method>` → 与桌面浏览器同一个信封
@@ -122,7 +136,7 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。当�
 
 对内（本机浏览器）：
 
-- `/remote-peers` RPC 通道：`status` / `token/reset` / `peers/list` / `peers/upsert` /
+- `/remote-peers` RPC 通道：`status` / `peers/list` / `peers/upsert` /
   `peers/remove` / `peers/ping` / `proxy`
 - `GET /remote-peers/stream?...`：把面板的 EventSource 转发到对端的同名流式端点（令牌留在 Host 侧）
 - `GET /remote-peers/stream?endpoint=workspace/follow` → 工作区基线：
@@ -607,7 +621,8 @@ forwarded-event，不是 Remote 流式端点：
 
 ## 已知边界
 
-- 只做局域网，不做跨端隧道。
+- 只走跨域虚拟网：没有内网直连通道，两端必须先进同一张网；网关关着就完全不监听。
+- 端口是硬约定：被占用即写 `listenError` 报错，不换号；虚拟地址不是四段 IPv4 一律抛错。
 - 重载时旧实例可能仍占着 `/remote-peers` 通道与 `/api/remote-peers/stream` 路由：注册失败会退避重试
   （最多 12 次 ×250ms）并写 `apply.log` 的 `rpc retry n` / `fetch retry n`。
   若面板出现 `transport failure for /remote-peers/status: HTTP 405`，通常就是宿主侧 apply 没走完——

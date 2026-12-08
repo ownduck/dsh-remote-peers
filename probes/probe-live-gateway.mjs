@@ -12,11 +12,11 @@ if (!existsSync(corePath)) { console.log('内核不在，跳过真机冒烟'); p
 const stateDir = join(tmpdir(), `rp-live-${process.pid}`)
 rmSync(stateDir, { recursive: true, force: true })
 mkdirSync(stateDir, { recursive: true })
-for (const file of ['state.json', 'token', 'peers.json']) {
+for (const file of ['state.json', 'gateway.json', 'peers.json']) {
   const path = join('F:\\data\\var\\dsh\\remote-peers', file)
   if (existsSync(path)) copyFileSync(path, join(stateDir, file))
 }
-writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: 'lan' }))
+writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: 'gateway' }))
 // 内核复用已下载的那份，别为冒烟再拉 33MB。
 symlinkSync('F:\\data\\var\\dsh\\remote-peers\\easytier', join(stateDir, 'easytier'), 'junction')
 

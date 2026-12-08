@@ -1,14 +1,24 @@
 // 冒烟：内置 SSH 服务端 —— 共享密钥认证 + exec 一条保活命令，全程不需要任何口令/密码。
-// 监听口用探针专用端口，状态目录固定到临时目录，跑完即删。
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+// 监听口按虚拟地址约定派生，状态目录固定到临时目录，跑完即删。
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply } from '../index.mjs'
+import { apply, gatewayTokenOf, sshListenPortOf } from '../index.mjs'
 
 const stateDir = process.env.RP_EMB_STATE ?? join(tmpdir(), 'rp-ssh-embedded-probe')
-const port = Number(process.env.RP_EMB_PORT ?? 36223)
+const secret = 'embedded-probe-secret-0123456789'
+const vip = process.env.RP_EMB_VIP ?? '10.126.126.20'
+const port = sshListenPortOf(vip)
 rmSync(stateDir, { recursive: true, force: true })
 mkdirSync(stateDir, { recursive: true })
+writeFileSync(join(stateDir, 'gateway.json'), JSON.stringify({
+  // 探针不真起内核（那会拉 33MB 包），只要端口与口令这两件事成立就够了。
+  enabled: false,
+  role: 'host',
+  network: { name: 'dsh-remote-embedded', secret },
+  vip,
+}))
+writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: '' }))
 
 let handler
 const ctx = {
@@ -28,15 +38,16 @@ const ctx = {
   effect: (fn) => fn(),
 }
 
-apply(ctx, { listenHost: '127.0.0.1', listenPort: 35779, stateDir, allowedCidrs: ['127.0.0.0/8'], sshServerPort: port })
+apply(ctx, { listenHost: '127.0.0.1', stateDir, allowedCidrs: ['127.0.0.0/8'] })
 
 const before = await handler('ssh/status', {}, undefined)
 console.log('默认是关着的:', before.value.enabled === false, '| 在监听:', before.value.running)
 const status = await handler('ssh/enable', {}, undefined)
 console.log('开启后:', status.value.running, '| 端口:', status.value.port)
 if (status.value.running !== true) throw new Error('节点 SSH 没起来')
+if (Number(status.value.port) !== port) throw new Error(`监听口应当按虚拟地址算是 ${port}，实际 ${status.value.port}`)
 
-const token = readFileSync(join(stateDir, 'token'), 'utf8').trim()
+const token = gatewayTokenOf(secret)
 const { Client } = await import('ssh2')
 const client = new Client()
 
@@ -74,6 +85,6 @@ console.log('错误口令:', rejected)
 
 client.end()
 wrong.end()
-await handler('lan/disable', {}, undefined)
+await handler('ssh/disable', {}, undefined)
 rmSync(stateDir, { recursive: true, force: true })
 process.exit(0)

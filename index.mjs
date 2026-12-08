@@ -5,8 +5,8 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createConnection, createServer as createTcpServer } from 'node:net'
-import { hostname, homedir, networkInterfaces } from 'node:os'
+import { createConnection } from 'node:net'
+import { hostname, homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -19,6 +19,9 @@ import { registerRemoteTools } from './tools.mjs'
 /** 包根目录：`vendor/` 里的渲染库资源都按它定位（发布包里 `vendor/**` 随包一起走）。 */
 const packageRoot = dirname(fileURLToPath(import.meta.url))
 
+/** 本插件版本：握手时互换，两边不一致就只提示「版本不一致」，端口对不上就没必要细说。 */
+const PACKAGE_VERSION = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')).version
+
 /** 插件在 loader 里的名字，同时也是 cordis.patch.yml 里 insert 的 id 来源。 */
 export const name = 'remote-peers'
 
@@ -27,9 +30,8 @@ export const inject = ['connection', 'typertGateway']
 
 const DEFAULTS = Object.freeze({
   listenHost: '0.0.0.0',
-  listenPort: 0,
   allowedCidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128'],
-  sshServerPort: 36400,
+  sshWorkspace: '',
 })
 
 /** 单请求体上限，与 DSH 自己的 HTTP 载体一致（聚合图片 200 MiB 的 base64 余量）。 */
@@ -53,25 +55,38 @@ const GATEWAY = Object.freeze({
     'https://ghproxy.net/https://github.com',
   ],
   ipv4Prefix: '10.126.126.',
-  listenPort: 11010,
-  rpcPort: 25890,
-  /** 插件端口 = 37000 + 虚拟地址末段（.1 → 37001，.166 → 37166）。 */
-  portBase: 37000,
-  /** 到某节点的本地转发口 = 37500 + 末段（.166 → 37666）。 */
-  forwardPortBase: 37500,
-  /** 到对端节点 SSH 的本地口 = 37700 + 末段（.166 → 37866）。 */
-  sshPortBase: 37700,
-  /** 到对端 Syncthing 的本地口 = 37900 + 末段（.166 → 38066），避开 SSH 那一段。 */
-  syncPortBase: 37900,
+  /** 本机回环上的固定单口：各自只有一个，不参与末段派生。 */
+  guiPort: 21800,
+  rpcPort: 21810,
+  relayListenPort: 21820,
+  /**
+   * 段位表：每段宽 255（末段 0–254），段与段之间留空，互不重叠。
+   * 跨机可达的口由对端按 vip 算出来，本机转发口只在本机有意义。
+   */
+  portBase: 20000,
+  sshListenBase: 20300,
+  syncListenBase: 20600,
+  forwardPortBase: 20900,
+  sshPortBase: 21200,
+  syncPortBase: 21500,
   /** 网关口令的派生参数：同网同 secret 必然算出同一把，所以不需要交换。 */
   tokenMessage: 'dsh-remote-peers/v1/gateway-token',
 })
 
-/** 虚拟地址末段：端口约定的索引。`.166` → 166；不合法就按 0（落到基址上）。 */
+/**
+ * 虚拟地址末段：整张段位表的索引。`.166` → 166。
+ * 地址不合法就报错而不是默认成 0——悄悄变成 0 就是一次静默漂移。
+ * @param vip - 虚拟地址，可带掩码（`10.126.126.166/24`）
+ * @returns 0–254 的末段
+ */
 export function vipIndex(vip) {
   // 内核表里是 `10.126.126.1/24` 这种带掩码的写法，先切掉掩码再取末段。
-  const value = Number(String(vip).trim().split('/')[0].split('.').pop())
-  return Number.isInteger(value) && value >= 0 && value <= 254 ? value : 0
+  const text = String(vip).trim().split('/')[0]
+  const parts = text.split('.')
+  const valid = parts.length === 4 && parts.every((part) => part !== '' && Number.isInteger(Number(part)) && Number(part) >= 0 && Number(part) <= 255)
+  const value = valid ? Number(parts[3]) : Number.NaN
+  if (!valid || value > 254) throw new Error(`虚拟地址不合法：${JSON.stringify(vip)}`)
+  return value
 }
 
 /** 网关模式的插件端口：别人按你的虚拟地址算出这个数来连你，所以不能临时改。 */
@@ -79,9 +94,29 @@ export function gatewayPortOf(vip) {
   return GATEWAY.portBase + vipIndex(vip)
 }
 
+/** 节点 SSH 的监听口：同样由虚拟地址派生，对端点「连接」时按它上门。 */
+export function sshListenPortOf(vip) {
+  return GATEWAY.sshListenBase + vipIndex(vip)
+}
+
 /** 到某节点的本地转发口：只在本机有意义，同样按虚拟地址算，重启后不变。 */
 export function forwardPortOf(vip) {
   return GATEWAY.forwardPortBase + vipIndex(vip)
+}
+
+/** 到对端 SSH 的本地转发口。 */
+export function sshForwardPortOf(vip) {
+  return GATEWAY.sshPortBase + vipIndex(vip)
+}
+
+/** 到对端 Syncthing 的本地转发口。 */
+export function syncForwardPortOf(vip) {
+  return GATEWAY.syncPortBase + vipIndex(vip)
+}
+
+/** 本机 Syncthing 的监听口，与上面的转发口同套约定：对端按虚拟地址算出来直连。 */
+export function syncPortOf(vip) {
+  return GATEWAY.syncListenBase + vipIndex(vip)
 }
 
 /** 网关口令：由网络 secret 派生，同网所有节点收敛到同一把，无需任何交换。 */
@@ -281,12 +316,12 @@ export function apply(ctx, config = {}) {
   }
   mark(`apply start typertGateway=${ctx.get('typertGateway') !== undefined} connection=${ctx.get('connection') !== undefined}`)
   const state = loadState(settings.stateDir)
-  /** 连接方式（局域网 / 跨域网关）的落盘位置：同一时刻只启用一个，未启用时不监听。 */
+  /** 连接方式的落盘位置：只有跨域网关一种，未启用时不监听。 */
   const modesFile = join(settings.stateDir, 'modes.json')
   const readMode = () => {
     try {
       const parsed = safeParse(readFileSync(modesFile, 'utf8'))
-      return parsed !== undefined && parsed !== null && (parsed.active === 'lan' || parsed.active === 'gateway') ? parsed.active : ''
+      return parsed !== undefined && parsed !== null && parsed.active === 'gateway' ? 'gateway' : ''
     } catch {
       return ''
     }
@@ -329,18 +364,18 @@ export function apply(ctx, config = {}) {
 
   server.on('error', (error) => {
     mark(`listen error ${String(error)}`)
-    if (attemptedPort !== 0 && error?.code === 'EADDRINUSE') {
-      logger.warn('remote-peers: 端口 %d 被占用，改用系统分配', attemptedPort)
-      listen(0)
-      return
-    }
-    logger.error('remote-peers: 监听失败 %s', String(error))
+    // 端口是约定出来的，被占用就明说，绝不换号：换号等于对端算出来的地址全部失效。
+    listenError = error?.code === 'EADDRINUSE'
+      ? `端口 ${attemptedPort} 被占用（对端按约定来找这个口，不能换号），请关掉占用它的程序`
+      : String(error?.message ?? error)
+    logger.error('remote-peers: 监听失败 %s', listenError)
   })
 
   mark('before listen')
-  // 端口优先沿用上次的：重载后对端填的地址仍然有效；被占用则退回系统分配。
-  const preferredPort = settings.listenPort !== 0 ? settings.listenPort : state.port
-  let attemptedPort = preferredPort
+  /** 这次的监听口；报错时用它写清是哪个号被占了。 */
+  let attemptedPort = 0
+  /** 监听失败的原因：显示在面板上，不靠日志。 */
+  let listenError = ''
   const listen = (port) => {
     attemptedPort = port
     server.listen(port, settings.listenHost, () => {
@@ -351,21 +386,19 @@ export function apply(ctx, config = {}) {
         instanceId: state.instanceId,
         host: settings.listenHost,
         port: actualPort,
-        addresses: lanAddresses(),
+        addresses: gateway.vip === '' ? [] : [gateway.vip],
         startedAt: new Date().toISOString(),
       }
       writeState(settings.stateDir, snapshot)
+      listenError = ''
       logger.info('remote-peers: 网关已监听 %s:%d', settings.listenHost, actualPort)
-      for (const item of snapshot.addresses) logger.info('remote-peers: 局域网地址 %s', item)
       if (settings.allowedCidrs.length === 0) logger.warn('remote-peers: allowedCidrs 为空，只接受 127.0.0.1')
     })
   }
-  /** 某一种连接方式启用时才监听：没有启用任何方式的本机不对外开放端口。 */
-  /** 网关模式的监听口由虚拟地址决定；配置读出来之前先按旧口径，之后由 applyGatewayIdentity() 对齐。 */
-  let gatewayPortHint = 0
+  /** 监听口只有一条规矩：本机虚拟地址末段 + 20000。没有虚拟地址就没有口。 */
   const listenerPort = () => {
-    if (activeMode === 'gateway' && gatewayPortHint !== 0) return gatewayPortHint
-    return settings.listenPort !== 0 ? settings.listenPort : state.port
+    if (activeMode !== 'gateway' || gateway.vip === '') throw new Error('本机还没入网：监听口由虚拟地址算出')
+    return gatewayPortOf(gateway.vip)
   }
   const startListener = () => {
     if (server.listening) return
@@ -815,10 +848,6 @@ export function apply(ctx, config = {}) {
           return ok({ script: relayScriptOf(payload?.mode === 'uninstall' ? 'uninstall' : 'install') })
         case 'gateway/relay-probe':
           return ok(await probeRelay(payload))
-        case 'lan/enable':
-          return ok(await enableLan())
-        case 'lan/disable':
-          return ok(await disableLan())
         case 'diag': {
           // TEMP-DIAG：把渲染器一侧探测到的结果落到 stateDir/diag.log（渲染器 console 无处可看）。
           const line = `${new Date().toISOString()} ${JSON.stringify(payload)}\n`
@@ -865,8 +894,7 @@ export function apply(ctx, config = {}) {
   let gateway = loadGateway(gatewayFile)
   /** 派生口令的当前值：模块级的转发函数只认它，网关一有变化就刷新。 */
   activePeerKey = peerKey()
-  // 局域网模式读到网络密钥之后才开端口：没有网络就没有口令，探测也进不来。
-  if (activeMode === 'lan') startListener()
+  // 端口只由虚拟地址决定：先读到本机身份，再交给 applyGatewayIdentity() 起。
   let gatewayChild = undefined
   let gatewayPhase = 'off'
   let gatewayError = ''
@@ -881,7 +909,6 @@ export function apply(ctx, config = {}) {
    * 端口是约定的：别人按你的虚拟地址算出这个数来连你，临时换端口等于谁也找不到你。
    */
   async function applyGatewayIdentity() {
-    gatewayPortHint = gateway.vip === '' ? 0 : gatewayPortOf(gateway.vip)
     if (activeMode !== 'gateway') return
     const want = listenerPort()
     const bound = server.address()
@@ -892,16 +919,18 @@ export function apply(ctx, config = {}) {
     await waitListening(2000)
   }
 
-  // 启动时先按 modes.json 在旧端口上监听了一次，读到网关身份后立刻对齐到约定端口。
+  // 老版本可能停在局域网模式：那种记录一律按配合网关处理，网关开着就继续听同一组约定端口。
+  if (activeMode === '' && gateway.enabled === true && gateway.network.name !== '') settleMode('gateway')
+  // 启动时读到网关身份后对齐到约定端口；没入网就没有口可开。
   void applyGatewayIdentity()
 
-  /** 切换连接方式的唯一入口：两种方式互斥，顺带把网关开关写回自己的文件。 */
+  /** 切换网关开关的唯一入口：开着就是网关模式，关掉就完全不监听。 */
   function settleMode(mode) {
-    activeMode = mode
-    gateway.enabled = mode === 'gateway'
+    activeMode = mode === 'gateway' ? 'gateway' : ''
+    gateway.enabled = activeMode === 'gateway'
     activePeerKey = peerKey()
     try {
-      writeFileSync(modesFile, `${JSON.stringify({ active: mode }, null, 2)}\n`)
+      writeFileSync(modesFile, `${JSON.stringify({ active: activeMode }, null, 2)}\n`)
     } catch (error) {
       hostDiag(`write modes ${String(error)}`)
     }
@@ -932,7 +961,8 @@ export function apply(ctx, config = {}) {
       relaySource: 'default',
       prefix: GATEWAY.networkPrefix,
       vip: '',
-      listenPort: GATEWAY.listenPort,
+      // 内核自己监听的两个口是死号：不参与换算，也不允许顺移。
+      listenPort: GATEWAY.relayListenPort,
       rpcPort: GATEWAY.rpcPort,
       corePath: '',
       pid: 0,
@@ -951,8 +981,6 @@ export function apply(ctx, config = {}) {
       relaySource: parsed.relaySource === 'custom' ? 'custom' : 'default',
       prefix,
       vip: typeof parsed.vip === 'string' ? parsed.vip : '',
-      listenPort: Number(parsed.listenPort) || GATEWAY.listenPort,
-      rpcPort: Number(parsed.rpcPort) || GATEWAY.rpcPort,
       corePath: typeof parsed.corePath === 'string' ? parsed.corePath : '',
       pid: Number(parsed.pid) || 0,
     }
@@ -1123,23 +1151,6 @@ export function apply(ctx, config = {}) {
     return false
   }
 
-  /** 本机是否还空着这个端口：同一台机器跑两个网关（例如本机既建网又加入别的网）时不撞车。
-      探测必须绑在本工具真实使用的地址上：EasyTier 监听 0.0.0.0，RPC 门户只绑回环。 */
-  function freePort(preferred, span, host) {
-    return new Promise((resolve) => {
-      const probe = (port, left) => {
-        const server = createTcpServer()
-        server.once('error', () => {
-          if (left <= 0) resolve(preferred)
-          else probe(port + 1, left - 1)
-        })
-        server.once('listening', () => server.close(() => resolve(port)))
-        server.listen(port, host)
-      }
-      probe(preferred, span)
-    })
-  }
-
   async function startCore() {
     // 转发规则挂在运行中的内核上：换一次进程就清一次账，由同步循环按约定补回来。
     forwardedVips.clear()
@@ -1154,9 +1165,7 @@ export function apply(ctx, config = {}) {
       if (await waitCoreReady(3000)) { gatewayPhase = 'running'; gatewayError = ''; return }
       await stopCore()
     }
-    // 端口只有在自己起进程时挑：接管时沿用内核实际占用的那个。
-    gateway.listenPort = await freePort(gateway.listenPort, 8, '0.0.0.0')
-    gateway.rpcPort = await freePort(gateway.rpcPort, 8, '127.0.0.1')
+    // 内核的两个口是死号：占用就直接起不来并在面板上报错，不顺移——顺移等于把自己的端口偷偷换了。
     saveGateway()
     gatewayPhase = 'starting'
     gatewayError = ''
@@ -1352,11 +1361,10 @@ export function apply(ctx, config = {}) {
   }
 
   async function disableGateway() {
-    settleMode(activeMode === 'gateway' ? '' : activeMode)
+    settleMode('')
     await stopCore()
     gatewayPhase = 'off'
-    gatewayPortHint = 0
-    if (activeMode === '') await stopListener()
+    await stopListener()
     return await gatewayStatusOf()
   }
 
@@ -1473,27 +1481,6 @@ export function apply(ctx, config = {}) {
     return await gatewayStatusOf()
   }
 
-  /** 局域网连接方式：启用才监听，关闭就真的关掉端口。 */
-  async function enableLan() {
-    // 没有网络就没有口令：先建网或入网，再来开这条通道。
-    if (peerKey() === '') throw new Error('还没入网：先在「中继」里建网，或用连接码加入一张网')
-    if (gateway.enabled) await disableGateway()
-    settleMode('lan')
-    gatewayPortHint = 0
-    startListener()
-    await waitListening(3000)
-    return statusOf()
-  }
-
-  async function disableLan() {
-    if (activeMode === 'lan') {
-      settleMode('')
-      gatewayPortHint = 0
-      await stopListener()
-    }
-    return statusOf()
-  }
-
   /** 把一条连接码接进来：换了网络就连内核一起换凭证重启，同一张网只补一次节点表。 */
   async function joinGateway(text) {
     requireCore()
@@ -1580,8 +1567,8 @@ export function apply(ctx, config = {}) {
       via: 'gateway',
       gateway: { vip: node.vip, port: gatewayPortOf(node.vip) },
     }))
-    // 局域网那批原样保留；网关这批整块由内核表推导，节点消失即从列表消失。
-    const next = [...peers.filter((item) => item.via !== 'gateway'), ...built]
+    // 节点清单只由内核表推导：节点消失即从列表消失，手工记的旧地址不再参与。
+    const next = built
     if (built.length === 0 && rows.length > 0) skipSync(`内核行 ${rows.length} 全被过滤`)
     if (JSON.stringify(next) === JSON.stringify(peers)) return
     peers = next
@@ -1623,18 +1610,20 @@ export function apply(ctx, config = {}) {
     const address = server.address()
     return {
       instanceId: state.instanceId,
+      version: PACKAGE_VERSION,
       active: activeMode,
       listening: server.listening,
       host: settings.listenHost,
-      port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
-      addresses: lanAddresses(),
+      port: typeof address === 'object' && address !== null ? address.port : 0,
+      listenError,
+      addresses: gateway.vip === '' ? [] : [gateway.vip],
       allowedCidrs: settings.allowedCidrs,
       token: peerKey(),
       peers: peers.length,
     }
   }
 
-  /** 两种连接方式互斥：不属于当前启用方式的对端一律不发起请求。 */
+  /** 连接方式只剩跨域网关：不在网关模式的节点一律不发起请求。 */
   const modeOfPeer = (peerEntry) => (peerEntry.via === 'gateway' ? 'gateway' : 'lan')
   const peerModeOff = (peerEntry) => modeOfPeer(peerEntry) !== activeMode
 
@@ -1724,6 +1713,11 @@ export function apply(ctx, config = {}) {
 
   /** 内置通道的运行态；`enabled` 是用户开关（会落盘，重载后自动恢复）。 */
   const sshServer = { running: false, enabled: false, port: 0, error: '', server: null }
+  /** SSH 监听口同样按本机虚拟地址算：没有虚拟地址就没有口。 */
+  const sshListenPortNow = () => {
+    if (gateway.vip === '') throw new Error('本机还没入网：SSH 端口由虚拟地址算出')
+    return sshListenPortOf(gateway.vip)
+  }
   /** 文件访问范围：`readonly` / `workspace` / `full`，启动时由 `ssh/access.json` 填入。 */
   let sshAccess = 'workspace'
   const sshHostKeyFile = () => join(sshDir, 'server_host_key')
@@ -1761,7 +1755,7 @@ export function apply(ctx, config = {}) {
   function sshChannels() {
     const running = sshServer.running === true
     const enabled = sshServer.enabled === true
-    const port = sshServer.port > 0 ? sshServer.port : settings.sshServerPort
+    const port = sshServer.port > 0 ? sshServer.port : sshListenPortNow()
     const state = running ? 'on' : enabled ? 'failed' : 'off'
     const channel = (id, label, hint, up, down) => ({ id, label, hint, state, detail: running ? up : enabled ? down : '' })
     return [
@@ -1775,13 +1769,13 @@ export function apply(ctx, config = {}) {
     return {
       enabled: sshServer.enabled,
       running: sshServer.running,
-      port: sshServer.port > 0 ? sshServer.port : settings.sshServerPort,
+      port: sshServer.port > 0 ? sshServer.port : sshListenPortNow(),
       error: sshServer.error,
       access: sshAccess,
       root: sshHomeDir(),
       nodeName: hostname(),
       platform: process.platform,
-      addresses: lanAddresses(),
+      addresses: gateway.vip === '' ? [] : [gateway.vip],
       channels: sshChannels(),
     }
   }
@@ -2614,7 +2608,7 @@ export function apply(ctx, config = {}) {
       sshServer.error = error instanceof Error ? error.message : String(error)
     })
     try {
-      server.listen(settings.sshServerPort, '0.0.0.0')
+      server.listen(sshListenPortNow(), '0.0.0.0')
       await once(server, 'listening')
     } catch (error) {
       sshServer.error = error instanceof Error ? error.message : String(error)
@@ -2622,7 +2616,7 @@ export function apply(ctx, config = {}) {
       throw error
     }
     sshServer.server = server
-    sshServer.port = settings.sshServerPort
+    sshServer.port = sshListenPortNow()
     sshServer.running = true
     sshServer.error = ''
     logger.info('remote-peers: 节点 SSH 已监听 %d', sshServer.port)
@@ -2682,7 +2676,7 @@ export function apply(ctx, config = {}) {
       return {
         reachable: true,
         running: body?.running === true,
-        port: Number(body?.port) > 0 ? Number(body.port) : settings.sshServerPort,
+        port: Number(body?.port) > 0 ? Number(body.port) : sshListenPortNow(),
         access: normalizeSshAccess(body?.access),
         // 对端的平台决定「完全权限」下的初始位置：Windows 列盘符，其余从根目录开始。
         platform: typeof body?.platform === 'string' ? body.platform : '',
@@ -2821,17 +2815,17 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 网关节点没有直达路由（内核以 `--no-tun` 运行）：按虚拟地址末段算一个固定本地口，
-   * 动态加一条 `127.0.0.1:<本地口> → <对端 vip>:<sshd 口>` 转发，不重启内核。
+   * 网关节点没有直达路由（内核以 `--no-tun` 运行）：本地口与对端口都由虚拟地址末段算出来，
+   * 动态加一条 `127.0.0.1:<本地口> → <对端 vip>:<SSH 口>` 转发，不重启内核。
    */
-  async function ensurePortForward(peerEntry, remotePort) {
+  async function ensurePortForward(peerEntry) {
     const vip = peerEntry.gateway?.vip
     if (typeof vip !== 'string' || vip === '') throw sshError('ssh/gateway-no-forward', '这个网关节点没有虚拟地址，无法建立通道')
-    const local = GATEWAY.sshPortBase + vipIndex(vip)
-    const key = `${vip}:${remotePort}`
+    const local = sshForwardPortOf(vip)
+    const key = vip
     if (!sshForwards.has(key)) {
-      if (!(await addForwardRule(local, vip, Number(remotePort)))) {
-        throw sshError('ssh/gateway-forward-failed', `到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
+      if (!(await addForwardRule(local, vip, sshListenPortOf(vip)))) {
+        throw sshError('ssh/gateway-forward-failed', `到 ${vip}:${sshListenPortOf(vip)} 的转发口建不起来，详见网关日志`)
       }
       sshForwards.add(key)
     }
@@ -2863,16 +2857,15 @@ export function apply(ctx, config = {}) {
   }
 
   /** 建立一条 SSH 会话，成功后由 Host 常驻持有（面板随后用它发保活命令）。 */
-  async function sshConnect(payload) {    const gate = peerForAccess(payload?.id)
+  async function sshConnect(payload) {
+    const gate = peerForAccess(payload?.id)
     if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
     const peerEntry = gate.entry
     const reported = await sshPeerStatus(peerEntry.id)
     if (reported.reachable !== true) throw sshError('ssh/peer-unreachable', String(reported.reason ?? '对端不可达'))
     if (reported.running !== true) throw sshError('ssh/peer-off', '对端没有开启节点 SSH：请在那边打开开关，这边就能直接连上')
 
-    const target = peerEntry.via === 'gateway'
-      ? await ensurePortForward(peerEntry, reported.port)
-      : { host: peerEntry.host, port: reported.port }
+    const target = await ensurePortForward(peerEntry)
 
     // 口令就是网络密钥派生的那把：同网节点算得出同一份，不需要谁复制给谁。
     // 需要整机路径的会话再多带一段提权凭据，对端只认这一条连接。
@@ -3605,24 +3598,11 @@ export function apply(ctx, config = {}) {
   /** 合帧间隔：token 帧几十毫秒一个，攒一批再推，SSE 不至于把本端事件循环压住。 */
   const TASK_FRAME_INTERVAL_MS = 50
 
-  /** 本端在局域网里的地址：跳过容器与隧道网卡（172.17/172.18、xray_tun 之类）。 */
-  function lanAddressOf() {
-    for (const item of lanAddresses()) {
-      const address = item.split(' ')[0]
-      if (address.startsWith('192.168.') || address.startsWith('10.')) return address
-    }
-    return ''
-  }
-
   /** 本端在对端的身份：机器名(当前渠道的地址)，同时用作专属工作区目录名。 */
   function selfWorkspaceLabel() {
     const name = hostname() ?? 'remote'
-    if (activeMode === 'gateway') {
-      const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
-      return vip === '' ? name : `${name}(${vip})`
-    }
-    const lan = lanAddressOf()
-    return lan === '' ? name : `${name}(${lan})`
+    const vip = typeof gateway?.vip === 'string' ? gateway.vip : ''
+    return vip === '' ? name : `${name}(${vip})`
   }
 
   /** 目录名要跨 Windows/Linux 都能落地。 */
@@ -3874,8 +3854,8 @@ export function apply(ctx, config = {}) {
 
   const SYNC = Object.freeze({
     version: '2.1.7',
-    /** 同步口 = 37200 + 本机渠道地址末段；与插件口（37000 段）错开一段。 */
-    portBase: 37200,
+    /** 同步口 = 20600 + 本机末段；与插件口（20000 段）错开。口径只在 GATEWAY 段位表里写一次。 */
+    portBase: GATEWAY.syncListenBase,
     /** 各平台发布物的 sha256，只有这里列出的平台会被自动下载。 */
     sha256: {
       'windows-amd64': '3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1',
@@ -3925,7 +3905,9 @@ export function apply(ctx, config = {}) {
     if (syncState !== undefined) return syncState
     let raw = {}
     try { raw = JSON.parse(readFileSync(syncStateFile, 'utf8')) } catch { /* 首次启用：下面给默认值 */ }
-    syncState = { apiKey: '', deviceId: '', guiPort: 0, listenPort: 0, master: false, records: [], tombstones: {}, ...raw }
+    syncState = { apiKey: '', deviceId: '', guiPort: GATEWAY.guiPort, listenPort: 0, master: false, records: [], tombstones: {}, ...raw }
+    // 两个口都是约定值：老状态里存下来的号一律覆盖掉，免得升级后还按旧号去找。
+    syncState.guiPort = GATEWAY.guiPort
     if (syncState.apiKey === '') syncState.apiKey = randomBytes(16).toString('hex')
     // 老状态里的记录没有 `primed`：它们早已清过一次，补成已清理，免得升级后把目录再清一遍。
     syncState.records = (Array.isArray(syncState.records) ? syncState.records : [])
@@ -4046,13 +4028,15 @@ export function apply(ctx, config = {}) {
   }
 
   /** 本机的同步监听地址：当前渠道的虚拟地址（网关取 VIP，局域网取本机局域网 IP）。 */
+  /** 本机的同步监听地址：本机的虚拟地址（局域网模式已并入网关，不再有第二种地址来源）。 */
   function syncAddressOf() {
-    return activeMode === 'gateway' ? String(gateway?.vip ?? '') : lanAddressOf()
+    return String(gateway?.vip ?? '')
   }
-  /** 同步口 = 37200 + 地址末段；地址还没有时退回 37201。 */
+  /** 本机的同步口：没有虚拟地址就没有同步口（也就不该断言到一个猜出来的号）。 */
   function syncListenPortOf() {
-    const last = Number(syncAddressOf().split('.').at(-1))
-    return SYNC.portBase + (Number.isInteger(last) && last > 0 && last < 256 ? last : 1)
+    const vip = syncAddressOf()
+    if (vip === '') throw new Error('本机还没入网：同步口由虚拟地址算出')
+    return syncPortOf(vip)
   }
 
   /** Syncthing 的 REST 调用：只打本机回环口，带我们生成的 api key。 */
@@ -4133,8 +4117,8 @@ export function apply(ctx, config = {}) {
       }
       await killSyncStrays()
       await new Promise((resolve) => setTimeout(resolve, 500))
-      state.listenPort = await freePort(syncListenPortOf(), 8, '0.0.0.0')
-      state.guiPort = await freePort(state.guiPort === 0 ? 8385 : state.guiPort, 60, '127.0.0.1')
+      state.listenPort = syncListenPortOf()
+      state.guiPort = GATEWAY.guiPort
       syncSave()
       const sink = createWriteStream(syncLogName, { flags: 'a' })
       await new Promise((resolve) => { sink.once('open', resolve); sink.once('error', resolve) })
@@ -4244,29 +4228,29 @@ export function apply(ctx, config = {}) {
     if (typeof info?.deviceId !== 'string' || info.deviceId === '') throw new Error('对端还没开启远端同步（或同步实例未就绪）')
     // 两端都启用才会真的同步：对端区块没开就先别建 folder，避免这边一直「未连接」。
     if (info.enabled !== true) throw new Error('对端还没在「远程同步」里打开总开关')
+    // 端口按约定算，不用对端报；报了也只当作「同步已经跑起来」的证据。
     const syncPort = Number(info.syncPort ?? 0)
     if (syncPort <= 0) throw new Error('对端没报同步口（远程同步可能还没跑起来）')
     return { deviceId: info.deviceId, syncPort }
   }
 
-  /** 已经开过的 Syncthing 转发：键是「虚拟地址:对端同步口」，避免重复加规则。 */
+  /** 已经开过的 Syncthing 转发：键是虚拟地址，避免重复加规则。 */
   const syncForwards = new Set()
 
   /**
-   * 对端 Syncthing 的落点：局域网节点直连；网关节点走内核转发口（虚拟地址在本机不可路由）。
+   * 对端 Syncthing 的落点：虚拟地址在本机不可路由，走内核转发口；本地口与对端口都由 vip 末段算出。
    * @param peerEntry - 清单里的节点
-   * @param remotePort - 对端同步监听的端口
    * @returns {Promise<{host: string, port: number}>} 本机可连的 host:port
    */
-  async function syncDeviceAddressOf(peerEntry, remotePort) {
-    if (peerEntry.via !== 'gateway') return { host: peerEntry.host, port: Number(remotePort) }
+  async function syncDeviceAddressOf(peerEntry) {
     const vip = peerEntry.gateway?.vip
     if (typeof vip !== 'string' || vip === '') throw new Error('这个网关节点没有虚拟地址，同步连不上')
-    const local = GATEWAY.syncPortBase + vipIndex(vip)
-    const key = `${vip}:${remotePort}`
+    const local = syncForwardPortOf(vip)
+    const target = syncPortOf(vip)
+    const key = vip
     if (!syncForwards.has(key)) {
-      if (!(await addForwardRule(local, vip, Number(remotePort)))) {
-        throw new Error(`到 ${vip}:${remotePort} 的转发口建不起来，详见网关日志`)
+      if (!(await addForwardRule(local, vip, target))) {
+        throw new Error(`到 ${vip}:${target} 的转发口建不起来，详见网关日志`)
       }
       syncForwards.add(key)
     }
@@ -4276,7 +4260,7 @@ export function apply(ctx, config = {}) {
   /** 把对端设备加进信任列表：地址指向它真正的入口（网关节点是转发口），已存在就原地换址。 */
   async function ensureSyncDevice(peer, info) {
     const template = await syncApi('/rest/config/defaults/device')
-    const target = await syncDeviceAddressOf(peer, info.syncPort)
+    const target = await syncDeviceAddressOf(peer)
     const device = {
       ...template,
       deviceID: info.deviceId,
@@ -5453,26 +5437,8 @@ export function apply(ctx, config = {}) {
     return value
   }
 
-  /** 与访问方同网段的本机地址：跨域网关走 10.126.x，局域网走 192.168.x，谁访问就用谁那条路。 */
-  const localIpFor = (remoteIp) => {
-    const all = []
-    for (const list of Object.values(networkInterfaces())) {
-      for (const info of list ?? []) {
-        if (info.family === 'IPv4' && info.internal === false) all.push(info)
-      }
-    }
-    const target = ipToInt(remoteIp)
-    if (target !== null) {
-      for (const info of all) {
-        const bits = Number(String(info.cidr ?? '').split('/')[1])
-        const self = ipToInt(info.address)
-        if (self === null || !Number.isFinite(bits) || bits < 1 || bits > 32) continue
-        const shift = 32 - bits
-        if (shift <= 0 ? self === target : ((self >>> shift) === (target >>> shift))) return info.address
-      }
-    }
-    return all[0]?.address ?? '127.0.0.1'
-  }
+  /** 访问方要连回来的本机地址：网关内核以 `--no-tun` 跑，网卡上没有这张地址，所以对外一律报虚拟地址。 */
+  const localIpFor = () => (gateway.vip === '' ? '127.0.0.1' : gateway.vip)
 
   const portOpen = (port) => new Promise((resolve) => {
     const socket = createConnection({ host: '127.0.0.1', port }, () => { socket.destroy(); resolve(true) })
@@ -5527,9 +5493,9 @@ export function apply(ctx, config = {}) {
 
   let go2rtcProc = null
   let screenCandidate = ''
-  /** 确保 go2rtc 在跑，且对外宣告的候选就是「访问方这条路」上的本机地址。 */
-  const screenEnsure = async (remoteIp) => {
-    const candidate = localIpFor(remoteIp)
+  /** 确保 go2rtc 在跑，且对外宣告的候选就是本机虚拟地址。 */
+  const screenEnsure = async () => {
+    const candidate = localIpFor()
     if (go2rtcProc !== null && candidate === screenCandidate) return
     if (go2rtcProc !== null) {
       try { go2rtcProc.kill() } catch { /* 已退出 */ }
@@ -5569,7 +5535,7 @@ export function apply(ctx, config = {}) {
       return
     }
     try {
-      await screenEnsure(remoteAddressOf(req))
+      await screenEnsure()
     } catch (error) {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/screen-error', code: 'screen/webrtc', message: String(error?.message ?? error) }))
@@ -6778,19 +6744,15 @@ function parseJsonObject(text) {
   }
 }
 
-/** 归一化配置；缺省值只在这里出现，调用方永远拿到完整的一份。 */
+/** 归一化配置；缺省值只在这里出现，调用方永远拿到完整的一份。端口不在这里配：全部由虚拟地址推导。 */
 function resolveSettings(config) {
   const listenHost = typeof config.listenHost === 'string' && config.listenHost !== '' ? config.listenHost : DEFAULTS.listenHost
-  const listenPort = Number.isInteger(config.listenPort) ? config.listenPort : DEFAULTS.listenPort
   const allowedCidrs = Array.isArray(config.allowedCidrs) ? config.allowedCidrs.map(String) : DEFAULTS.allowedCidrs
   const configuredDir = typeof config.stateDir === 'string' && config.stateDir !== '' ? config.stateDir : undefined
-  const sshServerPort = Number.isInteger(config.sshServerPort) && config.sshServerPort > 0 ? config.sshServerPort : DEFAULTS.sshServerPort
   const sshWorkspace = typeof config.sshWorkspace === 'string' && config.sshWorkspace !== '' ? resolve(config.sshWorkspace) : undefined
   return {
     listenHost,
-    listenPort,
     allowedCidrs,
-    sshServerPort,
     sshWorkspace,
     stateDir: configuredDir ?? defaultStateDir(),
   }
@@ -6935,27 +6897,8 @@ function ipv4ToInt(text) {
   return ((a << 24) | (b << 16) | (c << 8) | d) >>> 0
 }
 
-/** 本机所有非回环 IPv4，供 GUI 直接显示可填地址。 */
-function lanAddresses() {
-  const result = []
-  for (const [nic, entries] of Object.entries(networkInterfaces())) {
-    for (const entry of entries ?? []) {
-      if (entry.internal) continue
-      if (entry.family !== 4 && entry.family !== 'IPv4') continue
-      result.push(`${entry.address} (${nic})`)
-    }
-  }
-  return result
-}
-
 function readOwnVersion() {
-  try {
-    const raw = readFileSync(new URL('./package.json', import.meta.url), 'utf8')
-    const parsed = JSON.parse(raw)
-    return typeof parsed?.version === 'string' ? parsed.version : undefined
-  } catch {
-    return undefined
-  }
+  return PACKAGE_VERSION
 }
 
 /** 成功结果，形状与 Connection 通道的 handler 结果一致。 */

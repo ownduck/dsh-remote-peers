@@ -127,7 +127,7 @@ check('卡片运行期轮询任务表', client.includes("api.call('task/live', {
 
 // P1 远端同步骨架：二进制、实例、身份、记录镜像与路由都得在。
 check('同步实例复用固定版本与校验和', host.includes("version: '2.1.7'") && host.includes('3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1'))
-check('同步口按渠道地址派生', host.includes('portBase: 37200') && host.includes('function syncListenPortOf'))
+check('同步口按虚拟地址派生', host.includes('syncListenBase: 20600') && host.includes('export function syncPortOf') && host.includes('function syncListenPortOf'))
 check('hello 带出 deviceId 与同步口', host.includes('syncthing: { deviceId: syncLoad().deviceId'))
 // 设备 ID 不再占面板：本机地址那行和启动态各在一处。
 check('卡片不显示设备 ID', !client.includes("h('span', { style: styles.muted }, '设备')"))
@@ -256,9 +256,14 @@ check('口令由网络密钥派生', host.includes('const peerKey = () => (gatew
 check('界面不再有共享密钥', !client.includes('共享密钥')
   && !client.includes('token/reset')
   && !client.includes("field('密钥'"))
-// 没入网就没有口令：端口一律不开，局域网也必须先入网。
+// 没入网就没有口令：端口一律不开。
 check('没有网络就不监听', host.includes("if (activePeerKey === '') {")
-  && host.includes('if (peerKey() === \'\') throw new Error(\'还没入网'))
+  && host.includes('本机还没入网：监听口由虚拟地址算出'))
+// 端口全部是约定值：不再顺移，也不再交给系统分配。
+check('端口不顺移', !host.includes('freePort') && !host.includes('listen(0)') && !host.includes('settings.listenPort'))
+check('九个端口都在同一张段位表里', ['portBase: 20000', 'sshListenBase: 20300', 'syncListenBase: 20600', 'forwardPortBase: 20900', 'sshPortBase: 21200', 'syncPortBase: 21500', 'guiPort: 21800', 'rpcPort: 21810', 'relayListenPort: 21820'].every((item) => host.includes(item)))
+check('打招呼带版本', host.includes('version: readOwnVersion()') && client.includes('版本不一致'))
+check('局域网模式已删除', !host.includes("settleMode('lan')") && !host.includes("case 'lan/enable'") && !client.includes('lanAction'))
 // 老版本生成的密钥文件不再读，留着只会让人以为还要管它。
 check('老密钥文件直接清掉', host.includes('function dropLegacyToken') && host.includes('dropLegacyToken(stateDir)'))
 

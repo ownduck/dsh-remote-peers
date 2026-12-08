@@ -22,7 +22,7 @@ const nodesWhere = (node, predicate, out = []) => {
   return out
 }
 
-const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '192.168.130.24', port: 62907 }]
+const peers = [{ id: 'peer-1', name: 'tudou-doubao', host: '127.0.0.1', port: 20009, via: 'gateway', gateway: { vip: '10.126.126.9', port: 20009 }, token: '' }]
 const sessionsPayload = {
   items: [
     { sessionId: 's1', cwd: 'C:\\work\\vertax\\a', updatedAt: 100, projections: { values: { title: 'Chief' } } },
@@ -109,6 +109,8 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  setInterval,
+  clearInterval,
   Promise,
   AbortController,
   URL,
@@ -204,9 +206,9 @@ const ctx = {
             // 左栏行只在固定名单里才注册：固定这一个，才拿得到该端自己的 main 面板。
             if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
             if (endpoint === 'status') {
-              return { ok: true, value: { active: 'lan', listening: true, host: '0.0.0.0', port: 35776, addresses: ['192.168.130.45 en0'], token: 't'.repeat(43), allowedCidrs: ['192.168.0.0/16'] } }
+              return { ok: true, value: { active: 'gateway', version: '0.3.324', listening: true, host: '0.0.0.0', port: 20101, listenError: '', addresses: ['10.126.126.1'], token: 't'.repeat(43), allowedCidrs: [] } }
             }
-            if (endpoint === 'gateway/status') return { ok: true, value: { enabled: false, downloaded: true, phase: 'off' } }
+            if (endpoint === 'gateway/status') return { ok: true, value: { enabled: true, downloaded: true, phase: 'running', vip: '10.126.126.1', networkName: 'dsh-remote-probe', online: [], code: '' } }
             if (endpoint === 'ssh/status') {
               return { ok: true, value: { enabled: true, running: true, port: 36400, access: 'workspace', root: 'C:\\Users\\tester', error: '', addresses: ['192.168.130.45 en0'],
                 channels: [
@@ -318,7 +320,7 @@ let texts = textOf(tree)
 /** 文本节点是整段字符串，子串判断必须逐个找；`Array#includes` 只做全等匹配。 */
 const hasText = (needle, list = texts) => list.some((item) => String(item).includes(needle))
 check('底部不再残留旧会话工具条（分组：工作区）', texts.includes('分组：工作区') === false)
-check('连接方式块（局域网 / 跨域网关 / 单开关说明）', hasText('局域网') && hasText('跨域网关') && hasText('同一时间只启用一种连接方式'))
+check('连接方式区只剩跨域网关', hasText('跨域网关') && !hasText('局域网') && !hasText('同一时间只启用一种连接方式'))
 check('远程访问区域（远程访问 / 状态 / 地址）', hasText('远程访问') && hasText('已开启') && hasText('192.168.130.45:36400'))
 check('通道状态单独一行且各自显示 SSH 与 SFTP', hasText('通道') && hasText('SSH 可用') && hasText('SFTP 可用'))
 // 远程观看的两件外部组件挂在这张卡里：这台机器是被看的一方，缺什么就在自己这里补。
@@ -531,14 +533,14 @@ check('返回节点列表时主面板选中回远程端', selectedPanels.include
 check('SSH 权限三档 + 本机用户', ['仅可查看', '工作区内修改', '完全权限'].every((label) => hasText(label)) && hasText('C:\\Users\\tester'))
 check('SSH 说明文案已删', !hasText('文件通道只读') && !hasText('外部客户端') && !hasText('打开着：'))
 const copyChips = nodesWhere(tree, (node) => node.type === 'button' && String(node.props?.['aria-label'] ?? '').startsWith('复制 '))
-check('地址旁的复制按钮有 SSH 与局域网两处', copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:36400'))
-  && copyChips.some((node) => String(node.props['aria-label']).includes('192.168.130.45:35776')))
+check('地址旁的复制按钮只剩 SSH 一处', copyChips.length === 1
+  && String(copyChips[0].props['aria-label']).includes('192.168.130.45:36400'))
 const accessOn = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '工作区内修改')[0]
 check('当前权限为实心高亮', accessOn?.props?.style?.color === '#fff' && String(accessOn?.props?.style?.background).includes('business-primary'))
 const accessOff = nodesWhere(tree, (node) => node.type === 'button' && node.props?.children === '仅可查看')[0]
 check('非当前权限不置灰', accessOff?.props?.style?.color !== undefined && Number(accessOff?.props?.style?.opacity ?? 1) === 1)
-check('只给已启用的方式显示状态', hasText('已启用') && !hasText('未启用') && !hasText('内核已安装'))
-check('网关提示按已下载态给出', hasText('内核已就绪') && !hasText('内核是独立的一步'))
+check('只给已启用的方式显示状态', hasText('已就绪，等待对方加入') && !hasText('未启用'))
+check('网关提示按已启用态给出', hasText('把上面的连接码发给对方') && !hasText('内核是独立的一步'))
 // P1 远端同步区块：默认未开启，卡片与总开关都在，记录区先给空态提示。
 check('远程端有「远程同步」区块', hasText('远程同步'))
 check('同步区块默认未开启', hasText('未开启') && !hasText('两端都启用才会真的同步'))
@@ -555,35 +557,26 @@ findButton(tree, '启用完全权限').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
 check('确认后才切档', rpcCalls.includes('ssh/access'))
-// 一种开着时点另一种「启用」：等同于先关掉当前那一种，也要确认。
-rpcCalls.length = 0
-findButton(tree, '启用').props.onClick()
-tree = await settle(capturedMain)
-texts = textOf(tree)
-check('切另一种先确认', hasText('切换到跨域网关？'))
-check('未直接切换', !rpcCalls.includes('gateway/enable'))
-findButton(tree, '取消').props.onClick()
-tree = await settle(capturedMain)
-texts = textOf(tree)
+// 只剩一种连接方式，没有「切另一种」这条路；关闭仍要先确认。
 
 // 关闭连接方式同样先确认。
 rpcCalls.length = 0
 findButton(tree, '关闭').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-check('关闭先弹确认', hasText('关闭局域网连接？') || hasText('关闭跨域网关？'))
+check('关闭先弹确认', hasText('关闭跨域网关？'))
 check('确认前没调关闭接口', !rpcCalls.includes('lan/disable') && !rpcCalls.includes('gateway/disable'))
 findButton(tree, '取消').props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-check('取消后回到原状', !hasText('关闭局域网连接？') && !hasText('关闭跨域网关？'))
+check('取消后回到原状', !hasText('关闭跨域网关？'))
 
 const accessEntry = findButton(tree, '访问')
 if (accessEntry === undefined) throw new Error('管理页没有找到「访问」按钮')
 accessEntry.props.onClick()
 tree = await settle(capturedMain)
 texts = textOf(tree)
-check('进入后连接方式区收起', hasText('同一时间只启用一种连接方式') === false)
+check('进入后连接方式区收起', hasText('跨域网关') === false)
 check('主界面含「返回节点列表」', texts.includes('返回节点列表'))
 check('主界面标签条含「观看」', texts.includes('观看'))
 check('节点行只剩访问与观看（连接与检测改为图标）', texts.includes('检测') === false && texts.includes('连接') === false)
@@ -600,7 +593,7 @@ if (backButton !== undefined) {
   backButton.props.onClick()
   tree = await settle(capturedMain)
   const backTexts = textOf(tree)
-  check('返回后回到管理页', backTexts.some((item) => String(item).includes('同一时间只启用一种连接方式')))
+  check('返回后回到管理页', backTexts.some((item) => String(item).includes('跨域网关')))
   check('返回后不再有返回按钮', !backTexts.includes('返回节点列表'))
 }
 
@@ -615,7 +608,7 @@ if (focusTree === null) {
   const bothTabs = nodesWhere(focusTree, (node) => node.props?.['data-rp-peer-tab'] !== undefined)
   check('页头一行里同时有端名、地址与两个标签',
     headerTexts.some((item) => String(item).includes('tudou-doubao'))
-    && headerTexts.some((item) => String(item).includes('192.168.130.24:62907'))
+    && headerTexts.some((item) => String(item).includes('10.126.126.9:20009'))
     && bothTabs.length === 2)
   // 没开预览时标签贴在第一行右端，与端名同排（不是单独占一行）。
   // 迷你 React 对「只有一个子节点」的调用不会包成数组，这里先归一成列表。
@@ -706,8 +699,8 @@ const notedCandidates = await peerSource.candidates(null, { query: '' })
 check('有备注时 @ 名字写成「备注(机器名)」', notedCandidates[0]?.name === '机房A(tudou-doubao)')
 check('chip 文本跟着用同一个名字', peerSource.codec.clipboardText('peer-1') === '@node:[机房A(tudou-doubao)][peer-1]\u00A0')
 peers[0].note = ''
-check('候选描述写连接方式与地址', String(peerCandidates[0]?.description ?? '').includes('局域网节点')
-  && String(peerCandidates[0]?.description ?? '').includes('192.168.130.24:62907'))
+check('候选描述写连接方式与地址', String(peerCandidates[0]?.description ?? '').includes('跨域节点')
+  && String(peerCandidates[0]?.description ?? '').includes('10.126.126.9:20009'))
 /* 网关节点不露本机转发口（127.0.0.1:37xxx），给的是网中虚拟 IP 与对端端口。 */
 check('网关节点地址取网中 IP 与对端端口', exportsObject.peerEndpointText({
   id: 'gateway-10.0.0.7', host: '127.0.0.1', port: 37579, via: 'gateway', gateway: { vip: '10.144.7.7', port: 37200 },
@@ -753,7 +746,7 @@ check('面板行也用「备注(机器名)」', textOf(composerView).includes('�
 peers[0].note = ''
 composerView = await settle(renderComposer)
 const nodeRow = nodesWhere(composerView, (node) => node.type === 'button' && node.props?.role === 'option')[0]
-check('节点行标出连接方式与地址', nodeRow !== undefined && textOf(nodeRow).join('').includes('局域网节点 · 192.168.130.24:62907'))
+check('节点行标出连接方式与地址', nodeRow !== undefined && textOf(nodeRow).join('').includes('跨域节点 · 10.126.126.9:20009'))
 nodeRow.props.onClick()
 composerView = await settle(renderComposer)
 check('选完插进草稿的是节点 chip', insertedReferences.length === 1
