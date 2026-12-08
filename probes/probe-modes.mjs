@@ -1,6 +1,6 @@
 // 冒烟：连接方式单开关（局域网 / 跨域网关二选一）与「内核未下载」拦截。
 // 用假 connection 满足 apply 依赖；状态目录隔离，跑完清掉。
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apply } from '../index.mjs'
 import { check, equal, finish } from './_check.mjs'
@@ -8,6 +8,13 @@ import { check, equal, finish } from './_check.mjs'
 const stateDir = join('F:\\data\\var\\dsh\\remote-peers', 'modetest')
 rmSync(stateDir, { recursive: true, force: true })
 mkdirSync(stateDir, { recursive: true })
+// 口令由网络密钥派生，所以要先入网：没有网就没有口令，也就没有监听。
+writeFileSync(join(stateDir, 'gateway.json'), JSON.stringify({
+  enabled: false,
+  role: 'host',
+  network: { name: 'dsh-remote-modetest', secret: 'modetest-secret-0123456789' },
+  vip: '10.126.126.20',
+}))
 
 let handler
 const ctx = {

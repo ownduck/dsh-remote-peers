@@ -132,6 +132,8 @@ const EMPTY_UPLINK = Object.freeze({
 
 /** 密钥请求头；`Authorization: Bearer` 也接受。 */
 const TOKEN_HEADER = 'x-dsh-lan-token'
+/** 当前生效的派生口令（来自网络密钥）：转发的请求都带它，浏览器侧看不到。 */
+let activePeerKey = ''
 
 /**
  * 挂载局域网网关。
@@ -291,13 +293,12 @@ export function apply(ctx, config = {}) {
   }
   let activeMode = readMode()
   const connection = ctx.connection
-  /** 当前共享密钥；重置时轮换，已连接的对端须重新填写。 */
-  let currentToken = state.token
   /**
-   * 网关模式的口令不是实例私钥，而是全网从 secret 派生的一把：
-   * 谁都在本地算得出来，所以节点之间不需要交换口令就能互相验证。
+   * 插件只有一把口令，而且不由任何一方生成：它从本机所在网络的密钥派生。
+   * 同网节点各自算得出同一把，既不用交换，也不用谁保管；没入网就算不出来（空串），
+   * 这时监听器不开放——「先入网，然后才连得上」代替了从前填密钥那一步。
    */
-  const effectiveToken = () => (activeMode === 'gateway' && gateway.network.secret !== '' ? gatewayTokenOf(gateway.network.secret) : currentToken)
+  const peerKey = () => (gateway.network.secret === '' ? '' : gatewayTokenOf(gateway.network.secret))
 
   if (connection === undefined) {
     logger.error('remote-peers: 缺少 connection 服务，网关未启动')
@@ -351,11 +352,10 @@ export function apply(ctx, config = {}) {
         host: settings.listenHost,
         port: actualPort,
         addresses: lanAddresses(),
-        tokenLength: currentToken.length,
         startedAt: new Date().toISOString(),
       }
       writeState(settings.stateDir, snapshot)
-      logger.info('remote-peers: 网关已监听 %s:%d（密钥文件 %s）', settings.listenHost, actualPort, tokenPath(settings.stateDir))
+      logger.info('remote-peers: 网关已监听 %s:%d', settings.listenHost, actualPort)
       for (const item of snapshot.addresses) logger.info('remote-peers: 局域网地址 %s', item)
       if (settings.allowedCidrs.length === 0) logger.warn('remote-peers: allowedCidrs 为空，只接受 127.0.0.1')
     })
@@ -369,6 +369,11 @@ export function apply(ctx, config = {}) {
   }
   const startListener = () => {
     if (server.listening) return
+    // 没入网就没有口令，端口一律不开：先建网 / 入网，再谈连得上。
+    if (activePeerKey === '') {
+      mark('未入网，不监听')
+      return
+    }
     try {
       listen(listenerPort())
     } catch (error) {
@@ -386,8 +391,7 @@ export function apply(ctx, config = {}) {
     while (Date.now() < deadline && !server.listening) await new Promise((resolve) => setTimeout(resolve, 100))
     return server.listening
   }
-  // 局域网模式在启动时直接监听；网关模式的端口由虚拟地址决定，交给 applyGatewayIdentity() 起。
-  if (activeMode === 'lan') startListener()
+  // 局域网模式的端口等读到网络密钥后再开；网关模式的端口由虚拟地址决定，交给 applyGatewayIdentity() 起。
   mark(`active mode ${activeMode === '' ? 'none' : activeMode}`)
 
   try {
@@ -412,20 +416,6 @@ export function apply(ctx, config = {}) {
    */
   const peerNotes = new Map(peers.map((item) => [item.id, typeof item.note === 'string' ? item.note : '']))
 
-  /**
-   * 各节点的插件密钥：只存「对方亲口说出来的那份」，不再拿本机密钥去猜。
-   * 网关节点每 3 秒重建名单，这份表独立存盘，重建和重启都不会把它冲掉。
-   */
-  const pairingFile = join(settings.stateDir, 'pairing.json')
-  const learnedTokens = new Map(Object.entries(readPairingTokens(pairingFile)).map(([id, value]) => [id, String(value)]))
-  const saveLearnedTokens = () => writePairingTokens(pairingFile, Object.fromEntries(learnedTokens))
-  // 首次启动拿现有名单当种子：老版本留下的密钥虽然可能是猜的，也先用着，
-  // 等配对通了再被真值覆盖，免得升级瞬间把本来能用的连接断掉。
-  for (const item of peers) {
-    if (item.via === 'gateway' && item.token !== '' && !learnedTokens.has(item.id)) learnedTokens.set(item.id, item.token)
-  }
-  saveLearnedTokens()
-
   /** 固定到左栏的节点 id：用户收藏哪几个，左栏就只列哪几个。 */
   const pinnedFile = join(settings.stateDir, 'pinned.json')
   let pinned = readPinned(pinnedFile)
@@ -445,8 +435,6 @@ export function apply(ctx, config = {}) {
       switch (endpoint) {
         case 'status':
           return ok(statusOf())
-        case 'token/reset':
-          return ok(rotateToken())
         case 'peers/list':
           return ok({ peers })
         case 'peers/sync':
@@ -541,7 +529,7 @@ export function apply(ctx, config = {}) {
         }
         case 'peers/upsert': {
           const entry = normalizePeer(payload)
-          if (entry === undefined) return fail('remote-peers/bad-peer', '需要 host、port、token，port 1–65535，token ≥16 字符')
+          if (entry === undefined) return fail('remote-peers/bad-peer', '需要 host、port，port 1–65535')
           // id 全局唯一（网关节点用 `gateway-<vip>`，手工节点不许占这段命名空间）。
           const providedId = typeof payload?.id === 'string' ? payload.id.trim() : ''
           if (providedId !== '' && providedId.startsWith('gateway-') && peerById(providedId) === undefined) {
@@ -875,6 +863,10 @@ export function apply(ctx, config = {}) {
   const gatewayBin = join(settings.stateDir, 'easytier', GATEWAY.version)
   const gatewayLog = join(settings.stateDir, 'easytier-core.log')
   let gateway = loadGateway(gatewayFile)
+  /** 派生口令的当前值：模块级的转发函数只认它，网关一有变化就刷新。 */
+  activePeerKey = peerKey()
+  // 局域网模式读到网络密钥之后才开端口：没有网络就没有口令，探测也进不来。
+  if (activeMode === 'lan') startListener()
   let gatewayChild = undefined
   let gatewayPhase = 'off'
   let gatewayError = ''
@@ -907,6 +899,7 @@ export function apply(ctx, config = {}) {
   function settleMode(mode) {
     activeMode = mode
     gateway.enabled = mode === 'gateway'
+    activePeerKey = peerKey()
     try {
       writeFileSync(modesFile, `${JSON.stringify({ active: mode }, null, 2)}\n`)
     } catch (error) {
@@ -1348,6 +1341,7 @@ export function apply(ctx, config = {}) {
 
   async function enableGateway() {
     requireCore()
+    if (gateway.network.name === '' || gateway.network.secret === '') throw new Error('还没有网络：先建网，或用连接码加入一张网')
     // 隧道要把对端的请求落到本机这个监听口上，所以网关模式也要监听；只是局域网那一侧不再算作启用。
     settleMode('gateway')
     await applyGatewayIdentity()
@@ -1481,6 +1475,8 @@ export function apply(ctx, config = {}) {
 
   /** 局域网连接方式：启用才监听，关闭就真的关掉端口。 */
   async function enableLan() {
+    // 没有网络就没有口令：先建网或入网，再来开这条通道。
+    if (peerKey() === '') throw new Error('还没入网：先在「中继」里建网，或用连接码加入一张网')
     if (gateway.enabled) await disableGateway()
     settleMode('lan')
     gatewayPortHint = 0
@@ -1556,6 +1552,8 @@ export function apply(ctx, config = {}) {
    * 内核以 `--no-tun` 运行，虚拟地址在本机不可路由，所以一律落在 `127.0.0.1:<转发口>`。
    */
   async function syncGatewayNodes() {
+    // 口令是网络密钥的函数：网络一变（重置、重新入网）这里就跟着换，不用谁去通知谁。
+    activePeerKey = peerKey()
     if (activeMode !== 'gateway' || gatewayPhase !== 'running') return skipSync(`mode=${activeMode} phase=${gatewayPhase}`)
     lastSyncSkip = ''
     const rows = await peerRows()
@@ -1577,8 +1575,8 @@ export function apply(ctx, config = {}) {
       note: peerNotes.get(`gateway-${node.vip}`) ?? '',
       host: '127.0.0.1',
       port: forwardPortOf(node.vip),
-      // 密钥只认同名节点配对换回来的那份；没有就是空，下一轮自愈会去配。
-      token: String(learnedTokens.get(`gateway-${node.vip}`) ?? ''),
+      // 口令由网络密钥派生，全网同一把：这里不带密钥，发请求时才现算。
+      token: '',
       via: 'gateway',
       gateway: { vip: node.vip, port: gatewayPortOf(node.vip) },
     }))
@@ -1595,87 +1593,6 @@ export function apply(ctx, config = {}) {
     void startCore().catch((error) => { gatewayPhase = 'error'; gatewayError = String(error?.message ?? error) })
   }
 
-  /** 配对签名：用网络密钥算 MAC，证明「我在这张网里」；两边密钥各不相同也能对齐。 */
-  const pairSignature = (secret, id, token) => createHmac('sha256', secret).update(`${id}|${token}`).digest('base64url')
-
-  /** 签名比对：长度不同直接否掉，相等再走恒时比较。 */
-  const signatureMatches = (left, right) => left.length === right.length
-    && timingSafeEqual(Buffer.from(left), Buffer.from(right))
-
-  /**
-   * 配对端点：对方带着自己的身份、密钥和签名进来，验签通过就把它的密钥记下来，
-   * 再把本机的密钥同样签回去。密钥不需要一致，这正是重置网络 / 重装后能自愈的原因。
-   * @param req - 请求
-   * @param res - 响应
-   */
-  async function handlePair(req, res) {
-    const reply = (status, body) => {
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(body))
-    }
-    const secret = String(gateway.network.secret ?? '')
-    if (secret === '') return reply(409, { reason: '本机还没入网' })
-    let payload
-    try { payload = JSON.parse((await readBody(req)).toString('utf8')) } catch { return reply(400, { reason: '请求体不是 JSON' }) }
-    const id = String(payload?.id ?? '')
-    const token = String(payload?.token ?? '')
-    const sig = String(payload?.sig ?? '')
-    if (id === '' || token === '' || sig === '') return reply(400, { reason: '缺 id / token / sig' })
-    if (!signatureMatches(pairSignature(secret, id, token), sig)) return reply(403, { reason: '签名对不上' })
-    learnedTokens.set(id, token)
-    saveLearnedTokens()
-    mark(`pair in ${id}`)
-    const own = effectiveToken()
-    return reply(200, { id: state.instanceId, name: hostname(), token: own, sig: pairSignature(secret, state.instanceId, own) })
-  }
-
-  /**
-   * 主动向一个网关节点配对：把本机密钥签过去，换回对方的密钥。
-   * 失败只是没换成，不抛错——下一轮再试，界面不用知道这回事。
-   * @param peerEntry - 节点记录
-   * @returns 换到了就是 true
-   */
-  async function pairWithPeer(peerEntry) {
-    const secret = String(gateway.network.secret ?? '')
-    if (secret === '') return false
-    const own = effectiveToken()
-    try {
-      const response = await fetch(`http://${peerEntry.host}:${peerEntry.port}/remote-peers/pair`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: state.instanceId, name: hostname(), token: own, sig: pairSignature(secret, state.instanceId, own) }),
-        signal: AbortSignal.timeout(5000),
-      })
-      if (!response.ok) return false
-      const answer = await response.json()
-      const peerId = String(answer?.id ?? '')
-      const peerToken = String(answer?.token ?? '')
-      if (peerId === '' || peerToken === '') return false
-      if (!signatureMatches(pairSignature(secret, peerId, peerToken), String(answer?.sig ?? ''))) return false
-      learnedTokens.set(peerEntry.id, peerToken)
-      saveLearnedTokens()
-      return true
-    } catch {
-      // 对端没起来、路由还没通：下一轮再来。
-      return false
-    }
-  }
-
-  /**
-   * 网关节点还缺密钥（或对方换了密钥）就自己配一次。
-   * 名单每 3 秒重建，这里只补空；`force` 时全部重配，用来兜住「对方单方面换了密钥」。
-   * @param force - true 表示不看本地记录，全部重配一遍
-   */
-  async function healPairing(force = false) {
-    for (const peerEntry of peers.filter((item) => item.via === 'gateway')) {
-      if (!force && peerEntry.token !== '') continue
-      if (await pairWithPeer(peerEntry)) peerEntry.token = String(learnedTokens.get(peerEntry.id) ?? '')
-    }
-  }
-
-  /** 自愈节拍：空密钥每轮都补，全量重配每分钟一次（对方换密钥后最多一分钟自己回来）。 */
-  let healTicks = 0
-
   /** 每 3 秒读一次内核 peer 表：节点进出、对方重启都会自己对齐，不必手动刷新，也不互相发消息。 */
   try {
     ctx.effect(() => {
@@ -1683,11 +1600,8 @@ export function apply(ctx, config = {}) {
         // 端口重启失败就补一次：节点靠约定端口互连，自己静默掉线没人能发现。
         if (activeMode !== '' && !server.listening) startListener()
         void syncGatewayNodes()
-        healTicks += 1
-        void healPairing(healTicks % 20 === 0)
       }, 3000)
       void syncGatewayNodes()
-      void healPairing()
       return () => clearInterval(timer)
     }, 'remote-peers: gateway nodes')
   } catch (error) {
@@ -1715,17 +1629,9 @@ export function apply(ctx, config = {}) {
       port: typeof address === 'object' && address !== null ? address.port : Number(state.port) || settings.listenPort,
       addresses: lanAddresses(),
       allowedCidrs: settings.allowedCidrs,
-      token: effectiveToken(),
+      token: peerKey(),
       peers: peers.length,
     }
-  }
-
-  /** 轮换密钥：写盘并让运行中的监听器立刻只用新密钥。 */
-  function rotateToken() {
-    currentToken = randomBytes(32).toString('base64url')
-    writeFileSync(tokenPath(settings.stateDir), `${currentToken}\n`, { mode: 0o600 })
-    logger.warn('remote-peers: 共享密钥已重置，已连接的对端需要重新填写')
-    return statusOf()
   }
 
   /** 两种连接方式互斥：不属于当前启用方式的对端一律不发起请求。 */
@@ -1768,7 +1674,7 @@ export function apply(ctx, config = {}) {
     const url = `http://${peerEntry.host}:${peerEntry.port}/api/${method}`
     const init = {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [TOKEN_HEADER]: peerEntry.token },
+      headers: { 'content-type': 'application/json', ...peerHeaders(peerEntry) },
       body: JSON.stringify({
         type: 'client-request',
         rpcId: `lan-${randomUUID()}`,
@@ -1790,7 +1696,7 @@ export function apply(ctx, config = {}) {
         await new Promise((resolve) => setTimeout(resolve, 350))
       }
     }
-    if (response.status === 401) throw new Error('对端拒绝了共享密钥')
+    if (response.status === 401) throw new Error('对端没认出本机：确认两台机器都在同一个网里')
     if (!response.ok) throw new Error(`对端返回 ${response.status}`)
     const envelope = await response.json()
     if (envelope?.type !== 'server-response') throw new Error('对端响应不是 server-response')
@@ -2642,13 +2548,13 @@ export function apply(ctx, config = {}) {
           client.end()
           return
         }
-        // 口令 = 本机共享密钥，也可以带一段提权凭据（`<密钥>#<token>`）：
+        // 口令 = 网络密钥派生的那把（全网同一把），也可以带一段提权凭据（`<口令>#<token>`）：
         // 只有认领到当前那份提权的这一条连接会被放成提权档，别的连接照旧按用户设置。
         const presented = String(auth.password ?? '')
         const at = presented.lastIndexOf('#')
         const givenSecret = at === -1 ? presented : presented.slice(0, at)
         const givenToken = at === -1 ? '' : presented.slice(at + 1)
-        const accepted = auth.method === 'password' && secretEquals(givenSecret, effectiveToken())
+        const accepted = auth.method === 'password' && secretEquals(givenSecret, peerKey())
         if (accepted) {
           sshPruneElevations()
           const grant = givenToken === '' ? undefined : sshElevationGrants.get(givenToken)
@@ -2770,7 +2676,7 @@ export function apply(ctx, config = {}) {
     const url = upstreamUrl(peerEntry, '/remote-peers/ssh/status')
     try {
       const response = await fetch(url, { headers: peerHeaders(peerEntry), signal: AbortSignal.timeout(6000) })
-      if (response.status === 401) return { reachable: false, reason: '对端拒绝了共享密钥' }
+      if (response.status === 401) return { reachable: false, reason: '对端没认出本机：确认两台机器都在同一个网里' }
       if (!response.ok) return { reachable: false, reason: `对端返回 ${response.status}` }
       const body = await response.json()
       return {
@@ -2816,7 +2722,7 @@ export function apply(ctx, config = {}) {
     } catch (error) {
       throw sshError('ssh/peer-unreachable', `对端连不上：${error instanceof Error ? error.message : String(error)}`)
     }
-    if (response.status === 401) throw sshError('ssh/peer-denied', '对端拒绝了共享密钥')
+    if (response.status === 401) throw sshError('ssh/peer-denied', '对端没认出本机：确认两台机器都在同一个网里')
     if (!response.ok) throw sshError('ssh/peer-access-failed', `对端返回 ${response.status}`)
     if (revoke) {
       peerElevations.delete(peerEntry.id)
@@ -2968,9 +2874,10 @@ export function apply(ctx, config = {}) {
       ? await ensurePortForward(peerEntry, reported.port)
       : { host: peerEntry.host, port: reported.port }
 
-    // 口令就是对端的局域网密钥：它本来就在节点记录里，不需要用户复制或填写。
+    // 口令就是网络密钥派生的那把：同网节点算得出同一份，不需要谁复制给谁。
     // 需要整机路径的会话再多带一段提权凭据，对端只认这一条连接。
-    const authSecret = String(peerEntry.token ?? '')
+    const authSecret = peerKey()
+    if (authSecret === '') throw sshError('ssh/no-network', '本机还没入网：先在「中继」里建网或入网，再连对端')
     const elevation = payload?.elevated === true ? await liveElevationOf(peerEntry) : null
     const password = elevation === null ? authSecret : `${authSecret}#${elevation.token}`
     const { Client } = await loadSsh2()
@@ -5893,9 +5800,10 @@ function upstreamUrl(peerEntry, path) {
   return new URL(`http://${peerEntry.host}:${peerEntry.port}${path}`)
 }
 
-/** 转发用的请求头：令牌只留在 Host 进程内，不下发给浏览器。 */
+/** 转发用的请求头：口令只留在 Host 进程内，不下发给浏览器。 */
 function peerHeaders(peerEntry) {
-  return { [TOKEN_HEADER]: peerEntry.token }
+  // 口令由网络密钥派生，所有节点同一把；记录里的 token 字段已废弃。
+  return activePeerKey === '' ? {} : { [TOKEN_HEADER]: activePeerKey }
 }
 
 /** 对端插件自己的 JSON 端点（`/remote-peers/...`），令牌与 hello 同源。 */
@@ -5906,7 +5814,7 @@ async function peerGet(peerEntry, path, signal) {
     headers: peerHeaders(peerEntry),
     signal,
   })
-  if (response.status === 401) throw new Error('对端拒绝了共享密钥')
+  if (response.status === 401) throw new Error('对端没认出本机：确认两台机器都在同一个网里')
   const text = await response.text()
   if (!response.ok) throw new Error(`对端返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 200)}`}`)
   return text === '' ? null : JSON.parse(text)
@@ -5919,7 +5827,7 @@ async function peerJson(peerEntry, path, body, signal) {
     body: JSON.stringify(body ?? {}),
     signal,
   })
-  if (response.status === 401) throw new Error('对端拒绝了共享密钥')
+  if (response.status === 401) throw new Error('对端没认出本机：确认两台机器都在同一个网里')
   const text = await response.text()
   if (!response.ok) throw new Error(`对端返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 200)}`}`)
   try {
@@ -6428,7 +6336,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         }),
         signal: request.signal,
       })
-      if (response.status === 401) return new Response('对端拒绝了共享密钥', { status: 403 })
+      if (response.status === 401) return new Response('对端没认出本机：确认两台机器都在同一个网里', { status: 403 })
       if (!response.ok) return new Response(`upstream ${response.status}`, { status: 502 })
       const boundary = /\bboundary=([^;]+)/u.exec(response.headers.get('content-type') ?? '')
       if (boundary === null) {
@@ -6502,7 +6410,7 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         `http://${peerEntry.host}:${peerEntry.port}/api/session/uploadFileBinary?${query.toString()}`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/octet-stream', [TOKEN_HEADER]: peerEntry.token },
+          headers: { 'content-type': 'application/octet-stream', ...peerHeaders(peerEntry) },
           body: request.body,
           duplex: 'half',
           signal: request.signal,
@@ -6587,17 +6495,12 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       req.destroy()
       return
     }
-    if (url.pathname === '/remote-peers/pair' && method === 'POST') {
-      await handlePair(req, res)
-      return
-    }
-
-    if (!tokenMatches(req.headers, effectiveToken())) {
+    if (!peerKeyMatches(req.headers, peerKey())) {
       res.writeHead(401, {
         'content-type': 'text/plain; charset=utf-8',
         'www-authenticate': 'Bearer realm="dsh-remote-peers"',
       })
-      res.end('invalid or missing lan token')
+      res.end('invalid or missing peer key')
       req.destroy()
       return
     }
@@ -6900,29 +6803,19 @@ function defaultStateDir() {
   throw new Error('remote-peers: 需要配置 stateDir，或设置 DSH_HOME')
 }
 
-function tokenPath(stateDir) {
-  return join(stateDir, 'token')
-}
-
 function statePath(stateDir) {
   return join(stateDir, 'state.json')
 }
 
-/** 读令牌：没有就生成一个 43 字符（32 字节 base64url），并落盘。 */
-function ensureToken(stateDir) {
-  const file = tokenPath(stateDir)
-  if (existsSync(file)) {
-    const existing = readFileSync(file, 'utf8').trim()
-    if (existing.length >= 32) return existing
-  }
-  const token = randomBytes(32).toString('base64url')
-  writeFileSync(file, `${token}\n`, { mode: 0o600 })
-  return token
+/** 清掉老版本留下的独立密钥文件：它已经没用了，留着只会让人以为还要管它。 */
+function dropLegacyToken(stateDir) {
+  try { rmSync(join(stateDir, 'token'), { force: true }) } catch { /* 删不掉就算了，反正不读它 */ }
 }
 
 /** 读实例状态：instanceId 一旦生成就固定，对端用它做 peer 身份。 */
 function loadState(stateDir) {
   mkdirSync(stateDir, { recursive: true })
+  dropLegacyToken(stateDir)
   const file = statePath(stateDir)
   let instanceId = randomUUID()
   let port = 0
@@ -6932,10 +6825,10 @@ function loadState(stateDir) {
       if (typeof parsed?.instanceId === 'string' && parsed.instanceId !== '') instanceId = parsed.instanceId
       if (Number.isInteger(parsed?.port) && parsed.port > 0) port = parsed.port
     } catch {
-      // 状态文件损坏不影响启动：instanceId 重新生成，端口与密钥照旧。
+      // 状态文件损坏不影响启动：instanceId 重新生成，端口照旧。
     }
   }
-  return { instanceId, token: ensureToken(stateDir), port }
+  return { instanceId, port }
 }
 
 function writeState(stateDir, snapshot) {
@@ -6973,17 +6866,15 @@ function secretEquals(supplied, expected) {
   return timingSafeEqual(left, right)
 }
 
-/** 固定时间比较，避免按字节提前返回。 */
-function tokenMatches(headers, token) {
-  const supplied = headerToken(headers)
+/** 固定时间比较，避免按字节提前返回；口令为空时一律不放行。 */
+function peerKeyMatches(headers, key) {
+  if (key === '') return false
+  const supplied = headerKey(headers)
   if (supplied === undefined) return false
-  const left = Buffer.from(supplied)
-  const right = Buffer.from(token)
-  if (left.length !== right.length) return false
-  return timingSafeEqual(left, right)
+  return secretEquals(supplied, key)
 }
 
-function headerToken(headers) {
+function headerKey(headers) {
   const direct = headers[TOKEN_HEADER]
   if (typeof direct === 'string' && direct !== '') return direct.trim()
   const authorization = headers.authorization
@@ -7092,17 +6983,6 @@ function writePeers(file, peers) {
   writeFileSync(file, `${JSON.stringify({ peers }, null, 2)}\n`)
 }
 
-/** 配对学到的密钥表：`{ peers: { <节点 id>: <密钥> } }`；文件没有就是空表。 */
-function readPairingTokens(file) {
-  if (!existsSync(file)) return {}
-  const parsed = safeParse(readFileSync(file, 'utf8'))
-  return parsed?.peers !== null && typeof parsed?.peers === 'object' ? parsed.peers : {}
-}
-
-function writePairingTokens(file, peers) {
-  writeFileSync(file, `${JSON.stringify({ peers }, null, 2)}\n`)
-}
-
 function readPinned(file) {
   if (!existsSync(file)) return []
   const parsed = safeParse(readFileSync(file, 'utf8'))
@@ -7120,13 +7000,11 @@ function normalizePeer(payload) {
   if (host === '' || host.includes('/') || host.includes(':')) return undefined
   const port = Number(payload.port)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
-  const token = typeof payload.token === 'string' ? payload.token.trim() : ''
-  if (token.length < 16) return undefined
   const name = typeof payload.name === 'string' && payload.name.trim() !== '' ? payload.name.trim() : `${host}:${port}`
   const note = typeof payload.note === 'string' ? payload.note.trim() : ''
   const id = typeof payload.id === 'string' && payload.id !== '' ? payload.id : randomUUID()
   // 跨域网关接入的节点多带两个标记：来源（列表角标）与它在虚拟网里的真实地址（列表展示用）。
-  if (payload.via !== 'gateway') return { id, name, note, host, port, token }
+  if (payload.via !== 'gateway') return { id, name, note, host, port }
   const vip = typeof payload.gateway?.vip === 'string' ? payload.gateway.vip : ''
   const remotePort = Number(payload.gateway?.port)
   return {
@@ -7135,7 +7013,6 @@ function normalizePeer(payload) {
     note,
     host,
     port,
-    token,
     via: 'gateway',
     gateway: { vip, port: Number.isInteger(remotePort) ? remotePort : 0 },
   }

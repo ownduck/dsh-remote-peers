@@ -762,14 +762,9 @@ const markdownLabels = {
       const [relayProbes, setRelayProbes] = useState({})
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
-      const [tokenVisible, setTokenVisible] = useState(false)
       const [editing, setEditing] = useState(null)
-      /** 重置共享密钥前先确认（重置会让已登记本机的他端全部失效）。 */
-      const [tokenResetAsk, setTokenResetAsk] = useState(false)
       /** 待确认取消的下载：非 null 时弹确认框（大文件点错就没了，先问一句）。 */
       const [downloadCancelAsk, setDownloadCancelAsk] = useState(null)
-      /** 复制密钥的回执：短暂把按钮换成「已复制 ✓」。 */
-      const [tokenCopied, setTokenCopied] = useState(false)
       /** 他端表单的必填校验提示：只有点过保存才显示。 */
       const [peerFormError, setPeerFormError] = useState('')
       /** 局域网地址逐条复制的回执：记下刚复制的那一条。 */
@@ -783,13 +778,11 @@ const markdownLabels = {
       /** 「打开 / 显示位置」的结果提示：动作发生在对端桌面，本机必须给一句回执。 */
       const [openNotice, setOpenNotice] = useState(null)
       const openNoticeTimer = useRef(0)
-      const tokenCopiedTimer = useRef(0)
       const addressCopiedTimer = useRef(0)
       const pathCopiedTimer = useRef(0)
       const gatewayCopiedTimer = useRef(0)
       const relayCopiedTimer = useRef(0)
       useEffect(() => () => {
-        clearTimeout(tokenCopiedTimer.current)
         clearTimeout(addressCopiedTimer.current)
         clearTimeout(openNoticeTimer.current)
         clearTimeout(gatewayCopiedTimer.current)
@@ -1336,10 +1329,10 @@ const markdownLabels = {
       const call = injected.api.call
       /** 本机系统目录选择器：桌面宿主提供的 native picker，选目录时用它。 */
       const pickDirectory = injected.api.pickDirectory
-      /** 网关密钥的最新值：SSE 请求头要用它，闭包里可能拿到旧 state。 */
+      /** 回环口令的最新值：本机浏览器面请求要带它，闭包里可能拿到旧 state。 */
       const tokenRef = useRef('')
       /**
-       * 把 `status` / `token/reset` 回包里的密钥写回 ref：`token` 不是字符串就按「没有密钥」，
+       * 把 `status` 回包里的口令写回 ref：不是字符串就按「没入网」，
        * 免得旧值留在 ref 里让后续请求带一条过期头。
        * @param next - 网关回包
        */
@@ -2376,7 +2369,7 @@ const markdownLabels = {
         throw new Error(parsed?.error?.message !== undefined
           ? String(parsed.error.message)
           : response.status === 401
-            ? '节点拒绝了共享密钥'
+            ? '节点没认出本机：确认两台机器都在同一个网里'
             : `节点拒绝了这份附件（HTTP ${response.status}）`)
       }
 
@@ -2533,16 +2526,6 @@ const markdownLabels = {
         }
       }, [call, onPeersChanged, mode])
 
-      /** 复制密钥：成功后按钮短暂变成「已复制 ✓」，关闭 / 重置后清掉回执。 */
-      const copyToken = useCallback(async () => {
-        const value = tokenRef.current
-        if (value === '') return
-        await copyText(value)
-        setTokenCopied(true)
-        clearTimeout(tokenCopiedTimer.current)
-        tokenCopiedTimer.current = setTimeout(() => setTokenCopied(false), 1600)
-      }, [])
-
       /** 复制局域网地址：只记下这一条，回执换成绿勾并弹一下。 */
       const copyAddress = useCallback(async (address) => {
         await copyText(address)
@@ -2584,21 +2567,6 @@ const markdownLabels = {
                   onClick: () => void copyAddress(address),
                 }, done ? checkGlyph(13) : copyGlyph(13)))
             })))
-
-      const resetToken = useCallback(async () => {
-        setBusy('token')
-        try {
-          const next = await call('token/reset')
-          setStatus(next)
-          takeToken(next)
-          setTokenVisible(true)
-          setError('')
-        } catch (failure) {
-          setError(errorText(failure))
-        } finally {
-          setBusy('')
-        }
-      }, [call])
 
       /** 方式切换后重拉一遍：状态、节点清单、网关状态（左栏同步只吃当前方式的节点）。 */
       const reload = useCallback(async () => {
@@ -2812,7 +2780,7 @@ const markdownLabels = {
       }, [call, notice])
 
       /**
-       * 点「连接」即连：开弹窗、直接建会话，走对端的同一套内置通道（共享密钥认证），
+       * 点「连接」即连：开弹窗、直接建会话，走对端的同一套内置通道（同网口令认证），
        * 不填用户名、不填密码。
        */
       const connectSshPeer = useCallback(async (peer) => {
@@ -3564,10 +3532,7 @@ const markdownLabels = {
           ))
       }
 
-      const token = status?.token ?? ''
-      const masked = token === '' ? '' : `${token.slice(0, 6)}…${token.slice(-4)}`
-
-      /** 必填项：地址、端口、密钥（显示名可空）。 */
+      /** 必填项：地址、端口（显示名可空）；口令由网络派生，用户不用填。 */
       function peerFormIssues() {
         if (editing === null) return []
         const issues = []
@@ -3575,7 +3540,6 @@ const markdownLabels = {
         const port = String(editing.port ?? '').trim()
         if (port === '') issues.push('端口')
         else if (!/^\d{1,5}$/u.test(port) || Number(port) < 1 || Number(port) > 65535) issues.push('端口')
-        if (String(editing.token ?? '').trim() === '') issues.push('密钥')
         return issues
       }
 
@@ -4457,7 +4421,7 @@ const markdownLabels = {
         ? '还没有启用任何连接方式。先在上方启用「局域网」或「跨域网关」，节点才会出现在这里。'
         : mode === 'gateway'
           ? '还没有跨域节点。在上方「跨域网关」里粘贴对方的连接码即可接入。'
-          : `还没有${PEER_NOUN}。在另一台机器装上同一插件、拿到它的地址与密钥后添加。`
+          : `还没有${PEER_NOUN}。在另一台机器装上同一插件、进同一张网，再填它的地址。`
 
       /**
        * 「访问」标签：整块换成页面级左右分栏（和会话页同一套 `conversationPage` + `pageRow`）——
@@ -4493,7 +4457,7 @@ const markdownLabels = {
             h('h3', { style: styles.title }, PEER_NOUN),
             h('div', { style: { flex: 1 } }),
             mode === 'lan'
-              ? h('button', { style: styles.primary, onClick: () => setEditing({ name: '', host: '', port: '', token: '' }) }, '添加')
+              ? h('button', { style: styles.primary, onClick: () => setEditing({ name: '', host: '', port: '' }) }, '添加')
               : null,
             h('button', {
               style: busy === 'peers' ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
@@ -4584,12 +4548,11 @@ const markdownLabels = {
                           void loadSessions(peer.id)
                         },
                       }, '观看'),
-                      peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ ...peer, token: peer.token }) }, '编辑'),
+                      peer.via === 'gateway' ? null : h('button', { style: styles.tableAction, onClick: () => setEditing({ name: peer.name, id: peer.id, host: peer.host, port: peer.port }) }, '编辑'),
                     ),
                   ),
                 ))),
               ),
-        tokenResetAsk ? renderTokenResetDialog() : null,
         sshDialog === null ? null : renderSshDialog(),
         downloadCancelAsk === null ? null : renderDownloadCancelDialog(),
 
@@ -4608,7 +4571,6 @@ const markdownLabels = {
                 setEditing({ ...editing, port: value.replace(/[^\d]/gu, '') })
               }, { width: 100, required: true, invalid: peerFormError !== '' && peerIssues.includes('端口'), placeholder: '33938' }),
             ),
-            field('密钥', editing.token, (value) => { setPeerFormError(''); setEditing({ ...editing, token: value }) }, { width: '100%', mono: true, required: true, invalid: peerFormError !== '' && peerIssues.includes('密钥') }),
             h('div', { style: styles.row },
               h('button', {
                 style: styles.primary,
@@ -4622,13 +4584,12 @@ const markdownLabels = {
                     name: String(editing.name ?? '').trim(),
                     host: String(editing.host).trim(),
                     port: Number(editing.port),
-                    token: String(editing.token).trim(),
                   })
                 },
               }, '保存'),
               h('button', { style: styles.button, onClick: () => { setEditing(null); setPeerFormError('') } }, '取消'),
               h('span', { style: peerFormError === '' ? styles.muted : styles.error }, peerFormError === ''
-                ? `显示名可留空；地址可直接粘贴 ip:端口；端口与密钥取自${PEER_NOUN}「远程端互联」页面。`
+                ? `显示名可留空；地址可直接粘贴 ip:端口；端口与地址取自${PEER_NOUN}「远程端互联」页面。`
                 : peerFormError),
             ),
           ),
@@ -4679,24 +4640,6 @@ const markdownLabels = {
             if (Math.abs(clamped - iconHint.left) > 0.5) element.style.left = `${clamped}px`
           },
         }, h('span', null, iconHint.label))
-      }
-
-      /** 重置共享密钥的确认框：重置即刻换新密钥，已登记本机的他端会连不上。 */
-      function renderTokenResetDialog() {
-        const close = () => setTokenResetAsk(false)
-        return dialogShell(close, 'min(380px, 100%)',
-          dialogHead(h('span', { style: styles.permWarn }, warningIcon(18)), '重置共享密钥？', close),
-          h('div', { style: styles.permDialogBody },
-            h('p', { style: { margin: 0 } },
-              `重置会立刻换成新的密钥，正在使用的旧密钥随即失效；已经用旧密钥登记过本机的${PEER_NOUN}需要重新填新密钥才能连上。本机对${PEER_NOUN}的记录不受影响。`),
-          ),
-          h('div', { style: styles.permDialogFooter },
-            h('button', { style: styles.permCancel, onClick: close }, '取消'),
-            h('button', {
-              style: { ...styles.darkButton, background: 'var(--dsw-alias-state-error-primary, #c0392b)' },
-              onClick: () => { close(); void resetToken() },
-            }, '重置'),
-          ))
       }
 
       /** 删除他端的确认框：不可逆，先讲清只删本机记录、对端不受影响。 */
@@ -4898,7 +4841,7 @@ const markdownLabels = {
                   style: busyHere ? { ...styles.tableAction, cursor: 'default', opacity: 0.7 } : styles.tableAction,
                   disabled: busyHere,
                   title: '退出当前网络并新建一张网',
-                  onClick: () => ask('重置跨域网关？', `退出当前的 ${gateway?.networkName === '' ? '' : gateway.networkName}，并生成新的网络名与密钥：已发出的连接码全部作废，网内其它节点立刻看不到你。`, '重置', () => gatewayAction('gateway/reset', {}, '重置')),
+                  onClick: () => ask('重置跨域网关？', `退出当前的 ${gateway?.networkName === '' ? '' : gateway.networkName}，并换一套新的网络名与连接码：旧的连接码全部作废，网内其它节点立刻看不到你。`, '重置', () => gatewayAction('gateway/reset', {}, '重置')),
                 }, '重置'),
                 h('button', {
                   style: busyHere ? { ...styles.tableAction, cursor: 'default', opacity: 0.7 } : styles.tableAction,
@@ -5141,7 +5084,6 @@ const markdownLabels = {
         const local = sshLocal ?? {}
         const running = local.running === true
         const enabled = local.enabled === true
-        const resettingHere = busy === 'token'
         const port = local.port > 0 ? local.port : 36400
         const switching = sshBusy === 'enable' || sshBusy === 'disable'
         const access = SSH_ACCESS_OPTIONS.some((option) => option.id === local.access) ? local.access : 'workspace'
@@ -5185,23 +5127,6 @@ const markdownLabels = {
           enabled && !running && typeof local.error === 'string' && local.error !== ''
             ? h('div', { style: { ...styles.gatewayHint, color: '#c0392b' } }, local.error)
             : null,
-          // 密钥是插件自己的口令，跟用哪种连接方式无关：一直摆在这里，局域网还是跨域网关都能读到。
-          h('div', { style: { ...styles.row, alignItems: 'flex-start' } },
-            h('span', { style: styles.muted }, '共享密钥'),
-            h('span', { style: { ...styles.mono, wordBreak: 'break-all', flex: 1, minWidth: 0 } }, tokenVisible ? token : masked),
-            h('button', { style: styles.button, onClick: () => setTokenVisible((value) => !value) }, tokenVisible ? '隐藏' : '显示'),
-            h('button', {
-              style: tokenCopied ? styles.buttonCopied : styles.button,
-              onClick: () => void copyToken(),
-            }, tokenCopied
-              ? h('span', { key: 'copied', style: styles.buttonBusy }, checkGlyph(12), '已复制')
-              : h('span', { key: 'copy', style: styles.buttonBusy }, '复制')),
-            h('button', {
-              style: resettingHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
-              disabled: resettingHere,
-              onClick: () => setTokenResetAsk(true),
-            }, resettingHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '重置中…') : '重置'),
-          ),
           h('div', { style: styles.row },
             h('span', { style: styles.muted }, '权限'),
             h('span', { style: styles.tableActions },
@@ -5213,7 +5138,7 @@ const markdownLabels = {
                   disabled: sshBusy === 'access',
                   onClick: () => {
                     if (option.id === 'full' && !active) {
-                      ask('启用完全权限？', '完全权限下，任何拿到本机密钥的人都能读写整台机器上的文件，不再限制在默认工作区。', '启用完全权限', () => setSshAccess('full'))
+                      ask('启用完全权限？', '完全权限下，任何能进这张网的人都能读写整台机器上的文件，不再限制在默认工作区。', '启用完全权限', () => setSshAccess('full'))
                       return
                     }
                     void setSshAccess(option.id)
@@ -8952,7 +8877,7 @@ const markdownLabels = {
               h('div', { style: styles.row },
                 h('span', { style: styles.buttonBusy }, spinnerGlyph(14), '正在连接…'),
               ),
-              h('div', { style: styles.gatewayHint }, '走对端的「远程访问」，用两端共享的密钥认证：不用输用户名，也不用输密码。'),
+              h('div', { style: styles.gatewayHint }, '走对端的「远程访问」，同网即可，不用输用户名，也不用输密码。'),
             )
           : connected
           ? h('div', { style: styles.permDialogBody },

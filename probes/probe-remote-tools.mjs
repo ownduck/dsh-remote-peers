@@ -248,18 +248,18 @@ check('同步实例按 home 清残留', host.includes('async function killSyncSt
   && host.includes('await killSyncStrays()')
   && host.includes("$_.CommandLine -like '*--home="))
 
-// 密钥是插件口令，跨域网关下同样要用；只挂在「局域网」卡里会让人以为它属于局域网。
-check('密钥与连接方式无关', client.includes("'共享密钥'")
-  && client.includes('局域网里的其它机器才能接入')
-  && !client.includes('局域网里的其它机器才能用下面的地址与密钥接入'))
-
-// 密钥靠配对自愈：入网凭据（网络密钥）签名互换，重置网络/重装/换机器都不用人工抄密钥。
-check('加入即配对：密钥互换自愈', host.includes("'/remote-peers/pair'")
-  && host.includes('async function handlePair(req, res)')
-  && host.includes('async function pairWithPeer(peerEntry)')
-  && host.includes('void healPairing(')
-  && host.includes('const learnedTokens = new Map'))
-// 网关节点不再拿本机密钥当对方的：猜错了就再也对不上。
-check('网关节点密钥不猜', host.includes('token: String(learnedTokens.get(`gateway-${node.vip}`) ?? \'\')'))
+// 口令不是插件自己造的东西：它由网络密钥派生，界面上一处都不出现，用户只需要管连接码。
+check('口令由网络密钥派生', host.includes('const peerKey = () => (gateway.network.secret === \'\' ? \'\' : gatewayTokenOf(gateway.network.secret))')
+  && host.includes('peerKeyMatches(req.headers, peerKey())')
+  && !host.includes('ensureToken')
+  && !host.includes('token/reset'))
+check('界面不再有共享密钥', !client.includes('共享密钥')
+  && !client.includes('token/reset')
+  && !client.includes("field('密钥'"))
+// 没入网就没有口令：端口一律不开，局域网也必须先入网。
+check('没有网络就不监听', host.includes("if (activePeerKey === '') {")
+  && host.includes('if (peerKey() === \'\') throw new Error(\'还没入网'))
+// 老版本生成的密钥文件不再读，留着只会让人以为还要管它。
+check('老密钥文件直接清掉', host.includes('function dropLegacyToken') && host.includes('dropLegacyToken(stateDir)'))
 
 finish()

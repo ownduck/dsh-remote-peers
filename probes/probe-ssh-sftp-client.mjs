@@ -16,6 +16,10 @@ mkdirSync(dirB, { recursive: true })
 mkdirSync(join(workB, 'sub'), { recursive: true })
 writeFileSync(join(dirA, 'modes.json'), `${JSON.stringify({ active: 'lan' })}\n`)
 writeFileSync(join(dirB, 'modes.json'), `${JSON.stringify({ active: 'lan' })}\n`)
+// 两端在同一张网里：口令由网络密钥派生，两边各自算得出同一把，不需要交换。
+const network = JSON.stringify({ enabled: false, role: 'host', network: { name: 'dsh-remote-sftpprobe', secret: 'sftpprobe-secret-0123456789' }, vip: '10.126.126.20' })
+writeFileSync(join(dirA, 'gateway.json'), network)
+writeFileSync(join(dirB, 'gateway.json'), network)
 writeFileSync(join(workB, 'readme.txt'), 'hello sftp client')
 writeFileSync(join(workB, 'sub', 'note.txt'), 'nested')
 writeFileSync(join(workB, 'blob.bin'), Buffer.alloc(320 * 1024, 7))
@@ -57,7 +61,7 @@ await ok(b, 'lan/enable')
 await ok(a, 'lan/enable')
 await ok(b, 'ssh/enable')
 
-const saved = await ok(a, 'peers/upsert', { name: 'node-b', host: '127.0.0.1', port: 35791, token: readFileSync(join(dirB, 'token'), 'utf8').trim() })
+const saved = await ok(a, 'peers/upsert', { name: 'node-b', host: '127.0.0.1', port: 35791 })
 
 // 一键检测要按四步跑完（对端开关 → 命令通道 → 文件通道 → 目录读取），并且真的摸到目录。
 const probe = await ok(a, 'ssh/peerProbe', { id: saved.saved })
