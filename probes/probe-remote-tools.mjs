@@ -253,4 +253,13 @@ check('密钥与连接方式无关', client.includes("'共享密钥'")
   && client.includes('局域网里的其它机器才能接入')
   && !client.includes('局域网里的其它机器才能用下面的地址与密钥接入'))
 
+// 密钥靠配对自愈：入网凭据（网络密钥）签名互换，重置网络/重装/换机器都不用人工抄密钥。
+check('加入即配对：密钥互换自愈', host.includes("'/remote-peers/pair'")
+  && host.includes('async function handlePair(req, res)')
+  && host.includes('async function pairWithPeer(peerEntry)')
+  && host.includes('void healPairing(')
+  && host.includes('const learnedTokens = new Map'))
+// 网关节点不再拿本机密钥当对方的：猜错了就再也对不上。
+check('网关节点密钥不猜', host.includes('token: String(learnedTokens.get(`gateway-${node.vip}`) ?? \'\')'))
+
 finish()

@@ -412,6 +412,20 @@ export function apply(ctx, config = {}) {
    */
   const peerNotes = new Map(peers.map((item) => [item.id, typeof item.note === 'string' ? item.note : '']))
 
+  /**
+   * 各节点的插件密钥：只存「对方亲口说出来的那份」，不再拿本机密钥去猜。
+   * 网关节点每 3 秒重建名单，这份表独立存盘，重建和重启都不会把它冲掉。
+   */
+  const pairingFile = join(settings.stateDir, 'pairing.json')
+  const learnedTokens = new Map(Object.entries(readPairingTokens(pairingFile)).map(([id, value]) => [id, String(value)]))
+  const saveLearnedTokens = () => writePairingTokens(pairingFile, Object.fromEntries(learnedTokens))
+  // 首次启动拿现有名单当种子：老版本留下的密钥虽然可能是猜的，也先用着，
+  // 等配对通了再被真值覆盖，免得升级瞬间把本来能用的连接断掉。
+  for (const item of peers) {
+    if (item.via === 'gateway' && item.token !== '' && !learnedTokens.has(item.id)) learnedTokens.set(item.id, item.token)
+  }
+  saveLearnedTokens()
+
   /** 固定到左栏的节点 id：用户收藏哪几个，左栏就只列哪几个。 */
   const pinnedFile = join(settings.stateDir, 'pinned.json')
   let pinned = readPinned(pinnedFile)
@@ -1556,7 +1570,6 @@ export function apply(ctx, config = {}) {
       if (forwardedVips.has(node.vip)) continue
       if (await addForwardRule(forwardPortOf(node.vip), node.vip, gatewayPortOf(node.vip))) forwardedVips.add(node.vip)
     }
-    const token = effectiveToken()
     // 备注是本地记录，内核表里没有：从独立的备注表取，不再从 `peers` 现读——同步与写备注并发时会互相覆盖。
     const built = nodes.map((node) => ({
       id: `gateway-${node.vip}`,
@@ -1564,7 +1577,8 @@ export function apply(ctx, config = {}) {
       note: peerNotes.get(`gateway-${node.vip}`) ?? '',
       host: '127.0.0.1',
       port: forwardPortOf(node.vip),
-      token,
+      // 密钥只认同名节点配对换回来的那份；没有就是空，下一轮自愈会去配。
+      token: String(learnedTokens.get(`gateway-${node.vip}`) ?? ''),
       via: 'gateway',
       gateway: { vip: node.vip, port: gatewayPortOf(node.vip) },
     }))
@@ -1581,6 +1595,87 @@ export function apply(ctx, config = {}) {
     void startCore().catch((error) => { gatewayPhase = 'error'; gatewayError = String(error?.message ?? error) })
   }
 
+  /** 配对签名：用网络密钥算 MAC，证明「我在这张网里」；两边密钥各不相同也能对齐。 */
+  const pairSignature = (secret, id, token) => createHmac('sha256', secret).update(`${id}|${token}`).digest('base64url')
+
+  /** 签名比对：长度不同直接否掉，相等再走恒时比较。 */
+  const signatureMatches = (left, right) => left.length === right.length
+    && timingSafeEqual(Buffer.from(left), Buffer.from(right))
+
+  /**
+   * 配对端点：对方带着自己的身份、密钥和签名进来，验签通过就把它的密钥记下来，
+   * 再把本机的密钥同样签回去。密钥不需要一致，这正是重置网络 / 重装后能自愈的原因。
+   * @param req - 请求
+   * @param res - 响应
+   */
+  async function handlePair(req, res) {
+    const reply = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(body))
+    }
+    const secret = String(gateway.network.secret ?? '')
+    if (secret === '') return reply(409, { reason: '本机还没入网' })
+    let payload
+    try { payload = JSON.parse((await readBody(req)).toString('utf8')) } catch { return reply(400, { reason: '请求体不是 JSON' }) }
+    const id = String(payload?.id ?? '')
+    const token = String(payload?.token ?? '')
+    const sig = String(payload?.sig ?? '')
+    if (id === '' || token === '' || sig === '') return reply(400, { reason: '缺 id / token / sig' })
+    if (!signatureMatches(pairSignature(secret, id, token), sig)) return reply(403, { reason: '签名对不上' })
+    learnedTokens.set(id, token)
+    saveLearnedTokens()
+    mark(`pair in ${id}`)
+    const own = effectiveToken()
+    return reply(200, { id: state.instanceId, name: hostname(), token: own, sig: pairSignature(secret, state.instanceId, own) })
+  }
+
+  /**
+   * 主动向一个网关节点配对：把本机密钥签过去，换回对方的密钥。
+   * 失败只是没换成，不抛错——下一轮再试，界面不用知道这回事。
+   * @param peerEntry - 节点记录
+   * @returns 换到了就是 true
+   */
+  async function pairWithPeer(peerEntry) {
+    const secret = String(gateway.network.secret ?? '')
+    if (secret === '') return false
+    const own = effectiveToken()
+    try {
+      const response = await fetch(`http://${peerEntry.host}:${peerEntry.port}/remote-peers/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: state.instanceId, name: hostname(), token: own, sig: pairSignature(secret, state.instanceId, own) }),
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) return false
+      const answer = await response.json()
+      const peerId = String(answer?.id ?? '')
+      const peerToken = String(answer?.token ?? '')
+      if (peerId === '' || peerToken === '') return false
+      if (!signatureMatches(pairSignature(secret, peerId, peerToken), String(answer?.sig ?? ''))) return false
+      learnedTokens.set(peerEntry.id, peerToken)
+      saveLearnedTokens()
+      return true
+    } catch {
+      // 对端没起来、路由还没通：下一轮再来。
+      return false
+    }
+  }
+
+  /**
+   * 网关节点还缺密钥（或对方换了密钥）就自己配一次。
+   * 名单每 3 秒重建，这里只补空；`force` 时全部重配，用来兜住「对方单方面换了密钥」。
+   * @param force - true 表示不看本地记录，全部重配一遍
+   */
+  async function healPairing(force = false) {
+    for (const peerEntry of peers.filter((item) => item.via === 'gateway')) {
+      if (!force && peerEntry.token !== '') continue
+      if (await pairWithPeer(peerEntry)) peerEntry.token = String(learnedTokens.get(peerEntry.id) ?? '')
+    }
+  }
+
+  /** 自愈节拍：空密钥每轮都补，全量重配每分钟一次（对方换密钥后最多一分钟自己回来）。 */
+  let healTicks = 0
+
   /** 每 3 秒读一次内核 peer 表：节点进出、对方重启都会自己对齐，不必手动刷新，也不互相发消息。 */
   try {
     ctx.effect(() => {
@@ -1588,8 +1683,11 @@ export function apply(ctx, config = {}) {
         // 端口重启失败就补一次：节点靠约定端口互连，自己静默掉线没人能发现。
         if (activeMode !== '' && !server.listening) startListener()
         void syncGatewayNodes()
+        healTicks += 1
+        void healPairing(healTicks % 20 === 0)
       }, 3000)
       void syncGatewayNodes()
+      void healPairing()
       return () => clearInterval(timer)
     }, 'remote-peers: gateway nodes')
   } catch (error) {
@@ -6489,6 +6587,11 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       req.destroy()
       return
     }
+    if (url.pathname === '/remote-peers/pair' && method === 'POST') {
+      await handlePair(req, res)
+      return
+    }
+
     if (!tokenMatches(req.headers, effectiveToken())) {
       res.writeHead(401, {
         'content-type': 'text/plain; charset=utf-8',
@@ -6986,6 +7089,17 @@ function readPeers(file) {
 }
 
 function writePeers(file, peers) {
+  writeFileSync(file, `${JSON.stringify({ peers }, null, 2)}\n`)
+}
+
+/** 配对学到的密钥表：`{ peers: { <节点 id>: <密钥> } }`；文件没有就是空表。 */
+function readPairingTokens(file) {
+  if (!existsSync(file)) return {}
+  const parsed = safeParse(readFileSync(file, 'utf8'))
+  return parsed?.peers !== null && typeof parsed?.peers === 'object' ? parsed.peers : {}
+}
+
+function writePairingTokens(file, peers) {
   writeFileSync(file, `${JSON.stringify({ peers }, null, 2)}\n`)
 }
 
