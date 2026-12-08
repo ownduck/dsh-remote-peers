@@ -5957,17 +5957,11 @@ const markdownLabels = {
           rows: draft.rows.map((row, at) => (at === index ? { ...row, ...patch } : row)),
         }))
         const close = () => { if (relayBusy === '') { setRelayOpen(false); setRelayError('') } }
-        const option = (kind, label, hint) => h('label', { style: styles.relayOption },
-          h('input', {
-            type: 'radio',
-            name: 'relay-kind',
-            checked: relayDraft.kind === kind,
-            onChange: () => draftOf({ kind }),
-          }),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-            h('span', { style: styles.relayOptionLabel }, label),
-            h('span', { style: styles.gatewayHint }, hint),
-          ))
+        const tab = (kind, label) => h('button', {
+          type: 'button',
+          style: relayDraft.kind === kind ? styles.peerTabOn : styles.peerTabOff,
+          onClick: () => { setRelayError(''); draftOf({ kind }) },
+        }, label)
         return h('div', { key: 'relay', style: styles.permDialogOverlay, onClick: close },
           h('div', {
             role: 'dialog',
@@ -5978,8 +5972,7 @@ const markdownLabels = {
           },
           h('div', { style: styles.permDialogHead }, '中继节点'),
           h('div', { style: { ...styles.permDialogBody, gap: 12 } },
-            option('public', '公共中继', '用现成的公共中继，什么都不用配。'),
-            option('custom', '自建中继', '用自己的一台中继，地址和端口自己填。'),
+            h('div', { style: styles.peerTabs }, tab('public', '公共中继'), tab('custom', '自建中继')),
             custom
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
                   rows.map((row, index) => h('div', { key: `relay-row-${index}`, style: styles.relayRow },
@@ -6018,7 +6011,7 @@ const markdownLabels = {
                     style: styles.button,
                     onClick: () => draftOf({ rows: [...rows, { proto: 'tcp', host: '', port: String(RELAY_PORT) }] }),
                   }, '添加地址'),
-                  h('span', { style: styles.gatewayHint }, '同一个端口同时用于 tcp、udp、ws，一个地址就够。'),
+                  h('span', { style: styles.gatewayHint }, '一个端口就够：tcp、udp、ws 都走它。'),
                 ),
                 h('div', { style: styles.row },
                   h('button', {
@@ -6044,9 +6037,9 @@ const markdownLabels = {
                 onChange: (event) => { setRelayError(''); draftOf({ prefix: event.target.value }) },
               }),
             ),
-            h('div', { style: styles.gatewayHint }, `新网叫「${relayDraft.prefix.trim()}」+ 8 位随机；自建中继的放行白名单按「${relayDraft.prefix.trim()}*」生成。已建好的网名不变。`),
+            h('div', { style: styles.gatewayHint }, `新网名 = 「${relayDraft.prefix.trim()}」+ 随机后缀，已建好的网不变。`),
             gateway?.enabled === true && (gateway?.networkName ?? '') !== '' && !String(gateway.networkName).startsWith(relayDraft.prefix.trim())
-              ? h('div', { style: styles.gatewayHint }, `当前网名「${gateway.networkName}」不在这条前缀下，自建中继会拒绝转发；点卡片上的「重置」换网后才用新前缀。`)
+              ? h('div', { style: styles.gatewayHint }, `当前网名「${gateway.networkName}」不在这条前缀下，点「重置」换网后生效。`)
               : null,
             relayError === '' ? null : h('div', { style: styles.error }, relayError)),
           h('div', { style: styles.permDialogFooter },
