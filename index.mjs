@@ -74,6 +74,30 @@ const GATEWAY = Object.freeze({
 })
 
 /**
+ * 本插件的端类型：写进内核主机名（`名字@desktop`），也决定面板上这一列的用词。
+ * 本插件只跑在桌面上，所以这里恒为 desktop；手机端的壳 app 按同一约定自报 `@mobile`。
+ */
+const NODE_KIND = 'desktop'
+
+/** 内核主机名里认得出来的端类型标记。没有标记、或标记不认识的，一律当「未知」。 */
+const NODE_KINDS = ['desktop', 'mobile']
+
+/**
+ * 拆开内核主机名里的端类型标记：`WUXIAO@desktop` → 名字 WUXIAO、类型 desktop。
+ * 只按最后一个 `@` 切，机器名里本来就带 `@` 也不会被误拆；没有标记就原样当名字。
+ * @param raw - 内核 peer 表里的 `hostname` 列
+ * @returns 显示用的名字与端类型（`desktop` / `mobile` / `unknown`）
+ */
+export function splitNodeLabel(raw) {
+  const text = String(raw ?? '').trim()
+  const at = text.lastIndexOf('@')
+  if (at <= 0) return { name: text, kind: 'unknown' }
+  const kind = text.slice(at + 1).trim().toLowerCase()
+  if (!NODE_KINDS.includes(kind)) return { name: text, kind: 'unknown' }
+  return { name: text.slice(0, at).trim(), kind }
+}
+
+/**
  * 虚拟地址末段：整张段位表的索引。`.166` → 166。
  * 地址不合法就报错而不是默认成 0——悄悄变成 0 就是一次静默漂移。
  * @param vip - 虚拟地址，可带掩码（`10.126.126.166/24`）
@@ -1052,6 +1076,9 @@ export function apply(ctx, config = {}) {
       '-i', gateway.vip,
       '--network-name', gateway.network.name,
       '--network-secret', gateway.network.secret,
+      // 主机名带上端类型标记（`名字@desktop`）：内核把它随成员公告带给全网，
+      // 别的端不用额外发请求就能读出这是什么端。本插件自己永远是桌面端。
+      '--hostname', `${hostname()}@${NODE_KIND}`,
       '-l', String(gateway.listenPort),
       '--rpc-portal', `127.0.0.1:${gateway.rpcPort}`,
     ]
@@ -1304,7 +1331,7 @@ export function apply(ctx, config = {}) {
     const rows = await peerRows()
     const online = rows
       .filter((row) => String(row.cost ?? '').toLowerCase() !== 'local' && String(row.ipv4 ?? '').trim() !== '')
-      .map((row) => ({ vip: String(row.ipv4 ?? '').trim().split('/')[0], host: String(row.hostname ?? ''), latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
+      .map((row) => ({ vip: String(row.ipv4 ?? '').trim().split('/')[0], host: splitNodeLabel(row.hostname).name, latency: String(row['lat(ms)'] ?? ''), tunnel: String(row.tunnel ?? '') }))
     return {
       enabled: gateway.enabled,
       active: activeMode === 'gateway',
@@ -1549,7 +1576,9 @@ export function apply(ctx, config = {}) {
       const vip = String(row.ipv4 ?? '').trim().split('/')[0]
       // 没有虚拟地址的是中转服务器；等于本机地址的是自己；手动删掉的先不加回来。
       if (vip === '' || vip === gateway.vip || hiddenVips.has(vip)) continue
-      nodes.push({ vip, name: String(row.hostname ?? '').trim() || vip })
+      // 名字与端类型都来自内核主机名：@ 后面那一段是类型标记，前面才是机器名。
+      const label = splitNodeLabel(row.hostname)
+      nodes.push({ vip, name: label.name || vip, kind: label.kind })
     }
     for (const node of nodes) {
       if (forwardedVips.has(node.vip)) continue
@@ -1559,6 +1588,8 @@ export function apply(ctx, config = {}) {
     const built = nodes.map((node) => ({
       id: `gateway-${node.vip}`,
       name: node.name,
+      /** 端类型：桌面端 / 手机端，认不出来就是 unknown。 */
+      kind: node.kind,
       note: peerNotes.get(`gateway-${node.vip}`) ?? '',
       host: '127.0.0.1',
       port: forwardPortOf(node.vip),

@@ -511,6 +511,20 @@ const markdownLabels = {
       return note === '' ? name : `${note}(${name})`
     }
 
+    /** 端类型的用词：桌面端 / 手机端；对端没报到标记就是未知。 */
+    const NODE_KIND_WORDS = { desktop: '桌面端', mobile: '手机端', unknown: '未知' }
+
+    /**
+     * 端类型词。类型是宿主按内核主机名拆出来的（`名字@desktop`），
+     * 这里只负责换成中文，认不出来就说未知，不猜。
+     * @param peer - 当前端
+     * @returns 显示串
+     */
+    function peerKindWord(peer) {
+      const kind = peer?.kind
+      return NODE_KIND_WORDS[kind] ?? NODE_KIND_WORDS.unknown
+    }
+
     /**
      * 端切换浮层的共享状态：footer 的按钮开、`shell.overlay` 里的浮层画。
      * 两者分属不同插槽，只能靠这条模块级通道；`anchor` 是按钮的视口矩形。
@@ -718,6 +732,12 @@ const markdownLabels = {
       if (mode !== 'gateway') return []
       return (peers ?? []).filter((peer) => peerModeOf(peer) === 'gateway')
     }
+
+    /**
+     * 能不能进这个端。手机端暂时进不了（没有会话、没有文件面板可开）：
+     * 左栏入口与底部切换器都不列它，节点表里照样留一行，好让人看见类型。
+     */
+    const canEnterPeer = (peer) => peer?.kind !== 'mobile'
 
     /** 会话框里的节点叫法：只有一种连接方式，不再分跨域与局域网。 */
     const peerModeLabelOf = () => '跨域节点'
@@ -3775,7 +3795,7 @@ const markdownLabels = {
                 const turningOn = !master
                 ask(
                   turningOn ? '启用远程同步？' : '停用远程同步？',
-                  turningOn ? '启动本机的同步，按已有记录继续。' : '只停本机，已同步的文件留在各自目录里。',
+                  turningOn ? '启动本机的同步，如已有记录会继续同步。' : '只停本机，已同步的文件留在各自目录里。',
                   turningOn ? '启用' : '停用',
                   () => void syncAct('master', () => call('sync/enable', { on: turningOn })),
                 )
@@ -4419,6 +4439,7 @@ const markdownLabels = {
                 h('thead', null, h('tr', null,
                   h('th', { style: styles.th }, '名称'),
                   h('th', { style: styles.th }, '备注'),
+                  h('th', { style: styles.th }, '类型'),
                   h('th', { style: styles.th }, '地址'),
                   h('th', { style: styles.th }, '状态'),
                   h('th', { style: styles.th }, '远程访问'),
@@ -4447,6 +4468,10 @@ const markdownLabels = {
                         },
                       }, renameGlyph(13))),
                   ),
+                  h('td', { style: { ...styles.td, whiteSpace: 'nowrap' } },
+                    peerKindWord(peer) === NODE_KIND_WORDS.unknown
+                      ? h('span', { style: styles.muted }, '未知')
+                      : peerKindWord(peer)),
                   h('td', { style: { ...styles.td, ...styles.mono, overflowWrap: 'anywhere' } }, peerEndpointTextOf(peer)),
                   h('td', { style: { ...styles.td, ...styles.statusCell } },
                     h('div', { style: styles.cellActions },
@@ -4464,7 +4489,7 @@ const markdownLabels = {
                   h('td', { style: styles.td }, sshPeerCell(peer)),
                   h('td', { style: styles.td },
                     h('div', { style: styles.tableActions },
-                      pin === undefined ? null : h('button', {
+                      pin === undefined || canEnterPeer(peer) === false ? null : h('button', {
                         style: pinnedPeerIds.has(peer.id) ? styles.pinActionOn : styles.pinAction,
                         title: pinnedPeerIds.has(peer.id) ? '已固定到左栏，点击取消' : '固定到左栏',
                         onClick: () => void pin.set(peer.id, !pinnedPeerIds.has(peer.id))
@@ -11089,11 +11114,24 @@ const markdownLabels = {
       layoutGetter = () => ctx.get('layout') ?? null
       layoutPort = layoutGetter()
       /**
-       * 本机系统的目录选择器：桌面宿主自带原生选择器（`remote.directoryPicker.pick`），
+       * 本机系统的目录选择器。两条来源，优先桌面桥：
+       *
+       * 1. `window.__DSH_DIRECTORY_PICKER__.pick()`——桌面端 preload 暴露的通道，
+       *    主进程用 `dialog.showOpenDialog(window, …)` 弹出真正以主窗口为属主的
+       *    系统选择窗：弹前先还原/前置主窗口，所以不会跑到后面、不会落在屏幕左上角，
+       *    并且同一窗口的重复调用复用同一个 Promise（连点两下也只出一个窗）。
+       * 2. `remote.directoryPicker.pick`——网页/浏览器部署没有桌面桥时的 Host
+       *    选择器；它是不带属主窗口的独立进程弹窗，位置和层级不受我们控制。
+       *
        * 拿不到就说一声，不退回自绘面板（自绘只给对端用）。
        * @returns 选中的绝对路径；取消或不可用时为空串
        */
       async function pickLocalDirectory() {
+        const desktopPicker = globalThis.__DSH_DIRECTORY_PICKER__
+        if (typeof desktopPicker?.pick === 'function') {
+          const picked = await desktopPicker.pick()
+          return typeof picked === 'string' ? picked : ''
+        }
         const picker = ctx.get('remote.directoryPicker')
         if (picker === undefined || typeof picker?.pick !== 'function') throw new Error('当前环境没有系统目录选择器，直接填绝对路径')
         // 这条 RPC 回的是 RemoteResult：取消时 `{ ok: true, value: null }`。
@@ -11301,12 +11339,14 @@ const markdownLabels = {
       const syncPeers = (peers, mode) => {
         latestPeers = Array.isArray(peers) ? peers : []
         latestMode = mode === 'gateway' ? 'gateway' : ''
-        /** 切换器要的是「当前隧道下的全部端」，与左栏是否 pin 过无关。 */
-        publishCatalog(peersForMode(latestPeers, latestMode), latestMode)
+        /** 切换器要的是「当前隧道下能进的端」，与左栏是否 pin 过无关；手机端暂时不列。 */
+        publishCatalog(peersForMode(latestPeers, latestMode).filter(canEnterPeer), latestMode)
         if (!slotsReady) return
         const all = peersForMode(latestPeers, latestMode)
-        const pinnedIds = new Set(all.filter((peer) => pinStore.ids.has(peer.id)).map((peer) => String(peer.id)))
-        const liveIds = new Set(all.map((peer) => String(peer.id)))
+        /** 左栏入口与主面板只给能进的端：手机端连已有入口一起撤掉。 */
+        const enterable = all.filter(canEnterPeer)
+        const pinnedIds = new Set(enterable.filter((peer) => pinStore.ids.has(peer.id)).map((peer) => String(peer.id)))
+        const liveIds = new Set(enterable.map((peer) => String(peer.id)))
         for (const [id, entry] of [...entries]) {
           /** 隧道关了或端没了：主面板与左栏行一起撤。 */
           if (liveIds.has(id) === false) {
@@ -11321,10 +11361,10 @@ const markdownLabels = {
             entry.panel = null
           }
         }
-        all.forEach((peer, index) => {
+        enterable.forEach((peer, index) => {
           const key = panelKeyOf(peer.id)
           const id = String(peer.id)
-          /** 「远程端」占 base、「本机端」占 base+1，各端从 base+2 起，三块紧挨着。 */
+          /** 「远程端」占 base、「本机端」占 base+1，能进的端从 base+2 起，三块紧挨着。 */
           const order = PANEL_ORDER_BASE + 2 + index
           const existing = entries.get(peer.id)
           if (existing !== undefined) {

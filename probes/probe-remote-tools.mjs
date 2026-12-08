@@ -151,6 +151,16 @@ check('对端目录用访问弹窗浏览', client.includes("call('ssh/sftpList'"
 check('添加同步是弹窗', client.includes('renderSyncFormDialog()') && client.includes("dialogHead(null, '添加同步'"))
 check('节点下拉用备注(机器名)', client.includes('peerHeaderLabel(peer)'))
 check('本机目录用系统目录选择器', client.includes("ctx.get('remote.directoryPicker')") && client.includes('pickDirectory: pickLocalDirectory'))
+// 桌面端优先走 preload 桥：弹的是以主窗口为属主的系统选择窗，不会跑到后面、连点复用同一个窗。
+check('本机目录优先用桌面桥的属主选择窗', client.includes('globalThis.__DSH_DIRECTORY_PICKER__') && client.includes('typeof desktopPicker?.pick === \'function\''))
+check('桌面桥只取字符串结果', client.includes("typeof picked === 'string' ? picked : ''"))
+// 端类型：内核主机名带标记（名字@desktop），面板只换词，名称与备注的优先级不动。
+check('内核主机名带端类型标记', host.includes("'--hostname', `${hostname()}@${NODE_KIND}`") && host.includes("const NODE_KIND = 'desktop'"))
+check('主机名按最后一个 @ 拆出类型', host.includes('export function splitNodeLabel') && host.includes('text.lastIndexOf(\'@\')'))
+check('节点表有类型列且用词是桌面端/手机端/未知', client.includes("h('th', { style: styles.th }, '类型')") && client.includes("const NODE_KIND_WORDS = { desktop: '桌面端', mobile: '手机端', unknown: '未知' }"))
+check('备注仍优先于机器名', client.includes("return note === '' ? name : `${note}(${name})`"))
+// 手机端暂时进不去：左栏入口、底部切换器、固定按钮都不给它，节点表里仍留一行看类型。
+check('手机端不能进：固定按钮与左栏/切换器都过滤', client.includes("const canEnterPeer = (peer) => peer?.kind !== 'mobile'") && client.includes('publishCatalog(peersForMode(latestPeers, latestMode).filter(canEnterPeer), latestMode)') && client.includes('enterable.forEach((peer, index) =>') && client.includes('pin === undefined || canEnterPeer(peer) === false ? null : h(\'button\', {'))
 check('对端选择器照 Windows 选择文件夹：导航组 + 根目录下拉 + 列名称/修改日期/类型', client.includes("navButton('上一级'") && client.includes("navButton('回到工作目录'") && client.includes('syncPicker.roots.map') && client.includes("h('span', null, '修改日期')") && client.includes("'文件夹：'"))
 check('对端选择器失败不改当前目录', client.includes('input: previous.path'))
 check('对端选择器也列出文件', client.includes('entry.directory === true ? folderGlyph(14) : fileGlyph(14)') && client.includes('这个目录是空的'))

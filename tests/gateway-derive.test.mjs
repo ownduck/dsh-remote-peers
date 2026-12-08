@@ -4,7 +4,28 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { forwardPortOf, gatewayPortOf, gatewayTokenOf, sshForwardPortOf, sshListenPortOf, syncForwardPortOf, syncPortOf, vipIndex } from '../index.mjs'
+import { forwardPortOf, gatewayPortOf, gatewayTokenOf, splitNodeLabel, sshForwardPortOf, sshListenPortOf, syncForwardPortOf, syncPortOf, vipIndex } from '../index.mjs'
+
+describe('splitNodeLabel', () => {
+  it('拆出名字与端类型，名字不含标记', () => {
+    assert.deepEqual(splitNodeLabel('WUXIAO@desktop'), { name: 'WUXIAO', kind: 'desktop' })
+    assert.deepEqual(splitNodeLabel('Pixel7@mobile'), { name: 'Pixel7', kind: 'mobile' })
+  })
+
+  it('没有标记就是未知，名字原样保留', () => {
+    assert.deepEqual(splitNodeLabel('DESKTOP-0R13E8Q'), { name: 'DESKTOP-0R13E8Q', kind: 'unknown' })
+    assert.deepEqual(splitNodeLabel(''), { name: '', kind: 'unknown' })
+  })
+
+  it('标记不认识也当未知，整串仍是名字', () => {
+    assert.deepEqual(splitNodeLabel('vm01@server'), { name: 'vm01@server', kind: 'unknown' })
+    assert.deepEqual(splitNodeLabel('box@'), { name: 'box@', kind: 'unknown' })
+  })
+
+  it('只按最后一个 @ 切，名字里本来带 @ 不会被误拆', () => {
+    assert.deepEqual(splitNodeLabel('user@host@mobile'), { name: 'user@host', kind: 'mobile' })
+  })
+})
 
 describe('vipIndex', () => {
   it('取末段十进制', () => {
