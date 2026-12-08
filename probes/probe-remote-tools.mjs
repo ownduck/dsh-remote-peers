@@ -262,7 +262,8 @@ check('没有网络就不监听', host.includes("if (activePeerKey === '') {")
 // 端口全部是约定值：不再顺移，也不再交给系统分配。
 check('端口不顺移', !host.includes('freePort') && !host.includes('listen(0)') && !host.includes('settings.listenPort'))
 check('九个端口都在同一张段位表里', ['portBase: 20000', 'sshListenBase: 20300', 'syncListenBase: 20600', 'forwardPortBase: 20900', 'sshPortBase: 21200', 'syncPortBase: 21500', 'guiPort: 21800', 'rpcPort: 21810', 'relayListenPort: 21820'].every((item) => host.includes(item)))
-check('打招呼带版本', host.includes('version: readOwnVersion()') && client.includes('版本不一致'))
+check('打招呼带版本', host.includes('version: readOwnVersion()'))
+check('不再按版本号判对方好不好', !client.includes('版本不一致'))
 check('局域网模式已删除', !host.includes("settleMode('lan')") && !host.includes("case 'lan/enable'") && !client.includes('lanAction'))
 // 老版本生成的密钥文件不再读，留着只会让人以为还要管它。
 check('老密钥文件直接清掉', host.includes('function dropLegacyToken') && host.includes('dropLegacyToken(stateDir)'))

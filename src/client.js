@@ -23,7 +23,7 @@ const ACCESS_CHANNELS = [
   { id: 'sftp', label: 'SFTP', hint: '文件浏览与上传下载', steps: ['sftp', 'sftp-hello'] },
 ]
 /** 通道状态的白话；颜色只有一种例外——异常标红，正常与「未知」都走中性灰。 */
-const CHANNEL_STATE_WORD = { on: '可用', failed: '异常', off: '未开启', unknown: '未检测' }
+const CHANNEL_STATE_WORD = { on: '可用', failed: '连不上', off: '未开启', unknown: '未检测' }
 const CHANNEL_ALARM_COLOR = '#c0392b'
 /** 自建中继的默认端口：同一个号上 tcp/udp/ws 都在监听，所以一个地址就够。 */
 const RELAY_PORT = 11010
@@ -4453,10 +4453,8 @@ const markdownLabels = {
                       ping[peer.id] === undefined
                         ? statePill('未检测', T.ter)
                         : ping[peer.id].ok
-                          ? (typeof ping[peer.id].version === 'string' && ping[peer.id].version !== '' && status?.version !== undefined && ping[peer.id].version !== status.version
-                            ? statePill('版本不一致', '#9a6700')
-                            : statePill('在线', '#1a7f37'))
-                          : statePill('不通', '#c0392b', ping[peer.id].reason),
+                          ? statePill('在线', '#1a7f37')
+                          : statePill('连不上', CHANNEL_ALARM_COLOR, plainHintOf(ping[peer.id].reason)),
                       h('button', {
                         style: busy === `ping:${peer.id}` ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,
                         disabled: busy === `ping:${peer.id}`,
@@ -4855,13 +4853,26 @@ const markdownLabels = {
       }
 
       /**
-       * 一条通道的胶囊：`SSH 可用`。正常只走中性灰，只有异常（检测没过 / 未开启）才标红。
-       * `withHint` 只在卡片上开：节点表一行两条密排，挂 title 会把表格撑出气泡，不挂。
+       * 把底层报错折成一句白话：去掉地址、端口、errno 这些用户看了也没法处理的东西，
+       * 只留「连不上 / 没有应答 / 对方拒绝 / 口令不对」这一类判断。
+       */
+      function plainHintOf(reason) {
+        const text = String(reason ?? '')
+        if (text === '') return '连不上对端'
+        if (/401|denied|没认出/u.test(text)) return '对端没认出本机：确认两台机器在同一个网里'
+        if (/refused|拒绝/u.test(text)) return '对方拒绝连接：对端服务没起来或被挡住'
+        if (/timeout|超时|abort/u.test(text)) return '对端没有应答'
+        return '连不上对端'
+      }
+
+      /**
+       * 一条通道的胶囊：`SSH 连不上`。正常只走中性灰，只有异常（检测没过 / 未开启）才标红。
+       * 悬停白话说清是哪一步断了，同样不提地址端口。
        */
       function channelPill(entry, withHint = false) {
         const word = CHANNEL_STATE_WORD[entry.state] ?? CHANNEL_STATE_WORD.unknown
         const alarm = entry.state === 'failed' || entry.state === 'off'
-        const hint = withHint && typeof entry.detail === 'string' && entry.detail !== '' ? entry.detail : undefined
+        const hint = withHint && alarm ? plainHintOf(entry.detail) : undefined
         return statePill(`${entry.label ?? entry.id} ${word}`, alarm ? CHANNEL_ALARM_COLOR : T.ter, hint)
       }
 
@@ -4902,7 +4913,7 @@ const markdownLabels = {
         const probing = busy === `ssh:${peer.id}`
         return h('div', { style: styles.cellActions },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
-            channelListOfPeer(peer).map((entry) => channelPill(entry)),
+            channelListOfPeer(peer).map((entry) => channelPill(entry, true)),
           ),
           h('button', {
             style: probing ? { ...styles.iconAction, cursor: 'default', opacity: 0.7 } : styles.iconAction,

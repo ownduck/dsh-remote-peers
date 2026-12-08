@@ -164,6 +164,8 @@ const exportsObject = captured.factory((name) => {
 
 let capturedMain = null
 let capturedPeerMain = null
+/** 第二轮的「远程访问」检测故意失败，用来验标红与白话悬停。 */
+let sshProbeFails = false
 /** 文件管理面板的权限档与目录内容：由测试用例切换，模拟对端改权限/换目录。 */
 const fm = { writable: true, access: 'workspace', path: '/', home: 'C:\\Users\\tester' }
 
@@ -203,6 +205,8 @@ const ctx = {
           call: async (_scope, endpoint, payload) => {
             rpcCalls.push(endpoint)
             if (endpoint === 'peers/list') return { ok: true, value: { peers } }
+            // 连通性检测故意失败：验「连不上」标红与白话悬停，标题里不带地址端口。
+            if (endpoint === 'peers/ping') return { ok: true, value: { ok: false, reason: 'connect ECONNREFUSED 127.0.0.1:20966' } }
             // 左栏行只在固定名单里才注册：固定这一个，才拿得到该端自己的 main 面板。
             if (endpoint === 'pin/list') return { ok: true, value: { pinned: ['peer-1'] } }
             if (endpoint === 'status') {
@@ -220,6 +224,19 @@ const ctx = {
               return { ok: true, value: { reachable: true, outdated: false, running: true, port: 36400 } }
             }
             if (endpoint === 'ssh/peerProbe') {
+              if (sshProbeFails) {
+                return { ok: true, value: {
+                  reachable: true,
+                  running: true,
+                  usable: false,
+                  port: 36400,
+                  reason: 'connect ECONNREFUSED 127.0.0.1:21266',
+                  steps: [
+                    { id: 'enabled', label: '对端已开启', state: 'ok', detail: '端口 36400' },
+                    { id: 'hello', label: '命令通道', state: 'fail', detail: 'connect ECONNREFUSED 127.0.0.1:21266' },
+                  ],
+                } }
+              }
               return { ok: true, value: {
                 reachable: true,
                 running: true,
@@ -329,16 +346,14 @@ check('缺 go2rtc 时给出安装钮', hasText('安装 go2rtc'))
 check('ffmpeg 就绪时不催着装', hasText('安装 ffmpeg') === false)
 check('组件标签与通道胶囊同一套文案', hasText('go2rtc 缺失') && hasText('ffmpeg 已就绪'))
 check('缺组件时给「重新检查」', hasText('重新检查'))
-// 正常状态不带绿：绿只留给原来那枚「已开启」，通道胶囊一律中性。
-// 悬停提示只在卡片给（短明细）；节点表那两条密排的 tag 不挂 title。
+// 正常状态不带绿也不挂悬停：绿只留给原来那枚「已开启」，通道胶囊一律中性；
+// 只有异常的胶囊才挂 title，且只挂一句白话（不提地址端口）。
 const channelPills = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
   && node.props.children.includes('SSH 可用'))
 const cardPill = channelPills.find((node) => node.props?.title !== undefined)
-const tablePill = channelPills.find((node) => node.props?.title === undefined)
-check('正常通道不标绿、卡片悬停给短明细', cardPill !== undefined
-  && !String(cardPill.props?.style?.color ?? '').includes('1a7f37')
-  && String(cardPill.props?.title ?? '').length <= 20
-  && String(cardPill.props?.title ?? '').includes('端口'))
+check('正常通道不标绿、可用时不挂悬停', channelPills.length >= 1
+  && channelPills.every((node) => !String(node.props?.style?.color ?? '').includes('1a7f37'))
+  && cardPill === undefined)
 
 // 节点表的「远程访问」列：点一次检测，结果落到那一格的通道状态上，不另画四步进度段。
 const probeButton = nodesWhere(tree, (node) => node.type === 'button' && String(node.props?.title ?? '') === '检测远程访问')[0]
@@ -349,12 +364,32 @@ if (probeButton !== undefined) {
   texts = textOf(tree)
   check('节点表不再画四步进度段', nodesWhere(tree, (node) => node.props?.style?.width === 14 && node.props?.style?.height === 3).length === 0)
   check('四步都通过时两条通道各自可用', hasText('SSH 可用') && hasText('SFTP 可用'))
-  // 节点表那一格的 tag 不挂悬停提示：表格密排，气泡反而挡字（卡片上的那条才带 detail）。
-  const tablePills = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
-    && node.props.children.includes('SSH 可用') && node.props.title === undefined)
-  check('节点表的状态 tag 不挂 alt', tablePills.length >= 1)
+  // 连不上时：胶囊标红、挂一句白话（不提地址端口），状态列同理。
+  sshProbeFails = true
+  probeButton.props.onClick()
+  tree = await settle(capturedMain)
+  const failedPills = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
+    && node.props.children.some((child) => typeof child === 'string' && child.includes('连不上')))
+  check('连不上的通道标红并挂白话', failedPills.length >= 1
+    && failedPills.every((node) => String(node.props?.style?.color ?? '').includes('c0392b'))
+    && failedPills.every((node) => String(node.props?.title ?? '') !== '')
+    && failedPills.every((node) => !/\d{2,5}|127\.0\.0\.1|10\.126\./u.test(String(node.props?.title ?? ''))))
 }
-check('监听行不再带 0.0.0.0', !hasText('0.0.0.0:36400') && !hasText('0.0.0.0:35776'))
+
+// 节点行的连通性：检测不成时状态列那枚胶囊标红、写「连不上」，悬停只说白话。
+const pingButton = nodesWhere(tree, (node) => node.type === 'button' && String(node.props?.title ?? '') === '检测连通性')[0]
+check('节点行有连通性检测钮', pingButton !== undefined)
+if (pingButton !== undefined) {
+  pingButton.props.onClick()
+  tree = await settle(capturedMain)
+  const deadPill = nodesWhere(tree, (node) => Array.isArray(node.props?.children)
+    && node.props.children.includes('连不上'))
+  check('连不上时状态胶囊标红并说白话', deadPill.length >= 1
+    && deadPill.every((node) => String(node.props?.style?.color ?? '').includes('c0392b'))
+    && deadPill.every((node) => String(node.props?.title ?? '') !== '')
+    && deadPill.every((node) => !/\d{2,5}|127\.0\.0\.1|10\.126\./u.test(String(node.props?.title ?? '')))
+    && !hasText('版本不一致'))
+}
 check('SSH 连接入口', hasText('连接'))
 
 // 「访问」：节点表里的入口把用户落到这个端的「访问」标签页，不再是弹窗。
