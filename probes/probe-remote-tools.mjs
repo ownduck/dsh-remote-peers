@@ -203,10 +203,13 @@ check('最近同步落盘', host.includes("syncRecentFile = join(syncRootDir, 'r
 check('最近同步显示时间', client.includes('stampOf(item.at)') && client.includes('date.getMonth()'))
 
 // 自建中继：公共 / 自建二选一，自建逐行填地址，脚本安装与卸载各一段。
+const relayDialogSource = client.slice(client.indexOf('function renderRelayDialog()'), client.indexOf('function renderPeerNoteDialog()'))
 check('中继在卡片上有入口', client.includes("}, '中继')") && client.includes('function renderRelayDialog()') && client.includes('openRelay'))
 check('中继弹窗挂在连接方式页的渲染树里', client.includes('relayOpen ? renderRelayDialog() : null'))
 check('弹窗里两种中继二选一', client.includes("tab('public', '公共中继')") && client.includes("tab('custom', '自建中继')") && client.includes('styles.peerTabs'))
-check('自建按行填协议/地址/端口', client.includes('RELAY_PROTOS') && client.includes('styles.relayRow') && client.includes('RELAY_PORT = 11010'))
+// 一个端口上 tcp/udp/ws 都在监听，地址行只填地址与端口，不再选协议。
+check('自建按行填地址与端口', client.includes('styles.relayRow') && client.includes('RELAY_PORT = 11010')
+  && relayDialogSource.includes("'aria-label': '中继地址'") && !relayDialogSource.includes("h('select'"))
 check('安装与卸载各一段脚本', client.includes("copyButton('install'") && client.includes("copyButton('uninstall'") && host.includes('function relayScriptOf(mode)'))
 check('卸载脚本不带安装分支', !host.includes("mode === 'uninstall'") || host.includes('if (mode === \'uninstall\') {'))
 check('脚本下载源有镜像兜底', host.includes('ghfast.top') && host.includes('gh-proxy.com') && host.includes('ghproxy.net'))
@@ -214,7 +217,6 @@ check('网络名前缀可配且默认 dsh-remote-', host.includes("networkPrefix
 check('中继配置落盘并随码传播', host.includes('gateway.relaySource') && host.includes("if (gateway.relaySource === 'default' && code.relay.length > 0)") && host.includes("case 'gateway/relay'"))
 check('卡片显示当前中继', client.includes('公共中继') && client.includes('relayText'))
 // 弹窗在组件作用域渲染，只能读组件状态与模块常量；误引用 renderConnectionModes 里的局部量会整页白屏。
-const relayDialogSource = client.slice(client.indexOf('function renderRelayDialog()'), client.indexOf('function renderPeerNoteDialog()'))
 check('中继弹窗只读组件级数据', relayDialogSource.includes('dialogShell(close, 400')
   && !/gatewayEnabled|lanEnabled|lanBusyHere|refreshing|resetting/u.test(relayDialogSource))
 

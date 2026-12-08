@@ -25,10 +25,8 @@ const ACCESS_CHANNELS = [
 /** 通道状态的白话；颜色只有一种例外——异常标红，正常与「未知」都走中性灰。 */
 const CHANNEL_STATE_WORD = { on: '可用', failed: '异常', off: '未开启', unknown: '未检测' }
 const CHANNEL_ALARM_COLOR = '#c0392b'
-/** 自建中继的默认端口：同一个号上 tcp/udp/ws 都在监听，所以一行地址就够。 */
+/** 自建中继的默认端口：同一个号上 tcp/udp/ws 都在监听，所以一个地址就够。 */
 const RELAY_PORT = 11010
-/** 中继可选的接入协议：都是内核 `-p` 认的前缀。 */
-const RELAY_PROTOS = ['tcp', 'udp', 'ws']
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
 const PROCESS_ROW_ICONS = {
   think: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"></path><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"></path><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"></path></svg>',
@@ -5975,12 +5973,6 @@ const markdownLabels = {
             custom
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
                   rows.map((row, index) => h('div', { key: `relay-row-${index}`, style: styles.relayRow },
-                    h('select', {
-                      value: row.proto,
-                      style: { ...styles.relayProto, height: 32, padding: '0 4px 0 8px' },
-                      'aria-label': '协议',
-                      onChange: (event) => patchRow(index, { proto: event.target.value }),
-                    }, RELAY_PROTOS.map((proto) => h('option', { key: proto, value: proto }, proto))),
                     h('input', {
                       type: 'text',
                       value: row.host,
