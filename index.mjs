@@ -2257,6 +2257,19 @@ export function apply(ctx, config = {}) {
     return { mode: grant.mode, until: grant.until, token: key }
   }
 
+  /**
+   * 查一张提权凭据还在不在：凭据只在内存里，对端进程重启就没了。
+   * 请求方连接前用它核对，免得拿着已经失效的票当自己还有整机权限。
+   * @param token - 凭据号
+   * @returns `{ mode, until }`，没有就是空串与 0
+   */
+  function sshElevationOf(token) {
+    sshPruneElevations()
+    const grant = sshElevationGrants.get(String(token ?? ''))
+    if (grant === undefined) return { mode: '', until: 0 }
+    return { mode: grant.mode, until: grant.until }
+  }
+
   /** 客户端给的路径 → 真实路径，并在前两档挡住越界（含 `..` 绕出主目录）。 */
   function sftpRealPath(raw, access) {
     const text = String(raw ?? '').replace(/\\/gu, '/')
@@ -2821,9 +2834,32 @@ export function apply(ctx, config = {}) {
     return { host: '127.0.0.1', port: local }
   }
 
+  /**
+   * 手上那张提权票还作数吗：票在对端内存里，对端一重启就没了，本地记录却还留着。
+   * 所以每次要按提权连接之前先问一句；对端说没有就撤掉本地记录，界面自然回到「需要授权」。
+   * @param peerEntry - 节点记录
+   * @returns 有效的 `{ token, mode, until }`，否则 null
+   */
+  async function liveElevationOf(peerEntry) {
+    const saved = peerElevations.get(peerEntry.id)
+    if (saved === undefined || saved.until <= Date.now()) return null
+    let alive = null
+    try {
+      alive = await peerGet(peerEntry, `/remote-peers/ssh/elevation?token=${encodeURIComponent(saved.token)}`, AbortSignal.timeout(6000))
+    } catch {
+      // 对端还没这个端点或是网络抖：不因为核对不上就把票扔掉，按原样试连接。
+      return saved
+    }
+    if (alive === null || String(alive.mode ?? '') === '' || Number(alive.until ?? 0) <= Date.now()) {
+      peerElevations.delete(peerEntry.id)
+      savePeerElevations()
+      return null
+    }
+    return { token: saved.token, mode: String(alive.mode), until: Number(alive.until) }
+  }
+
   /** 建立一条 SSH 会话，成功后由 Host 常驻持有（面板随后用它发保活命令）。 */
-  async function sshConnect(payload) {
-    const gate = peerForAccess(payload?.id)
+  async function sshConnect(payload) {    const gate = peerForAccess(payload?.id)
     if (gate.entry === undefined) throw sshError(gate.code, gate.reason)
     const peerEntry = gate.entry
     const reported = await sshPeerStatus(peerEntry.id)
@@ -2837,9 +2873,8 @@ export function apply(ctx, config = {}) {
     // 口令就是对端的局域网密钥：它本来就在节点记录里，不需要用户复制或填写。
     // 需要整机路径的会话再多带一段提权凭据，对端只认这一条连接。
     const authSecret = String(peerEntry.token ?? '')
-    const elevation = payload?.elevated === true ? peerElevations.get(peerEntry.id) : undefined
-    const elevated = elevation !== undefined && elevation.until > Date.now() ? elevation : null
-    const password = elevated === null ? authSecret : `${authSecret}#${elevated.token}`
+    const elevation = payload?.elevated === true ? await liveElevationOf(peerEntry) : null
+    const password = elevation === null ? authSecret : `${authSecret}#${elevation.token}`
     const { Client } = await loadSsh2()
     const client = new Client()
     let fingerprint = ''
@@ -2876,8 +2911,8 @@ export function apply(ctx, config = {}) {
       remoteAccess: normalizeSshAccess(reported.access),
       remotePlatform: typeof reported.platform === 'string' ? reported.platform : '',
       // 这条连接自己认领到的提权：只影响这条会话的 SFTP 范围。
-      elevatedMode: elevated === null ? '' : elevated.mode,
-      elevatedUntil: elevated === null ? 0 : elevated.until,
+      elevatedMode: elevation === null ? '' : elevation.mode,
+      elevatedUntil: elevation === null ? 0 : elevation.until,
       startedAt: Date.now(),
       fingerprint,
     }
@@ -3070,13 +3105,34 @@ export function apply(ctx, config = {}) {
     return entries
   }
 
+  /**
+   * 对端说某个路径不允许，而这条连接正拿着本地记的提权票：那张票多半已随对端重启失效。
+   * 就地作废它（本地记录 + 会话标记），下次打开选择器会重新走「请对端授权」。
+   * @param session - SSH 会话
+   * @returns 这次作废了票就是 true
+   */
+  function dropStaleElevation(session) {
+    if (Number(session?.elevatedUntil ?? 0) <= 0) return false
+    session.elevatedUntil = 0
+    session.elevatedMode = ''
+    peerElevations.delete(session.peerId)
+    savePeerElevations()
+    return true
+  }
+
   async function sshSftpList(payload) {
     const session = sshSessionOf(payload?.sessionId)
     const sessionId = String(payload.sessionId)
     const path = sftpPathOf(payload?.path ?? '/')
     const offset = Number.isFinite(Number(payload?.offset)) ? Math.max(0, Number(payload.offset)) : 0
     const limit = Number.isFinite(Number(payload?.limit)) ? Math.min(Math.max(1, Number(payload.limit)), 2000) : 500
-    const entries = await sftpReadDir(session, sessionId, path)
+    const entries = await sftpReadDir(session, sessionId, path).catch((error) => {
+      // 提权票过期被拒时给一句能照着做的话，而不是只说「不允许访问」。
+      if (error?.code === 'ssh/sftp-denied' && dropStaleElevation(session)) {
+        throw sshError('ssh/sftp-denied', '对端的整机授权已经失效（对方重启过），重新授权一次再试')
+      }
+      throw error
+    })
     return {
       sessionId,
       path,
@@ -6548,6 +6604,14 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       const grant = sshSetElevation(String(payload?.mode ?? ''), payload?.ttlMs, String(payload?.token ?? ''))
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify({ type: 'remote-peers/ssh-elevate', ...grant }))
+      return
+    }
+
+    // 凭据在不在：请求方连上之前先核对，过期的票不能算数。
+    if (url.pathname === '/remote-peers/ssh/elevation' && method === 'GET') {
+      const grant = sshElevationOf(url.searchParams.get('token') ?? '')
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/ssh-elevation', ...grant }))
       return
     }
 

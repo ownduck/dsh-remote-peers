@@ -158,7 +158,7 @@ check('根下拉列的是根下一级：宿主问对端要盘符/', host.include
 check('当前根按下去不动，换盘才跳', client.includes('const rootHere = syncPicker.roots.reduce') && client.includes('if (event.target.value !== rootHere) go(event.target.value)'))
 // 对端只有一档权限：需要整机路径的同步只能在对端挂带 token 的临时提权，不改它的权限设置。
 check('对端可被临时提权', host.includes("url.pathname === '/remote-peers/ssh/elevate'") && host.includes("case 'ssh/elevate/peer'"))
-check('提权只认领到那条连接', host.includes('sshAccessFor(client)') && host.includes('dshElevationUntil') && host.includes("`${authSecret}#${elevated.token}`"))
+check('提权只认领到那条连接', host.includes('sshAccessFor(client)') && host.includes('dshElevationUntil') && host.includes("`${authSecret}#${elevation.token}`"))
 check('提权凭据按请求方分开存', host.includes('sshElevationGrants') && host.includes('SSH_ELEVATION_MAX') && host.includes('sshPruneElevations'))
 check('提权不落盘且自动过期', host.includes('SSH_ELEVATION_TTL') && host.includes('until <= now'))
 check('提权可以被记住、不随选择器撤销', host.includes('SSH_ELEVATION_FOREVER') && !client.includes("call('ssh/elevate/peer', { id: peerId"))
@@ -232,5 +232,15 @@ check('中继常量声明先于 loadGateway 调用', host.indexOf('const NETWORK
   && host.indexOf('const RELAY_PROTOS') >= 0
   && host.indexOf('const NETWORK_PREFIX_RE') < host.indexOf('let gateway = loadGateway(gatewayFile)')
   && host.indexOf('const RELAY_PROTOS') < host.indexOf('let gateway = loadGateway(gatewayFile)'))
+
+// 提权票只在对端内存里，对端重启就没了；连接前先核对，别拿失效的票冒充整机权限。
+check('提权票连接前先向对端核对', host.includes('async function liveElevationOf(peerEntry)')
+  && host.includes('await liveElevationOf(peerEntry)')
+  && host.includes('function sshElevationOf(token)')
+  && host.includes("'/remote-peers/ssh/elevation'"))
+// 对端重启后票没了但本地还记着：被拒时就地作废，别让人一直看到「不允许访问」。
+check('提权票失效当场作废', host.includes('function dropStaleElevation(session)')
+  && host.includes('dropStaleElevation(session)')
+  && host.includes('对端的整机授权已经失效'))
 
 finish()
