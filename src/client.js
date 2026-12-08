@@ -3978,9 +3978,9 @@ const markdownLabels = {
         if (syncFirst === null) return null
         const close = () => setSyncFirst(null)
         const options = [
-          { id: 'merge', label: '合并', hint: '两边内容都留下，同路径不同内容留冲突副本（默认）' },
-          { id: 'local', label: '本机为准', hint: '先清空对端目录（含被忽略的文件），再双向同步' },
-          { id: 'remote', label: '对端为准', hint: '先清空本机目录（含被忽略的文件），再双向同步' },
+          { id: 'merge', label: '合并', hint: '两边内容都留下，同路径不同内容留冲突副本，双向同步（默认）' },
+          { id: 'local', label: '本机为准', hint: '先清空对端目录，再双向同步' },
+          { id: 'remote', label: '对端为准', hint: '先清空本机目录，再双向同步' },
         ]
         const needed = syncFirst.mode === 'local' ? '覆盖对端' : syncFirst.mode === 'remote' ? '覆盖本机' : ''
         const typed = syncFirst.confirmText.trim() === needed
