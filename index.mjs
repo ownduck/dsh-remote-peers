@@ -39,6 +39,17 @@ const MAX_REQUEST_BODY_BYTES = 300 * 1024 * 1024
 const GATEWAY = Object.freeze({
   version: '2.6.4',
   relay: 'tcp://easytier.weiai.org.cn:11010',
+  /** 自建中继的白名单按 `${前缀}*` 生成；网名 = 前缀 + 8 位随机，换网只换随机段。 */
+  networkPrefix: 'dsh-remote-',
+  /** 中继默认端口：同一个号上 tcp/udp/ws 都在监听，所以一个地址就能覆盖三种协议。 */
+  relayPort: 11010,
+  /** 内核发布包下载源，GitHub 直连不通时按顺序退到镜像。 */
+  releaseMirrors: [
+    'https://github.com',
+    'https://ghfast.top/https://github.com',
+    'https://gh-proxy.com/https://github.com',
+    'https://ghproxy.net/https://github.com',
+  ],
   ipv4Prefix: '10.126.126.',
   listenPort: 11010,
   rpcPort: 25890,
@@ -794,6 +805,10 @@ export function apply(ctx, config = {}) {
           return ok(await joinGateway(payload?.code))
         case 'gateway/reset':
           return ok(await resetGateway())
+        case 'gateway/relay':
+          return ok(await setRelay(payload))
+        case 'gateway/relay-script':
+          return ok({ script: relayScriptOf(payload?.mode === 'uninstall' ? 'uninstall' : 'install') })
         case 'lan/enable':
           return ok(await enableLan())
         case 'lan/disable':
@@ -898,6 +913,8 @@ export function apply(ctx, config = {}) {
       role: 'host',
       network: { name: '', secret: '' },
       relay: [GATEWAY.relay],
+      relaySource: 'default',
+      prefix: GATEWAY.networkPrefix,
       vip: '',
       listenPort: GATEWAY.listenPort,
       rpcPort: GATEWAY.rpcPort,
@@ -906,12 +923,17 @@ export function apply(ctx, config = {}) {
     }
     const parsed = existsSync(file) ? safeParse(readFileSync(file, 'utf8')) : undefined
     if (parsed === null || typeof parsed !== 'object') return base
+    const prefix = typeof parsed.prefix === 'string' && /^[a-z0-9][a-z0-9-]{0,30}-$/u.test(parsed.prefix)
+      ? parsed.prefix
+      : GATEWAY.networkPrefix
     return {
       ...base,
       enabled: parsed.enabled === true,
       role: parsed.role === 'joiner' ? 'joiner' : 'host',
       network: { name: String(parsed.network?.name ?? ''), secret: String(parsed.network?.secret ?? '') },
       relay: Array.isArray(parsed.relay) && parsed.relay.length > 0 ? parsed.relay.map(String) : base.relay,
+      relaySource: parsed.relaySource === 'custom' ? 'custom' : 'default',
+      prefix,
       vip: typeof parsed.vip === 'string' ? parsed.vip : '',
       listenPort: Number(parsed.listenPort) || GATEWAY.listenPort,
       rpcPort: Number(parsed.rpcPort) || GATEWAY.rpcPort,
@@ -928,6 +950,20 @@ export function apply(ctx, config = {}) {
   function pickVip() {
     const digest = createHash('sha1').update(state.instanceId).digest('hex')
     return `${GATEWAY.ipv4Prefix}${(parseInt(digest.slice(0, 6), 16) % 200) + 20}`
+  }
+
+  /** 网名 = 可配前缀 + 8 位随机；换网只换随机段，白名单靠前缀认人。 */
+  const newNetworkName = () => `${gateway.prefix}${randomBytes(4).toString('hex')}`
+
+  /** 一行中继配置（协议 + 地址 + 端口）落成内核认的 `scheme://host:port`。 */
+  function normalizeRelay(row) {
+    const host = String(row?.host ?? '').trim()
+    if (host === '') throw new Error('自建中继要填地址')
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*)$/u.test(host)) throw new Error(`中继地址不合法：${host}`)
+    const proto = ['tcp', 'udp', 'ws', 'wss'].includes(String(row?.proto)) ? String(row.proto) : 'tcp'
+    const port = Number(row?.port ?? GATEWAY.relayPort)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`中继端口不合法：${String(row?.port)}`)
+    return `${proto}://${host}:${port}`
   }
 
   function coreArgs() {
@@ -958,26 +994,41 @@ export function apply(ctx, config = {}) {
     })
   }
 
-  function releaseAssetOf() {
+  /** 发布包在仓库里的相对路径：镜像只是给它换前缀。 */
+  function releasePathOf() {
     const os = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : process.platform === 'darwin' ? 'macos' : undefined
     const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x86_64' : undefined
     if (os === undefined || arch === undefined) return undefined
     const tag = `v${GATEWAY.version}`
-    return `https://github.com/EasyTier/EasyTier/releases/download/${tag}/easytier-${os}-${arch}-${tag}.zip`
+    return `/EasyTier/EasyTier/releases/download/${tag}/easytier-${os}-${arch}-${tag}.zip`
   }
 
-  /** 内核缺失时就地下载并摊平解压（首次 33MB，之后直接用）。 */
+  /** 内核缺失时就地下载并摊平解压（首次 33MB，之后直接用）。GitHub 不通时按镜像顺序再试。 */
   async function ensureCore() {
     const ready = corePathOf()
     if (ready !== undefined) return ready
-    const asset = releaseAssetOf()
-    if (asset === undefined) throw new Error(`本平台（${process.platform}/${process.arch}）没有可自动下载的 EasyTier 内核，请手动放一份 easytier-core 到 ${gatewayBin}`)
-    logger.info('remote-peers: 首次启用跨域网关，下载 EasyTier 内核 %s', asset)
+    const path = releasePathOf()
+    if (path === undefined) throw new Error(`本平台（${process.platform}/${process.arch}）没有可自动下载的 EasyTier 内核，请手动放一份 easytier-core 到 ${gatewayBin}`)
     mkdirSync(gatewayBin, { recursive: true })
     const zip = join(gatewayBin, 'easytier.zip')
-    const response = await fetch(asset, { redirect: 'follow' })
-    if (!response.ok) throw new Error(`下载 EasyTier 内核失败 HTTP ${response.status}`)
-    await pipeline(Readable.fromWeb(response.body), createWriteStream(zip))
+    let lastError = '所有下载源都失败了'
+    for (const mirror of GATEWAY.releaseMirrors) {
+      const url = `${mirror}${path}`
+      try {
+        logger.info('remote-peers: 下载 EasyTier 内核 %s', url)
+        const response = await fetch(url, { redirect: 'follow' })
+        if (!response.ok) { lastError = `${mirror} HTTP ${response.status}`; continue }
+        await pipeline(Readable.fromWeb(response.body), createWriteStream(zip))
+        lastError = ''
+        break
+      } catch (error) {
+        lastError = `${mirror} ${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+    if (lastError !== '') {
+      rmSync(zip, { force: true })
+      throw new Error(`下载 EasyTier 内核失败：${lastError}`)
+    }
     const unpacked = join(gatewayBin, 'unpack')
     rmSync(unpacked, { recursive: true, force: true })
     mkdirSync(unpacked, { recursive: true })
@@ -1042,7 +1093,7 @@ export function apply(ctx, config = {}) {
     forwardedVips.clear()
     sshForwards.clear()
     if (gateway.network.name === '') {
-      gateway.network = { name: `dsh-${randomBytes(4).toString('hex')}`, secret: randomBytes(24).toString('base64url') }
+      gateway.network = { name: newNetworkName(), secret: randomBytes(24).toString('base64url') }
     }
     if (gateway.vip === '') gateway.vip = gateway.role === 'joiner' ? pickVip() : `${GATEWAY.ipv4Prefix}1`
     // 上次 apply 起的内核还活着：接管它，不起第二个进程。
@@ -1203,7 +1254,9 @@ export function apply(ctx, config = {}) {
       error: gatewayError,
       vip: gateway.vip,
       networkName: gateway.network.name,
+      prefix: gateway.prefix,
       relay: gateway.relay,
+      relaySource: gateway.relaySource,
       coreVersion: GATEWAY.version,
       online,
       code: gateway.enabled ? buildCode() : '',
@@ -1255,14 +1308,115 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 换一张新网：旧网络名、密钥、虚拟地址全部作废（已发出的连接码立刻失效），按新网重新开局。
-   * 网关开着就当场切过去；关着只落盘，开的时候自然进新网。
+   * 换中继：公共就是官方那一个，自建则按用户填的地址逐行落成 `scheme://host:port`。
+   * `-p` 只在进程启动时读一次，所以开着网关时要重开内核（网内节点会短暂断开）。
    */
+  async function setRelay(payload) {
+    const kind = payload?.kind === 'custom' ? 'custom' : 'public'
+    const prefix = typeof payload?.prefix === 'string' ? payload.prefix.trim() : gateway.prefix
+    if (!/^[a-z0-9][a-z0-9-]{0,30}-$/u.test(prefix)) throw new Error('网名前缀只能用小写字母、数字和短横线，并以短横线结尾（如 dsh-remote-）')
+    let relays = [GATEWAY.relay]
+    if (kind === 'custom') {
+      const rows = Array.isArray(payload?.relays) ? payload.relays : []
+      relays = [...new Set(rows.map((row) => normalizeRelay(row)))]
+      if (relays.length === 0) throw new Error('自建中继至少要填一个地址')
+    }
+    gateway.relay = relays
+    gateway.relaySource = kind
+    gateway.prefix = prefix
+    saveGateway()
+    gatewayError = ''
+    if (activeMode === 'gateway') {
+      await stopCore()
+      gatewayPhase = 'off'
+      await startCore()
+      await syncGatewayNodes()
+      await warmGatewayPeers(6000)
+    }
+    logger.info('remote-peers: 中继切换为 %s（%s）', kind === 'custom' ? '自建' : '公共', relays.join(' '))
+    return await gatewayStatusOf()
+  }
+
+  /**
+   * 自建中继的两段脚本：安装、卸载各一份，整段粘贴即可，不额外托管、不分模式。
+   * 安装脚本里的下载按 GitHub → 镜像顺序退，成功判据是解压出的内核能跑。
+   */
+  function relayScriptOf(mode) {
+    const port = Number(String(gateway.relay[0] ?? '').split(':').pop()) || GATEWAY.relayPort
+    if (mode === 'uninstall') {
+      return [
+        '#!/usr/bin/env bash',
+        '# 卸载自建中继：停服务、删服务单元、删内核。整段粘到中继服务器的 root shell 里执行。',
+        'set -uo pipefail',
+        'systemctl disable --now easytier-relay 2>/dev/null || true',
+        'rm -f /etc/systemd/system/easytier-relay.service',
+        'systemctl daemon-reload 2>/dev/null || true',
+        'rm -f /usr/local/bin/easytier-core',
+        'echo "已卸载：服务、服务单元、内核都清掉了。"',
+      ].join('\n')
+    }
+    const tag = `v${GATEWAY.version}`
+    return [
+      '#!/usr/bin/env bash',
+      '# 自建中继：整段粘到中继服务器的 root shell 里执行一次。',
+      `# 之后放行 TCP/UDP ${port}（安全组与本机防火墙），两端就能连这台中继。`,
+      'set -euo pipefail',
+      `VER="${tag}"`,
+      `PORT="${port}"`,
+      `WHITELIST="${gateway.prefix}*"`,
+      'case "$(uname -m)" in',
+      '  x86_64|amd64) ARCH=x86_64 ;;',
+      '  aarch64|arm64) ARCH=aarch64 ;;',
+      '  *) echo "不支持的架构：$(uname -m)"; exit 1 ;;',
+      'esac',
+      'ASSET="easytier-linux-${ARCH}-${VER}.zip"',
+      'TMP="$(mktemp -d)"; trap \'rm -rf "$TMP"\' EXIT',
+      'ok=""',
+      'for base in \\',
+      `  "https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
+      `  "https://ghfast.top/https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
+      `  "https://gh-proxy.com/https://github.com/EasyTier/EasyTier/releases/download/$VER" \\`,
+      `  "https://ghproxy.net/https://github.com/EasyTier/EasyTier/releases/download/$VER"`,
+      'do',
+      '  echo "下载 $base/$ASSET"',
+      '  if curl -fsSL --connect-timeout 8 --max-time 180 "$base/$ASSET" -o "$TMP/et.zip"; then ok="1"; break; fi',
+      'done',
+      '[ "$ok" = "1" ] || { echo "所有下载源都失败，请手动上传 $ASSET 后重试"; exit 1; }',
+      'mkdir -p "$TMP/x"',
+      'if command -v unzip >/dev/null 2>&1; then unzip -q "$TMP/et.zip" -d "$TMP/x"; else',
+      '  python3 -c \'import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])\' "$TMP/et.zip" "$TMP/x"',
+      'fi',
+      'install -m 755 "$TMP/x/easytier-linux-${ARCH}/easytier-core" /usr/local/bin/easytier-core',
+      '/usr/local/bin/easytier-core --version',
+      'cat > /etc/systemd/system/easytier-relay.service <<UNIT',
+      '[Unit]',
+      'Description=EasyTier relay',
+      'After=network-online.target',
+      'Wants=network-online.target',
+      '',
+      '[Service]',
+      'Type=simple',
+      'ExecStart=/usr/local/bin/easytier-core --no-tun --relay-network-whitelist "$WHITELIST" -l $PORT',
+      'Restart=always',
+      'RestartSec=5',
+      'LimitNOFILE=1048576',
+      '',
+      '[Install]',
+      'WantedBy=multi-user.target',
+      'UNIT',
+      'systemctl daemon-reload',
+      'systemctl enable --now easytier-relay',
+      'systemctl --no-pager --lines=5 status easytier-relay || true',
+      'echo "中继已启动，白名单 $WHITELIST，端口 $PORT。"',
+    ].join('\n')
+  }
+
+
   async function resetGateway() {
     await stopCore()
     gatewayPhase = 'off'
     gatewayError = ''
-    gateway.network = { name: `dsh-${randomBytes(4).toString('hex')}`, secret: randomBytes(24).toString('base64url') }
+    gateway.network = { name: newNetworkName(), secret: randomBytes(24).toString('base64url') }
     gateway.role = 'host'
     gateway.vip = `${GATEWAY.ipv4Prefix}1`
     hiddenVips.clear()
@@ -1305,7 +1459,10 @@ export function apply(ctx, config = {}) {
       gatewayPhase = 'off'
       gateway.network = { name: code.net, secret: code.secret }
       gateway.role = 'joiner'
-      if (gateway.relay.length === 0 && code.relay.length > 0) gateway.relay = code.relay
+      if (gateway.relaySource === 'default' && code.relay.length > 0) {
+        gateway.relay = code.relay
+        gateway.relaySource = 'custom'
+      }
       // 本机虚拟 IP 不能和对方撞：撞了就重新散列一个。
       if (gateway.vip === '' || gateway.vip === code.vip) gateway.vip = pickVip()
       hiddenVips.clear()

@@ -25,6 +25,10 @@ const ACCESS_CHANNELS = [
 /** 通道状态的白话；颜色只有一种例外——异常标红，正常与「未知」都走中性灰。 */
 const CHANNEL_STATE_WORD = { on: '可用', failed: '异常', off: '未开启', unknown: '未检测' }
 const CHANNEL_ALARM_COLOR = '#c0392b'
+/** 自建中继的默认端口：同一个号上 tcp/udp/ws 都在监听，所以一行地址就够。 */
+const RELAY_PORT = 11010
+/** 中继可选的接入协议：都是内核 `-p` 认的前缀。 */
+const RELAY_PROTOS = ['tcp', 'udp', 'ws']
 /** 第二层逐行左侧图标的原生 SVG 内联（ui-primitives artwork 的 1px regular 版，14px 显示）。 */
 const PROCESS_ROW_ICONS = {
   think: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"></path><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"></path><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"></path></svg>',
@@ -743,6 +747,12 @@ const markdownLabels = {
       const [gatewayBusy, setGatewayBusy] = useState('')
       const [gatewayError, setGatewayError] = useState('')
       const [gatewayCopied, setGatewayCopied] = useState(false)
+      /** 中继弹窗：null 表示没开；开着时 draft 是待保存的一份配置。 */
+      const [relayOpen, setRelayOpen] = useState(false)
+      const [relayDraft, setRelayDraft] = useState({ kind: 'public', rows: [], prefix: '' })
+      const [relayBusy, setRelayBusy] = useState('')
+      const [relayError, setRelayError] = useState('')
+      const [relayCopied, setRelayCopied] = useState('')
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [tokenVisible, setTokenVisible] = useState(false)
@@ -770,11 +780,13 @@ const markdownLabels = {
       const addressCopiedTimer = useRef(0)
       const pathCopiedTimer = useRef(0)
       const gatewayCopiedTimer = useRef(0)
+      const relayCopiedTimer = useRef(0)
       useEffect(() => () => {
         clearTimeout(tokenCopiedTimer.current)
         clearTimeout(addressCopiedTimer.current)
         clearTimeout(openNoticeTimer.current)
         clearTimeout(gatewayCopiedTimer.current)
+        clearTimeout(relayCopiedTimer.current)
         clearTimeout(pathCopiedTimer.current)
       }, [])
       /** 统一回执 toast：成功 2.4s；失败默认 8s（失败内容要看得清，不能一闪就没）。 */
@@ -2644,6 +2656,54 @@ const markdownLabels = {
         if (code === '') return
         if (await gatewayAction('gateway/join', { code }, '加入')) setGatewayInput('')
       }, [gatewayInput, gatewayAction])
+
+      /** 打开中继弹窗：把当前生效的配置摊成一行行，自建才展开参数。 */
+      const openRelay = useCallback(() => {
+        const custom = gateway?.relaySource === 'custom'
+        const rows = custom
+          ? (gateway?.relay ?? []).map((url) => {
+              const parsed = /^([a-z]+):\/\/([^:]+)(?::(\d+))?$/u.exec(String(url)) ?? []
+              return { proto: parsed[1] ?? 'tcp', host: parsed[2] ?? String(url), port: parsed[3] ?? String(RELAY_PORT) }
+            })
+          : []
+        setRelayDraft({ kind: custom ? 'custom' : 'public', rows: rows.length > 0 ? rows : [{ proto: 'tcp', host: '', port: String(RELAY_PORT) }], prefix: gateway?.prefix ?? '' })
+        setRelayError('')
+        setRelayCopied('')
+        setRelayOpen(true)
+      }, [gateway])
+
+      /** 保存中继：公共就是官方那一个；自建按行提交，Host 负责校验与重开内核。 */
+      const saveRelay = useCallback(async () => {
+        setRelayBusy('保存')
+        setRelayError('')
+        try {
+          const next = await call('gateway/relay', {
+            kind: relayDraft.kind,
+            prefix: relayDraft.prefix.trim(),
+            relays: relayDraft.rows.map((row) => ({ proto: row.proto, host: row.host.trim(), port: row.port })),
+          })
+          setGateway(next)
+          setRelayOpen(false)
+        } catch (failure) {
+          setRelayError(errorText(failure))
+        } finally {
+          setRelayBusy('')
+        }
+      }, [call, relayDraft])
+
+      /** 复制部署脚本：两段各自独立，不拼分支。 */
+      const copyRelayScript = useCallback(async (mode) => {
+        setRelayError('')
+        try {
+          const { script } = await call('gateway/relay-script', { mode })
+          await copyText(script)
+          setRelayCopied(mode)
+          clearTimeout(relayCopiedTimer.current)
+          relayCopiedTimer.current = setTimeout(() => setRelayCopied(''), 1600)
+        } catch (failure) {
+          setRelayError(`复制失败：${errorText(failure)}`)
+        }
+      }, [call])
 
       /**
        * 主动刷新：让 Host 立刻读一次内核表（顺带补齐转发口），
@@ -4839,6 +4899,10 @@ const markdownLabels = {
                     : void gatewayAction('gateway/enable', {}, '启用')),
                 }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '启用中') : '启用')
 
+        const relayText = gateway?.relaySource === 'custom'
+          ? (gateway?.relay ?? []).join('  ')
+          : '公共中继'
+
         return h('div', { style: styles.card },
           modeRow('局域网', lanStatus,
             h('button', {
@@ -4885,14 +4949,27 @@ const markdownLabels = {
 
           h('div', { style: styles.modeDivider }),
 
-          modeRow('跨域网关', gatewayStatus, gatewayActionButton),
-
+          modeRow('跨域网关', gatewayStatus,
+            h('div', { style: styles.tableActions },
+              h('button', {
+                style: unavailable ? { ...styles.tableAction, cursor: 'default', opacity: 0.7 } : styles.tableAction,
+                disabled: unavailable,
+                title: '选择用公共中继还是自建中继',
+                onClick: openRelay,
+              }, '中继'),
+              gatewayActionButton)),
           gatewayEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '虚拟地址'),
                 h('span', { style: styles.mono }, gateway?.vip === '' ? '—' : `${gateway.vip}:${status?.port ?? 0}`),
                 h('span', { style: styles.muted }, '网络'),
                 h('span', { style: styles.mono }, gateway?.networkName === '' ? '—' : gateway.networkName),
+              )
+            : null,
+          gatewayEnabled
+            ? h('div', { style: styles.row },
+                h('span', { style: styles.muted }, '中继'),
+                h('span', { style: styles.mono }, relayText === '' ? '—' : relayText),
               )
             : null,
           gatewayError === '' ? null : h('div', { style: styles.error }, gatewayError),
@@ -5653,6 +5730,7 @@ const markdownLabels = {
           renderPreviewPane(),
           ),
           renderPermissionDialog(),
+          relayOpen ? renderRelayDialog() : null,
           pathMenu === null ? null : renderPathMenu(),
         noteAsk === null ? null : renderPeerNoteDialog(),
           tooltip === null ? null : h('div', { style: { ...styles.tooltipBox, top: tooltip.top, left: tooltip.centerX } }, tooltip.text),
@@ -5864,6 +5942,121 @@ const markdownLabels = {
             ),
           ),
         )
+      }
+
+      /**
+       * 中继节点弹窗：公共 / 自建二选一，自建时才展开地址；网名前缀一起在这里改。
+       * 安装、卸载各给一段整段可粘的脚本，不做分支。
+       */
+      function renderRelayDialog() {
+        const custom = relayDraft.kind === 'custom'
+        const rows = relayDraft.rows
+        const draftOf = (next) => setRelayDraft((draft) => ({ ...draft, ...next }))
+        const patchRow = (index, patch) => setRelayDraft((draft) => ({
+          ...draft,
+          rows: draft.rows.map((row, at) => (at === index ? { ...row, ...patch } : row)),
+        }))
+        const close = () => { if (relayBusy === '') { setRelayOpen(false); setRelayError('') } }
+        const option = (kind, label, hint) => h('label', { style: styles.relayOption },
+          h('input', {
+            type: 'radio',
+            name: 'relay-kind',
+            checked: relayDraft.kind === kind,
+            onChange: () => draftOf({ kind }),
+          }),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+            h('span', { style: styles.relayOptionLabel }, label),
+            h('span', { style: styles.gatewayHint }, hint),
+          ))
+        return h('div', { key: 'relay', style: styles.permDialogOverlay, onClick: close },
+          h('div', {
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': '中继节点',
+            style: { ...styles.renameDialog, width: 'min(560px, 100%)' },
+            onClick: (event) => event.stopPropagation(),
+          },
+          h('div', { style: styles.permDialogHead }, '中继节点'),
+          h('div', { style: { ...styles.permDialogBody, gap: 12 } },
+            option('public', '公共中继', '用现成的公共中继，什么都不用配。'),
+            option('custom', '自建中继', '用自己的一台中继，地址和端口自己填。'),
+            custom
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                  rows.map((row, index) => h('div', { key: `relay-row-${index}`, style: styles.relayRow },
+                    h('select', {
+                      value: row.proto,
+                      style: styles.relayProto,
+                      'aria-label': '协议',
+                      onChange: (event) => patchRow(index, { proto: event.target.value }),
+                    }, RELAY_PROTOS.map((proto) => h('option', { key: proto, value: proto }, proto))),
+                    h('input', {
+                      type: 'text',
+                      value: row.host,
+                      placeholder: '中继地址，如 1.2.3.4',
+                      'aria-label': '中继地址',
+                      style: { ...styles.renameInput, flex: '1 1 0px', height: 36 },
+                      onChange: (event) => { setRelayError(''); patchRow(index, { host: event.target.value }) },
+                    }),
+                    h('input', {
+                      type: 'text',
+                      value: row.port,
+                      placeholder: String(RELAY_PORT),
+                      'aria-label': '端口',
+                      style: { ...styles.relayProto, width: 76, height: 36 },
+                      onChange: (event) => { setRelayError(''); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
+                    }),
+                    h('button', {
+                      type: 'button',
+                      style: styles.tableAction,
+                      disabled: rows.length === 1,
+                      onClick: () => draftOf({ rows: rows.filter((_, at) => at !== index) }),
+                    }, '删除')),
+                ),
+                h('div', { style: styles.row },
+                  h('button', {
+                    type: 'button',
+                    style: styles.button,
+                    onClick: () => draftOf({ rows: [...rows, { proto: 'tcp', host: '', port: String(RELAY_PORT) }] }),
+                  }, '添加地址'),
+                  h('span', { style: styles.gatewayHint }, '同一个端口同时用于 tcp、udp、ws，一个地址就够。'),
+                ),
+                h('div', { style: styles.row },
+                  h('button', {
+                    type: 'button',
+                    style: relayCopied === 'install' ? styles.buttonCopied : styles.button,
+                    onClick: () => void copyRelayScript('install'),
+                  }, relayCopied === 'install' ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制') : '复制安装命令'),
+                  h('button', {
+                    type: 'button',
+                    style: relayCopied === 'uninstall' ? styles.buttonCopied : styles.button,
+                    onClick: () => void copyRelayScript('uninstall'),
+                  }, relayCopied === 'uninstall' ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制') : '复制卸载命令'),
+                ),
+              )
+              : null,
+            h('div', { style: styles.row },
+              h('span', { style: styles.muted }, '网名前缀'),
+              h('input', {
+                type: 'text',
+                value: relayDraft.prefix,
+                'aria-label': '网名前缀',
+                style: { ...styles.renameInput, flex: '1 1 0px', height: 36 },
+                onChange: (event) => { setRelayError(''); draftOf({ prefix: event.target.value }) },
+              }),
+            ),
+            h('div', { style: styles.gatewayHint }, `新网叫「${relayDraft.prefix.trim()}」+ 8 位随机；自建中继的放行白名单按「${relayDraft.prefix.trim()}*」生成。已建好的网名不变。`),
+            gatewayEnabled && (gateway?.networkName ?? '') !== '' && !String(gateway.networkName).startsWith(relayDraft.prefix.trim())
+              ? h('div', { style: styles.gatewayHint }, `当前网名「${gateway.networkName}」不在这条前缀下，自建中继会拒绝转发；点卡片上的「重置」换网后才用新前缀。`)
+              : null,
+            relayError === '' ? null : h('div', { style: styles.error }, relayError)),
+          h('div', { style: styles.permDialogFooter },
+            h('button', { type: 'button', style: styles.permCancel, disabled: relayBusy !== '', onClick: close }, '取消'),
+            h('button', {
+              type: 'button',
+              style: relayBusy !== '' ? { ...styles.permConfirm, ...styles.permConfirmDisabled } : styles.permConfirm,
+              disabled: relayBusy !== '',
+              onClick: () => void saveRelay(),
+            }, relayBusy === '' ? '保存' : '保存中…'))))
       }
 
       /** 节点备注：允许留空（清空后左栏退回原名），所以空草稿也能提交。 */

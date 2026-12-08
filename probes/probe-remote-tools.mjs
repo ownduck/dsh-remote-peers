@@ -202,4 +202,15 @@ check('卡片正文不再列最近同步', !client.includes("h('span', null, '�
 check('最近同步落盘', host.includes("syncRecentFile = join(syncRootDir, 'recent.json')") && host.includes('SYNC_RECENT_KEEP = 20') && host.includes('function syncRecentLoad'))
 check('最近同步显示时间', client.includes('stampOf(item.at)') && client.includes('date.getMonth()'))
 
+// 自建中继：公共 / 自建二选一，自建逐行填地址，脚本安装与卸载各一段。
+check('中继在卡片上有入口', client.includes("}, '中继')") && client.includes('function renderRelayDialog()') && client.includes('openRelay'))
+check('弹窗里两种中继二选一', client.includes("option('public', '公共中继'") && client.includes("option('custom', '自建中继'"))
+check('自建按行填协议/地址/端口', client.includes('RELAY_PROTOS') && client.includes('styles.relayRow') && client.includes('RELAY_PORT = 11010'))
+check('安装与卸载各一段脚本', client.includes("copyRelayScript('install')") && client.includes("copyRelayScript('uninstall')") && host.includes('function relayScriptOf(mode)'))
+check('卸载脚本不带安装分支', !host.includes("mode === 'uninstall'") || host.includes('if (mode === \'uninstall\') {'))
+check('脚本下载源有镜像兜底', host.includes('ghfast.top') && host.includes('gh-proxy.com') && host.includes('ghproxy.net'))
+check('网名前缀可配且默认 dsh-remote-', host.includes("networkPrefix: 'dsh-remote-'") && host.includes('const newNetworkName = () =>') && client.includes('网名前缀'))
+check('中继配置落盘并随码传播', host.includes('gateway.relaySource') && host.includes("if (gateway.relaySource === 'default' && code.relay.length > 0)") && host.includes("case 'gateway/relay'"))
+check('卡片显示当前中继', client.includes('公共中继') && client.includes('relayText'))
+
 finish()

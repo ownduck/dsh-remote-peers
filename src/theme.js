@@ -176,6 +176,11 @@ export const styles = {
   /** 连接码：一行等宽、过长省略，右侧留给复制钮。 */
   gatewayCode: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #4b5563)' },
   gatewayHint: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-caption, #ADB2B8)' },
+  /** 中继弹窗：两个单选项各占一行，自建地址按行排「协议 / 地址 / 端口 / 删除」。 */
+  relayOption: { display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' },
+  relayOptionLabel: { fontSize: 13.5, lineHeight: '20px', fontWeight: 500, color: T.pri },
+  relayRow: { display: 'flex', alignItems: 'center', gap: 6 },
+  relayProto: { boxSizing: 'border-box', height: 36, padding: '0 8px', border: '0.5px solid var(--dsw-alias-border-l4, #dcdde0)', borderRadius: 'var(--dsw-radius-lg, 12px)', background: 'transparent', fontSize: 13, color: T.pri },
   /** SSH 状态徽标：与网关角标同一档，只多一个状态点。 */
   sshBadge: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, height: 18, padding: '0 6px', borderRadius: 4, background: 'var(--dsw-alias-fill-tag, #eef1f6)', fontSize: 11, lineHeight: '18px', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
   sshDot: { flex: 'none', width: 6, height: 6, borderRadius: '50%', background: 'currentColor' },
