@@ -751,6 +751,8 @@ const markdownLabels = {
       const [relayBusy, setRelayBusy] = useState('')
       const [relayError, setRelayError] = useState('')
       const [relayCopied, setRelayCopied] = useState('')
+      /** 每一行的试连结果：{ [行号]: { state: 'busy'|'ok'|'fail', text, reason } }。 */
+      const [relayProbes, setRelayProbes] = useState({})
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [tokenVisible, setTokenVisible] = useState(false)
@@ -2667,6 +2669,7 @@ const markdownLabels = {
         setRelayDraft({ kind: custom ? 'custom' : 'public', rows: rows.length > 0 ? rows : [{ proto: 'tcp', host: '', port: String(RELAY_PORT) }], prefix: gateway?.prefix ?? '' })
         setRelayError('')
         setRelayCopied('')
+        setRelayProbes({})
         setRelayOpen(true)
       }, [gateway])
 
@@ -2700,6 +2703,26 @@ const markdownLabels = {
           relayCopiedTimer.current = setTimeout(() => setRelayCopied(''), 1600)
         } catch (failure) {
           setRelayError(`复制失败：${errorText(failure)}`)
+        }
+      }, [call])
+
+      /**
+       * 试连一行中继：只做 TCP 握手（UDP 没握手，能不能真走等组网后看）。
+       * 结果就写在按钮上，失败原因挂在 title 里，不另外占一行。
+       */
+      const probeRelayRow = useCallback(async (index, row) => {
+        const busy = { state: 'busy', text: '测试中', reason: '' }
+        setRelayProbes((probes) => ({ ...probes, [index]: busy }))
+        try {
+          const result = await call('gateway/relay-probe', { proto: row.proto, host: row.host.trim(), port: row.port })
+          setRelayProbes((probes) => ({
+            ...probes,
+            [index]: result.ok
+              ? { state: 'ok', text: `通 ${result.ms}ms`, reason: result.address }
+              : { state: 'fail', text: '不通', reason: result.error },
+          }))
+        } catch (failure) {
+          setRelayProbes((probes) => ({ ...probes, [index]: { state: 'fail', text: '不通', reason: errorText(failure) } }))
         }
       }, [call])
 
@@ -5982,7 +6005,7 @@ const markdownLabels = {
                       placeholder: '地址，如 1.2.3.4',
                       'aria-label': '中继地址',
                       style: { ...smallInput, flex: '1 1 0px', minWidth: 0 },
-                      onChange: (event) => { setRelayError(''); patchRow(index, { host: event.target.value }) },
+                      onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { host: event.target.value }) },
                     }),
                     h('input', {
                       type: 'text',
@@ -5990,8 +6013,28 @@ const markdownLabels = {
                       placeholder: String(RELAY_PORT),
                       'aria-label': '端口',
                       style: { ...smallInput, width: 62, padding: '0 8px', flex: 'none' },
-                      onChange: (event) => { setRelayError(''); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
+                      onChange: (event) => { setRelayError(''); setRelayProbes({}); patchRow(index, { port: event.target.value.replace(/\D/gu, '') }) },
                     }),
+                    (() => {
+                      const probe = relayProbes[index] ?? { state: '', text: '测试', reason: '' }
+                      return h('button', {
+                        type: 'button',
+                        style: {
+                          ...styles.ghostButton,
+                          width: 'auto',
+                          minWidth: 40,
+                          padding: '0 4px',
+                          fontSize: 12.5,
+                          whiteSpace: 'nowrap',
+                          color: probe.state === 'ok'
+                            ? 'var(--dsw-alias-label-success, #1a7f37)'
+                            : probe.state === 'fail' ? CHANNEL_ALARM_COLOR : 'var(--dsw-alias-label-tertiary, #a8adb5)',
+                        },
+                        title: probe.reason === '' ? '试连一下这个地址' : probe.reason,
+                        disabled: probe.state === 'busy',
+                        onClick: () => void probeRelayRow(index, row),
+                      }, probe.text)
+                    })(),
                     h('button', {
                       type: 'button',
                       style: {

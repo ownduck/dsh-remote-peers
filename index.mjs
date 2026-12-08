@@ -43,6 +43,8 @@ const GATEWAY = Object.freeze({
   networkPrefix: 'dsh-remote-',
   /** 中继默认端口：同一个号上 tcp/udp/ws 都在监听，所以一个地址就能覆盖三种协议。 */
   relayPort: 11010,
+  /** 试连中继的等待上限：超过这个时间就算不通，别让按钮一直转。 */
+  probeTimeout: 3000,
   /** 内核发布包下载源，GitHub 直连不通时按顺序退到镜像。 */
   releaseMirrors: [
     'https://github.com',
@@ -809,6 +811,8 @@ export function apply(ctx, config = {}) {
           return ok(await setRelay(payload))
         case 'gateway/relay-script':
           return ok({ script: relayScriptOf(payload?.mode === 'uninstall' ? 'uninstall' : 'install') })
+        case 'gateway/relay-probe':
+          return ok(await probeRelay(payload))
         case 'lan/enable':
           return ok(await enableLan())
         case 'lan/disable':
@@ -966,8 +970,43 @@ export function apply(ctx, config = {}) {
     return `${proto}://${host}:${port}`
   }
 
-  function coreArgs() {
-    const args = [
+  /** 连接失败的码翻成人话：这些是用户在防火墙上唯一要改的东西。 */
+  function relayProbeWord(error) {
+    const code = String(error?.code ?? '')
+    if (code === 'ECONNREFUSED') return '端口没开'
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return '地址解析不了'
+    if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') return '地址不可达'
+    if (code === 'ECONNRESET') return '连上被重置'
+    return code === '' ? String(error?.message ?? error) : code
+  }
+
+  /**
+   * 试连一个中继：只做 TCP 握手，3 秒为限。
+   * UDP 没有握手，能不能真走只能等组网后看，所以这里统一探同一端口的 TCP。
+   */
+  function probeRelay(row) {
+    let address
+    try {
+      address = normalizeRelay(row)
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) }
+    }
+    const { hostname, port } = new URL(address)
+    return new Promise((settle) => {
+      const started = Date.now()
+      const socket = createConnection({ host: hostname, port: Number(port) })
+      const finish = (result) => {
+        clearTimeout(timer)
+        socket.destroy()
+        settle({ ...result, address })
+      }
+      const timer = setTimeout(() => finish({ ok: false, error: '3 秒内没响应' }), GATEWAY.probeTimeout)
+      socket.once('connect', () => finish({ ok: true, ms: Date.now() - started }))
+      socket.once('error', (error) => finish({ ok: false, error: relayProbeWord(error) }))
+    })
+  }
+
+  function coreArgs() {    const args = [
       '--no-tun',
       '-i', gateway.vip,
       '--network-name', gateway.network.name,
