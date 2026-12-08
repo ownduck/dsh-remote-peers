@@ -4969,7 +4969,9 @@ const markdownLabels = {
           gatewayEnabled
             ? h('div', { style: styles.row },
                 h('span', { style: styles.muted }, '中继'),
-                h('span', { style: styles.mono }, relayText === '' ? '—' : relayText),
+                // 地址用等宽；「公共中继」是中文说明，走等宽字体会被放大一号，所以按来源换字体。
+                h('span', { style: gateway?.relaySource === 'custom' ? styles.mono : { fontSize: 12.5 } },
+                  relayText === '' ? '—' : relayText),
               )
             : null,
           gatewayError === '' ? null : h('div', { style: styles.error }, gatewayError),
