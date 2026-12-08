@@ -210,7 +210,7 @@ check('自建按行填协议/地址/端口', client.includes('RELAY_PROTOS') && 
 check('安装与卸载各一段脚本', client.includes("copyButton('install'") && client.includes("copyButton('uninstall'") && host.includes('function relayScriptOf(mode)'))
 check('卸载脚本不带安装分支', !host.includes("mode === 'uninstall'") || host.includes('if (mode === \'uninstall\') {'))
 check('脚本下载源有镜像兜底', host.includes('ghfast.top') && host.includes('gh-proxy.com') && host.includes('ghproxy.net'))
-check('网名前缀可配且默认 dsh-remote-', host.includes("networkPrefix: 'dsh-remote-'") && host.includes('const newNetworkName = () =>') && client.includes('网名前缀'))
+check('网络名前缀可配且默认 dsh-remote-', host.includes("networkPrefix: 'dsh-remote-'") && host.includes('const newNetworkName = () =>') && client.includes('网络名前缀'))
 check('中继配置落盘并随码传播', host.includes('gateway.relaySource') && host.includes("if (gateway.relaySource === 'default' && code.relay.length > 0)") && host.includes("case 'gateway/relay'"))
 check('卡片显示当前中继', client.includes('公共中继') && client.includes('relayText'))
 // 弹窗在组件作用域渲染，只能读组件状态与模块常量；误引用 renderConnectionModes 里的局部量会整页白屏。

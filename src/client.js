@@ -5945,7 +5945,7 @@ const markdownLabels = {
       }
 
       /**
-       * 中继节点弹窗：公共 / 自建二选一，自建时才展开地址；网名前缀一起在这里改。
+       * 中继节点弹窗：公共 / 自建二选一，自建时才展开地址；网络名前缀一起在这里改。
        * 安装、卸载各给一段整段可粘的脚本，不做分支。
        */
       function renderRelayDialog() {
@@ -6018,11 +6018,11 @@ const markdownLabels = {
               )
               : null,
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-              h('span', { style: styles.muted }, '网名前缀'),
+              h('span', { style: styles.muted }, '网络名前缀'),
               h('input', {
                 type: 'text',
                 value: relayDraft.prefix,
-                'aria-label': '网名前缀',
+                'aria-label': '网络名前缀',
                 style: smallInput,
                 onChange: (event) => { setRelayError(''); draftOf({ prefix: event.target.value }) },
               }),
