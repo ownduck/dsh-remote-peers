@@ -852,6 +852,11 @@ export function apply(ctx, config = {}) {
   // ── 跨域网关（EasyTier，免管理员）────────────────────────────────────
   // 内核以 `--no-tun` 运行：不建虚拟网卡、不请求提权，节点之间仍可用虚拟 IP 互相访问；
   // 本机再用 `--port-forward` 把每个网关节点的网关端口提到 127.0.0.1，既有 RPC 只认 host:port。
+  /** 网名前缀的规则：建网、改前缀共用一条，别两处各写一份。 */
+  const NETWORK_PREFIX_RE = /^[a-z0-9][a-z0-9-]{0,30}-$/u
+  /** 内核认的接入协议；表单不再选协议，但从别人连接码带过来的可能不是 tcp。 */
+  const RELAY_PROTOS = ['tcp', 'udp', 'ws', 'wss']
+
   const gatewayFile = join(settings.stateDir, 'gateway.json')
   const gatewayBin = join(settings.stateDir, 'easytier', GATEWAY.version)
   const gatewayLog = join(settings.stateDir, 'easytier-core.log')
@@ -910,11 +915,6 @@ export function apply(ctx, config = {}) {
     const core = corePathOf()
     return core === undefined ? undefined : join(dirname(core), gatewayCliName())
   }
-
-  /** 网名前缀的规则：建网、改前缀共用一条，别两处各写一份。 */
-  const NETWORK_PREFIX_RE = /^[a-z0-9][a-z0-9-]{0,30}-$/u
-  /** 内核认的接入协议；表单不再选协议，但从别人连接码带过来的可能不是 tcp。 */
-  const RELAY_PROTOS = ['tcp', 'udp', 'ws', 'wss']
 
   function loadGateway(file) {
     const base = {

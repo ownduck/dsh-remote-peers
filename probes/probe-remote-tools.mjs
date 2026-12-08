@@ -227,5 +227,10 @@ check('试连失败说人话', host.includes("ECONNREFUSED: '端口没开'") && 
 // 弹窗在组件作用域渲染，只能读组件状态与模块常量；误引用 renderConnectionModes 里的局部量会整页白屏。
 check('中继弹窗只读组件级数据', relayDialogSource.includes('dialogShell(close, 400')
   && !/gatewayEnabled|lanEnabled|lanBusyHere|refreshing|resetting/u.test(relayDialogSource))
+// loadGateway 在建网/改前缀时读这两个常量；声明必须排在调用之前，否则 apply 一进来就命中 TDZ。
+check('中继常量声明先于 loadGateway 调用', host.indexOf('const NETWORK_PREFIX_RE') >= 0
+  && host.indexOf('const RELAY_PROTOS') >= 0
+  && host.indexOf('const NETWORK_PREFIX_RE') < host.indexOf('let gateway = loadGateway(gatewayFile)')
+  && host.indexOf('const RELAY_PROTOS') < host.indexOf('let gateway = loadGateway(gatewayFile)'))
 
 finish()
