@@ -4898,8 +4898,9 @@ const markdownLabels = {
                     : void gatewayAction('gateway/enable', {}, '启用')),
                 }, busyHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '启用中') : '启用')
 
+        // 默认就是 tcp，卡片上省掉前缀；真用了别的协议才把前缀留着。
         const relayText = gateway?.relaySource === 'custom'
-          ? (gateway?.relay ?? []).join('  ')
+          ? (gateway?.relay ?? []).map((url) => String(url).replace(/^tcp:\/\//u, '')).join('　')
           : '公共中继'
 
         return h('div', { style: styles.card },
