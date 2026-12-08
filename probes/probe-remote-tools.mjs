@@ -243,4 +243,9 @@ check('提权票失效当场作废', host.includes('function dropStaleElevation(
   && host.includes('dropStaleElevation(session)')
   && host.includes('对端的整机授权已经失效'))
 
+// 同 home 的重复实例会互抢连接，对端就显示「未连接」：起新实例前先按 home 全清。
+check('同步实例按 home 清残留', host.includes('async function killSyncStrays()')
+  && host.includes('await killSyncStrays()')
+  && host.includes("$_.CommandLine -like '*--home="))
+
 finish()

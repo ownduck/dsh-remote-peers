@@ -4078,6 +4078,20 @@ export function apply(ctx, config = {}) {
   let syncBoot
   let syncEventsBusy = false
 
+  /**
+   * 起新实例前把指向同一个 home 的 Syncthing 全清掉。
+   * 只认记录里的 pid 不够：旧实例可能已脱离父子关系（上次的 `taskkill /T` 就漏过），
+   * 两个同设备 ID 的实例会互抢同一条连接，对端看到的就是设备反复上下线。
+   */
+  async function killSyncStrays() {
+    if (process.platform === 'win32') {
+      const script = `Get-CimInstance Win32_Process -Filter "Name='syncthing.exe'" | Where-Object { $_.CommandLine -like '*--home=${syncHomeDir}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+      await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 15000)
+      return
+    }
+    await runCommand('pkill', ['-f', `--home=${syncHomeDir}`], 15000)
+  }
+
   /** 起守护进程：接管上次留下的实例，否则 spawn 一个新的（stdio 落盘，无窗口）。 */
   async function startSyncDaemon() {
     const state = syncLoad()
@@ -4111,8 +4125,9 @@ export function apply(ctx, config = {}) {
       if (pidAlive(stalePid)) {
         if (process.platform === 'win32') await runCommand('taskkill', ['/PID', String(stalePid), '/T', '/F'], 5000)
         else { try { process.kill(-stalePid) } catch { try { process.kill(stalePid) } catch { /* 已退出 */ } } }
-        await new Promise((resolve) => setTimeout(resolve, 500))
       }
+      await killSyncStrays()
+      await new Promise((resolve) => setTimeout(resolve, 500))
       state.listenPort = await freePort(syncListenPortOf(), 8, '0.0.0.0')
       state.guiPort = await freePort(state.guiPort === 0 ? 8385 : state.guiPort, 60, '127.0.0.1')
       syncSave()
