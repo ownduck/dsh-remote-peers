@@ -248,4 +248,9 @@ check('同步实例按 home 清残留', host.includes('async function killSyncSt
   && host.includes('await killSyncStrays()')
   && host.includes("$_.CommandLine -like '*--home="))
 
+// 密钥是插件口令，跨域网关下同样要用；只挂在「局域网」卡里会让人以为它属于局域网。
+check('密钥与连接方式无关', client.includes("'共享密钥'")
+  && client.includes('局域网里的其它机器才能接入')
+  && !client.includes('局域网里的其它机器才能用下面的地址与密钥接入'))
+
 finish()

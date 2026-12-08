@@ -4843,7 +4843,6 @@ const markdownLabels = {
        */
       function renderConnectionModes() {
         const refreshing = busy === 'status'
-        const resetting = busy === 'token'
         const lanEnabled = mode === 'lan'
         const lanBusyHere = lanBusy !== ''
 
@@ -4946,25 +4945,7 @@ const markdownLabels = {
                 h('span', { style: styles.muted }, '监听'),
                 addressChips(status?.addresses ?? [], status?.port ?? 0),
               )
-            : h('div', { style: styles.gatewayHint }, '启用后本机才开始监听，局域网里的其它机器才能用下面的地址与密钥接入。'),
-          lanEnabled
-            ? h('div', { style: styles.row },
-                h('span', { style: styles.muted }, '共享密钥'),
-                h('span', { style: { ...styles.mono, wordBreak: 'break-all' } }, tokenVisible ? token : masked),
-                h('button', { style: styles.button, onClick: () => setTokenVisible((value) => !value) }, tokenVisible ? '隐藏' : '显示'),
-                h('button', {
-                  style: tokenCopied ? styles.buttonCopied : styles.button,
-                  onClick: () => void copyToken(),
-                }, tokenCopied
-                  ? h('span', { key: 'copied', style: styles.buttonBusy }, checkGlyph(12), '已复制')
-                  : h('span', { key: 'copy', style: styles.buttonBusy }, '复制')),
-                h('button', {
-                  style: resetting ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
-                  disabled: resetting,
-                  onClick: () => setTokenResetAsk(true),
-                }, resetting ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '重置中…') : '重置'),
-              )
-            : null,
+            : h('div', { style: styles.gatewayHint }, '启用后本机才开始监听，局域网里的其它机器才能接入。'),
           lanEnabled
             ? h('div', { style: styles.muted }, `来源白名单：${(status?.allowedCidrs ?? []).join('、')}`)
             : null,
@@ -5160,6 +5141,7 @@ const markdownLabels = {
         const local = sshLocal ?? {}
         const running = local.running === true
         const enabled = local.enabled === true
+        const resettingHere = busy === 'token'
         const port = local.port > 0 ? local.port : 36400
         const switching = sshBusy === 'enable' || sshBusy === 'disable'
         const access = SSH_ACCESS_OPTIONS.some((option) => option.id === local.access) ? local.access : 'workspace'
@@ -5203,6 +5185,23 @@ const markdownLabels = {
           enabled && !running && typeof local.error === 'string' && local.error !== ''
             ? h('div', { style: { ...styles.gatewayHint, color: '#c0392b' } }, local.error)
             : null,
+          // 密钥是插件自己的口令，跟用哪种连接方式无关：一直摆在这里，局域网还是跨域网关都能读到。
+          h('div', { style: { ...styles.row, alignItems: 'flex-start' } },
+            h('span', { style: styles.muted }, '共享密钥'),
+            h('span', { style: { ...styles.mono, wordBreak: 'break-all', flex: 1, minWidth: 0 } }, tokenVisible ? token : masked),
+            h('button', { style: styles.button, onClick: () => setTokenVisible((value) => !value) }, tokenVisible ? '隐藏' : '显示'),
+            h('button', {
+              style: tokenCopied ? styles.buttonCopied : styles.button,
+              onClick: () => void copyToken(),
+            }, tokenCopied
+              ? h('span', { key: 'copied', style: styles.buttonBusy }, checkGlyph(12), '已复制')
+              : h('span', { key: 'copy', style: styles.buttonBusy }, '复制')),
+            h('button', {
+              style: resettingHere ? { ...styles.button, cursor: 'default', opacity: 0.7 } : styles.button,
+              disabled: resettingHere,
+              onClick: () => setTokenResetAsk(true),
+            }, resettingHere ? h('span', { style: styles.buttonBusy }, spinnerGlyph(12), '重置中…') : '重置'),
+          ),
           h('div', { style: styles.row },
             h('span', { style: styles.muted }, '权限'),
             h('span', { style: styles.tableActions },
