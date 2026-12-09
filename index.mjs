@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
-import { hostname, homedir } from 'node:os'
+import { hostname, homedir, networkInterfaces } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -5703,6 +5703,22 @@ export function apply(ctx, config = {}) {
       'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
       'cache-control': 'no-store',
     }))
+  // 观看 offer 里的候选地址：Chromium 会抹成本机 `.local` 名，对端解析不了就不会主动发包，
+  // 换回真实网卡地址后对端才打得进来，回程由 ICE 的反身候选自己学。
+  const rewriteOfferCandidates = (sdp) => {
+    const addresses = localCandidateAddresses()
+    if (addresses.length === 0) return sdp
+    return sdp.split(/\r\n/u).flatMap((line) => {
+      if (!line.startsWith('a=candidate:')) return [line]
+      const parts = line.split(' ')
+      if (parts.length < 6 || !/\.local$/iu.test(parts[4])) return [line]
+      return addresses.map((address) => {
+        const copy = [...parts]
+        copy[4] = address
+        return copy.join(' ')
+      })
+    }).join('\r\n')
+  }
   // SDP 交换：POST 原样转给对端网关，再由它交给本机回环上的 go2rtc。
   const screenWebrtcRoute = {
     path: '/api/remote-peers/webrtc',
@@ -5713,10 +5729,12 @@ export function apply(ctx, config = {}) {
       const peerEntry = peerById(url.searchParams.get('id'))
       if (peerEntry === undefined) return new Response('unknown peer', { status: 404 })
       const upstream = upstreamUrl(peerEntry, '/remote-peers/webrtc')
+      const offer = await request.text()
+      const rewritten = rewriteOfferCandidates(offer)
       const response = await fetch(upstream, {
         method: 'POST',
         headers: { ...peerHeaders(peerEntry), 'content-type': 'application/sdp' },
-        body: await request.text(),
+        body: rewritten,
         signal: request.signal,
       })
       if (!response.ok) return new Response(`upstream ${response.status}`, { status: 502 })
@@ -5795,6 +5813,19 @@ function extractMultipartPart(buffer, boundary) {
 /** 他端同一 API 的绝对地址（`path` 以 `/api` 开头）。 */
 function upstreamUrl(peerEntry, path) {
   return new URL(`http://${peerEntry.host}:${peerEntry.port}${path}`)
+}
+
+/** 报给对端的本机 IPv4：跳过回环、内部与链路本地，其余都当候选。 */
+function localCandidateAddresses() {
+  const addresses = []
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue
+      if (entry.address.startsWith('169.254.')) continue
+      if (!addresses.includes(entry.address)) addresses.push(entry.address)
+    }
+  }
+  return addresses
 }
 
 /** 转发用的请求头：口令只留在 Host 进程内，不下发给浏览器。 */

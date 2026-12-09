@@ -19,6 +19,19 @@ const SCREEN_TIMEOUT_MS = 5 * 60 * 1000
 /** 与通道胶囊同一个告警色：`SSH 异常` 那枚用的就是它。 */
 const CHANNEL_ALARM_COLOR = '#c0392b'
 
+/** 等本轮候选收集完；不带 STUN 时本机地址一两个就齐了，超时兜底 3 秒。 */
+const gatherComplete = (pc, timeoutMs = 3000) => new Promise((resolve) => {
+  if (pc.iceGatheringState === 'complete') return resolve()
+  const done = () => {
+    pc.removeEventListener('icegatheringstatechange', onChange)
+    clearTimeout(timer)
+    resolve()
+  }
+  const onChange = () => { if (pc.iceGatheringState === 'complete') done() }
+  const timer = setTimeout(done, timeoutMs)
+  pc.addEventListener('icegatheringstatechange', onChange)
+})
+
 /** 下载量按 MB 显示，一位小数。 */
 const mb = (bytes) => `${((Number(bytes) || 0) / 1024 / 1024).toFixed(1)} MB`
 
@@ -205,12 +218,14 @@ export function ScreenPanel({ peerId, peerName }) {
           return
         }
         pc.addTransceiver('video', { direction: 'recvonly' })
-        const offer = await pc.createOffer()
-        await pc.setLocalDescription(offer)
+        await pc.setLocalDescription(await pc.createOffer())
+        // 没有单独的候选交换通道，必须等本轮候选收集完再发：`createOffer()` 的 SDP 里一个地址都没有，
+        // 对端拿到后既打不回来、也学不到我们被映射成什么地址。
+        await gatherComplete(pc)
         const answer = await fetch(`/api/remote-peers/webrtc?${query}`, {
           method: 'POST',
           headers: { 'content-type': 'application/sdp' },
-          body: offer.sdp,
+          body: pc.localDescription.sdp,
         })
         if (!answer.ok) {
           fail(`SDP 交换失败（HTTP ${answer.status}）`)
