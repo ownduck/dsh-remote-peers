@@ -26,8 +26,8 @@ const PACKAGE_VERSION = JSON.parse(readFileSync(join(packageRoot, 'package.json'
 /** 插件在 loader 里的名字，同时也是 cordis.patch.yml 里 insert 的 id 来源。 */
 export const name = 'remote-peers'
 
-/** 宿主服务依赖：connection 提供 `/api` 通道、Peer 与 Fetch 路由；typertGateway 提供流式carrier。 */
-export const inject = ['connection', 'typertGateway']
+/** 宿主服务依赖：connection 提供 `/api` 通道、Peer 与 Fetch 路由；connection.authentication 是准入注册口；typertGateway 提供流式carrier。 */
+export const inject = ['connection', 'connection.authentication', 'typertGateway']
 
 const DEFAULTS = Object.freeze({
   listenHost: '0.0.0.0',
@@ -402,7 +402,8 @@ export function apply(ctx, config = {}) {
    * 标记头只由网关加（浏览器来的请求在转发前已被抹掉），所以这条通道等价于入网口令。
    */
   try {
-    connection.authentication.register({
+    // 准入注册口是 connection 的子服务，已在 inject 里声明 `connection.authentication`。
+    ctx['connection.authentication'].register({
       authenticate(request) {
         const headers = request.headers
         const value = headers instanceof Headers ? headers.get(PAGE_HEADER) : headers?.[PAGE_HEADER]

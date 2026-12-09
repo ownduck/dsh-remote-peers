@@ -67,17 +67,19 @@ writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: 'gateway' }
 let provider
 let handler
 const pagePeer = { id: 'page-peer', dispose: async () => {} }
+const connection = {
+  createPeer: () => pagePeer,
+  createSharedFetchHandler: () => async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }),
+  authentication: { register: (rule) => { provider = rule.authenticate } },
+  fetch: { register: () => {} },
+  rpc: { handle: (scope, fn) => { handler = fn } },
+}
 const ctx = {
   typertGateway: { wireStream: async function* () {} },
   logger: Object.assign(() => ({ info: () => {}, warn: () => {}, debug: () => {}, error: () => {} }), {}),
-  get: (name) => (name === 'webServer' ? { port: upstreamPort } : undefined),
-  connection: {
-    createPeer: () => pagePeer,
-    createSharedFetchHandler: () => async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }),
-    authentication: { register: (rule) => { provider = rule.authenticate } },
-    fetch: { register: () => {} },
-    rpc: { handle: (scope, fn) => { handler = fn } },
-  },
+  get: (name) => (name === 'webServer' ? { port: upstreamPort } : name === 'connection' ? connection : undefined),
+  connection,
+  'connection.authentication': connection.authentication,
   effect: (fn) => fn(),
 }
 
