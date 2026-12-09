@@ -6739,6 +6739,14 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       }
     }
 
+    if (url.pathname === '/remote-peers/page/nodes' && method === 'GET') {
+      // 页面通道里的节点清单：远程页面的客户端连接只放基础通道，插件 RPC 到不了，
+      // 于是把同一份清单从网关这一层按 cookie 口径给出去，节点选择器才不是空的。
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, active: statusOf().active ?? '', peers }))
+      return
+    }
+
     if (url.pathname === '/remote-peers/hello' && method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({
