@@ -11140,6 +11140,31 @@ const markdownLabels = {
         return typeof result.value === 'string' ? result.value : ''
       }
 
+      /**
+       * 页面通道（网关整页打开）里，客户端连接只放基础通道，插件自己的 RPC 会被拒。
+       * 探一次 `status` 就知道该走哪条路：被拒之后整张方法表改走网关的同源 HTTP。
+       */
+      let pageChannel = false
+      const transportReady = (async () => {
+        const connection = ctx.get('connection')
+        if (connection === undefined) return
+        try {
+          await connection.rpc.call('/remote-peers', 'status', {})
+        } catch { pageChannel = true }
+      })()
+
+      const pageCall = async (endpoint, payload) => {
+        const response = await fetch('/remote-peers/page/rpc', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint, payload: payload ?? {} }),
+        })
+        const result = await response.json()
+        if (result?.ok !== true) throw new Error(result?.error?.message ?? `调用 ${endpoint} 失败`)
+        return result.value
+      }
+
       const api = {
         /**
          * 本机系统的目录选择器：桌面宿主自带原生选择器（`remote.directoryPicker.pick`）。
@@ -11147,6 +11172,8 @@ const markdownLabels = {
          */
         pickDirectory: pickLocalDirectory,
         async call(endpoint, payload) {
+          await transportReady
+          if (pageChannel) return pageCall(endpoint, payload)
           const connection = ctx.get('connection')
           if (connection === undefined) throw new Error('连接尚未就绪，请稍后重试')
           const result = await connection.rpc.call('/remote-peers', endpoint, payload ?? {})
@@ -11541,35 +11568,14 @@ const markdownLabels = {
         })
       })
 
-      /**
-       * 远程页面（网关整页打开）里，客户端连接只有基础通道，插件自己的 RPC 发不出去，
-       * 节点清单会一直是空的。这时改从网关的 cookie 口径拿同一份清单。
-       * @returns 清单与连接方式；不是页面通道或取不到时为 null
-       */
-      const peersOverPage = async () => {
-        try {
-          const res = await fetch('/remote-peers/page/nodes', { credentials: 'same-origin' })
-          if (res.ok !== true) return null
-          const body = await res.json()
-          return body?.ok === true ? body : null
-        } catch { return null }
-      }
-
       // 启动时先取一次「固定名单 + 连接方式 + 清单」，左栏入口不必等用户打开管理页；只放固定过的节点。
       Promise.all([
         api.call('status').catch(() => null),
         api.call('peers/list').catch(() => null),
         api.call('pin/list').catch(() => null),
-      ]).then(async ([state, list, pins]) => {
+      ]).then(([state, list, pins]) => {
         pinStore.ids = new Set(Array.isArray(pins?.pinned) ? pins.pinned : [])
-        const peers = list?.peers ?? []
-        if (peers.length > 0) {
-          syncPeers(peers, state?.active)
-          return
-        }
-        const page = await peersOverPage()
-        if (page !== null) syncPeers(page.peers ?? [], page.active)
-        else syncPeers([], state?.active)
+        syncPeers(list?.peers ?? [], state?.active)
       }).catch(() => {})
       /** 这一步就是上面那个「热更新窗口期」的探针：服务没就绪时记一笔，之后每次用到都会再取。 */
       if (layoutPort === null) reportClientFailure(api, 'layout-late', new Error('apply 时 layout 服务还没就绪'))

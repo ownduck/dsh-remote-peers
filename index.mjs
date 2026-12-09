@@ -6739,11 +6739,20 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       }
     }
 
-    if (url.pathname === '/remote-peers/page/nodes' && method === 'GET') {
-      // 页面通道里的节点清单：远程页面的客户端连接只放基础通道，插件 RPC 到不了，
-      // 于是把同一份清单从网关这一层按 cookie 口径给出去，节点选择器才不是空的。
+    // 页面通道：浏览器侧的插件 RPC 从这儿走。远程页面只放基础通道，`connection.rpc` 会被拒，
+    // 于是整张方法表从网关这层按 cookie 口径开一个入口，不必再一条条补路由。
+    if (url.pathname === '/remote-peers/page/rpc' && method === 'POST') {
+      let body
+      try {
+        body = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch {
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('invalid payload')
+        return
+      }
+      const answer = await handleRemotePeers(String(body?.endpoint ?? ''), body?.payload ?? {}, AbortSignal.timeout(120000))
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ ok: true, active: statusOf().active ?? '', peers }))
+      res.end(JSON.stringify(answer))
       return
     }
 
