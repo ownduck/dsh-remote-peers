@@ -4,7 +4,8 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request as requestHttp } from 'node:http'
+import { request as requestHttps } from 'node:https'
 import { createConnection } from 'node:net'
 import { hostname, homedir, networkInterfaces } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -194,6 +195,19 @@ const TOKEN_HEADER = 'x-dsh-lan-token'
 /** 当前生效的派生口令（来自网络密钥）：转发的请求都带它，浏览器侧看不到。 */
 let activePeerKey = ''
 
+/** 页面的口令 cookie：浏览器发不出自定义头，所以首跳用 `?token=` 换一张 cookie。 */
+const PAGE_COOKIE = 'dsh-peers-page'
+/**
+ * 网关代本机发起的页面请求标记。只在 Host 进程内出现：浏览器看不到、伪造不了，
+ * 本机网页服务凭它把这类请求认成本机 owner。
+ */
+const PAGE_HEADER = 'x-dsh-peers-page'
+/** 不往上游带、也不往浏览器带的逐跳头。 */
+const HOP_HEADERS = new Set([
+  'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade',
+  'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'expect',
+])
+
 /**
  * 挂载局域网网关。
  * @param ctx - 插件 Context，需已注入 connection。
@@ -373,6 +387,157 @@ export function apply(ctx, config = {}) {
   const wireStream = ctx.typertGateway.wireStream
   mark('wireStream ready')
 
+  // ── 页面通道：手机壳要打开的是本机这一整套页面 ───────────────────────────
+  // 页面里的地址都是相对路径，所以网关只做两件事：把不是插件端点、也不是 `/api` 的请求
+  // 整体转给本机网页服务，并附一枚只在本进程里存在的标记头。本机网页服务按这枚头
+  // 把这请求认成「本机 owner」，页面和它的 `/api` 调用因此都不需要额外的账号体系。
+  /** 本机网页服务的监听口；没挂网页服务就是 0，此时这台机器没有页面可开。 */
+  const webServerPort = () => {
+    const web = ctx.get('webServer')
+    return web !== undefined && typeof web.port === 'number' ? web.port : 0
+  }
+
+  /**
+   * 让带标记头的请求以本机 owner 通过网页服务准入。
+   * 标记头只由网关加（浏览器来的请求在转发前已被抹掉），所以这条通道等价于入网口令。
+   */
+  try {
+    connection.authentication.register({
+      authenticate(request) {
+        const headers = request.headers
+        const value = headers instanceof Headers ? headers.get(PAGE_HEADER) : headers?.[PAGE_HEADER]
+        return typeof value === 'string' && secretEquals(value, activePeerKey) ? peer : undefined
+      },
+    })
+    mark('page admission registered')
+  } catch (error) {
+    mark(`page admission failed ${String(error)}`)
+    logger.error('remote-peers: 页面通道注册失败 %s', String(error))
+  }
+
+  /** 转发给本机网页服务的头：权威换成回环，标记头加在这里；升级请求要保留逐跳头。 */
+  function pageHeaders(req, origin, keepHop = []) {
+    const headers = {}
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (value === undefined) continue
+      if (HOP_HEADERS.has(name) && !keepHop.includes(name)) continue
+      if (name === 'host' || name === 'cookie' || name === TOKEN_HEADER || name === PAGE_HEADER) continue
+      headers[name] = value
+    }
+    const authority = origin.slice('http://'.length)
+    headers.host = authority
+    headers[PAGE_HEADER] = activePeerKey
+    if (typeof req.headers.origin === 'string') headers.origin = origin
+    const referer = req.headers.referer
+    if (typeof referer === 'string') {
+      try {
+        const parsed = new URL(referer)
+        headers.referer = `${origin}${parsed.pathname}${parsed.search}`
+      } catch {
+        // 畸形 referer 直接丢掉：转发一个错的来源比没有来源更容易被拒。
+      }
+    }
+    return headers
+  }
+
+  /** 上游响应头：去掉逐跳头与本机网页服务的会话 cookie，绝对地址重定向改回相对。 */
+  function pageResponseHeaders(upstream, origin) {
+    const headers = {}
+    for (const [name, value] of Object.entries(upstream.headers)) {
+      if (value === undefined || HOP_HEADERS.has(name) || name === 'set-cookie') continue
+      headers[name] = value
+    }
+    const location = upstream.headers.location
+    if (typeof location === 'string' && location.startsWith(origin)) {
+      headers.location = location.slice(origin.length) === '' ? '/' : location.slice(origin.length)
+    }
+    return headers
+  }
+
+  /** 一次页面请求：流式转发，不缓冲整页。 */
+  function pageForward(req, res) {
+    const port = webServerPort()
+    if (port === 0) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      res.end('这台机器没有可打开的页面')
+      return
+    }
+    const origin = `http://127.0.0.1:${port}`
+    const upstream = requestHttp({
+      protocol: 'http:',
+      hostname: '127.0.0.1',
+      port,
+      method: req.method,
+      path: req.url ?? '/',
+      headers: pageHeaders(req, origin),
+    })
+    upstream.on('response', (answer) => {
+      res.writeHead(answer.statusCode ?? 502, pageResponseHeaders(answer, origin))
+      answer.pipe(res)
+      answer.on('error', () => res.destroy())
+    })
+    upstream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      }
+      if (!res.destroyed) res.end('本机网页服务没有响应')
+    })
+    req.pipe(upstream)
+  }
+
+  /** WebSocket 升级：原样隧道到本机网页服务，头按页面请求同一口径重写。 */
+  function pageUpgrade(req, socket, head) {
+    const port = webServerPort()
+    if (port === 0) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n')
+      return
+    }
+    const origin = `http://127.0.0.1:${port}`
+    const target = createConnection({ host: '127.0.0.1', port })
+    target.on('connect', () => {
+      const headers = pageHeaders(req, origin, ['connection', 'upgrade'])
+      const lines = [`${req.method} ${req.url} HTTP/1.1`]
+      for (const [name, value] of Object.entries(headers)) {
+        for (const item of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${item}`)
+      }
+      target.write(`${lines.join('\r\n')}\r\n\r\n`)
+      if (head !== undefined && head.length > 0) target.write(head)
+      socket.pipe(target)
+      target.pipe(socket)
+      socket.on('error', () => target.destroy())
+      target.on('error', () => socket.destroy())
+    })
+    target.on('error', () => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
+  }
+
+  /** 浏览器带来的口令：cookie 优先，其次是首跳的 `?token=`。 */
+  function pageKeyOf(headers, url) {
+    const cookie = headers.cookie
+    if (typeof cookie === 'string') {
+      for (const part of cookie.split(';')) {
+        const equals = part.indexOf('=')
+        if (equals < 0 || part.slice(0, equals).trim() !== PAGE_COOKIE) continue
+        return part.slice(equals + 1)
+      }
+    }
+    return url.searchParams.get('token') ?? ''
+  }
+
+  /** 没有口令时的页面：给出一个填口令的入口，而不是把 401 甩在脸上。 */
+  function pageLogin(res) {
+    const body = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>需要连接码</title>
+<style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#111;color:#e8e8e8;font:15px/1.7 system-ui}
+form{width:min(22rem,88vw);display:grid;gap:.75rem}p{margin:0;opacity:.8}
+input,button{font:inherit;border-radius:.55rem;border:1px solid #3a3a3a;background:#1b1b1b;color:inherit;padding:.7rem .9rem}
+button{border:0;background:#3b6cff;color:#fff}</style>
+<form method="get"><p>打开这台节点之前，先填连接码里的口令。</p>
+<input name="token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="口令">
+<button>打开</button></form>`
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(body)
+  }
+
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {
       logger.warn('remote-peers: 请求处理失败 %s', String(error))
@@ -384,6 +549,24 @@ export function apply(ctx, config = {}) {
   server.on('clientError', (error, socket) => {
     logger.debug('remote-peers: clientError %s', String(error))
     if (!socket.destroyed) socket.destroy()
+  })
+
+  /**
+   * 页面与 `/api` 的 WebSocket 升级同样走页面通道：口令认过之后原样隧道给本机网页服务。
+   * 这里不区分路径——插件自己的端点没有升级形态，剩下的都是网页服务认得的地址。
+   */
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', 'http://lan-peer.internal')
+    if (!addressAllowed(remoteAddressOf(req), settings.allowedCidrs)) {
+      socket.destroy()
+      return
+    }
+    const key = peerKey()
+    if (!peerKeyMatches(req.headers, key) && !secretEquals(pageKeyOf(req.headers, url), key)) {
+      socket.destroy()
+      return
+    }
+    pageUpgrade(req, socket, head)
   })
 
   server.on('error', (error) => {
@@ -6515,6 +6698,8 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
   async function handle(req, res) {
     const method = req.method ?? 'GET'
     const url = new URL(req.url ?? '/', 'http://lan-peer.internal')
+    /** 页面通道：既不是插件端点，也不是 `/api` 的请求，整体交给本机网页服务。 */
+    const pagePath = !url.pathname.startsWith('/remote-peers/') && !url.pathname.startsWith('/api/')
 
     const remote = remoteAddressOf(req)
     if (!addressAllowed(remote, settings.allowedCidrs)) {
@@ -6523,14 +6708,34 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
       req.destroy()
       return
     }
+    // 口令两种带法：机器间用请求头，浏览器用 cookie（首跳 `?token=` 换 cookie）。
     if (!peerKeyMatches(req.headers, peerKey())) {
-      res.writeHead(401, {
-        'content-type': 'text/plain; charset=utf-8',
-        'www-authenticate': 'Bearer realm="dsh-remote-peers"',
-      })
-      res.end('invalid or missing peer key')
-      req.destroy()
-      return
+      const supplied = pageKeyOf(req.headers, url)
+      if (!secretEquals(supplied, peerKey())) {
+        if (!pagePath) {
+          res.writeHead(401, {
+            'content-type': 'text/plain; charset=utf-8',
+            'www-authenticate': 'Bearer realm="dsh-remote-peers"',
+          })
+          res.end('invalid or missing peer key')
+          req.destroy()
+          return
+        }
+        pageLogin(res)
+        return
+      }
+      // 口令走了地址栏就先换 cookie 再回干净地址：口令不留在这台手机的浏览历史里。
+      if (url.searchParams.get('token') !== null) {
+        const clean = new URL(url)
+        clean.searchParams.delete('token')
+        res.writeHead(302, {
+          location: `${clean.pathname}${clean.search}`,
+          'set-cookie': `${PAGE_COOKIE}=${peerKey()}; Path=/; HttpOnly; SameSite=Strict`,
+          'cache-control': 'no-store',
+        })
+        res.end()
+        return
+      }
     }
 
     if (url.pathname === '/remote-peers/hello' && method === 'GET') {
@@ -6541,6 +6746,8 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
         port: typeof server.address() === 'object' && server.address() !== null ? server.address().port : null,
         product: 'dsh-remote-peers',
         version: readOwnVersion(),
+        /** 页面通道：`page` 为真表示这台节点能整页打开（手机上就是它的壳）。 */
+        page: webServerPort() !== 0,
         /** 远端同步的身份与监听口：对端配对时读它，不靠推算。未启用时为空。 */
         syncthing: { deviceId: syncLoad().deviceId, syncPort: syncLoad().listenPort, enabled: syncLoad().master },
       }))
@@ -6702,6 +6909,19 @@ function peerPassRoute(path, upstreamPath, paramsOf, headersOf) {
 
     if (url.pathname === '/remote-peers/webrtc' && method === 'POST') {
       await screenWebrtc(req, res)
+      return
+    }
+
+    if (url.pathname === '/remote-peers/mesh' && method === 'GET') {
+      const port = webServerPort()
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ type: 'remote-peers/mesh', page: port !== 0, webPort: port }))
+      return
+    }
+
+    // 页面通道：剩下的路径都是本机网页服务自己的地址（`/`、`/plugins/*`、静态资源…）。
+    if (pagePath) {
+      pageForward(req, res)
       return
     }
 

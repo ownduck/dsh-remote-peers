@@ -24,6 +24,7 @@ const selfContained = [
   'probe-assets.mjs',
   'probe-modes.mjs',
   'probe-identity.mjs',
+  'probe-page-channel.mjs',
   'probe-queue.mjs',
   'probe-stop.mjs',
   'probe-render-page.mjs',

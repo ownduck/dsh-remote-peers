@@ -90,6 +90,24 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。只�
 
 端口对内网卡开放，Windows 若弹防火墙提示请允许「专用网络」。
 
+## 页面通道
+
+手机壳要打开的是某一台节点**整页的 DSH**，而页面里的地址全是相对路径。网关因此把自己
+不认识的路径（既不是 `/remote-peers/*`，也不是 `/api/*`）整体转给本机网页服务
+`127.0.0.1:<webServer.port>`：
+
+- 权威换成回环：`Host`/`Origin`/`Referer` 都改写，否则宿主按同源规则直接拒；
+  `Host` 还必须落在回环上，这是 DNS rebinding 的防线。
+- 附一枚 `x-dsh-peers-page` 头，值就是派生口令。`connection.authentication` 里注册了同一条
+  verifier：带这枚头的请求以本机 owner Peer 通过准入，因此页面与它的 `/api` 调用都不用再登一次。
+  浏览器来的请求在转发前会被抹掉这枚头，所以只有网关自己能走进这条通道。
+- 浏览器发不出自定义头：首跳用 `?token=<口令>`，网关换成 `HttpOnly; SameSite=Strict` 的
+  `dsh-peers-page` cookie 后 302 回干净地址，口令不留在手机浏览历史里。没口令时给一个填口令的页面。
+- `upgrade` 事件同路：页面与 `/api` 的 WebSocket 原样隧道到本机网页服务。
+- `hello` 的 `page` 如实报出这台节点有没有页面可开；`GET /remote-peers/mesh` 给出监听口。
+
+口令、来源白名单与其它端点同一把，**没有另做账号体系**。
+
 ## 端口段位表
 
 一切由虚拟地址 `10.126.126.X` 的末段 `X`（0–254，四段才认，否则抛 `虚拟地址不合法`）索引，
@@ -137,7 +155,9 @@ DeepSeek Harness 的远端互联插件：**只做插件，不改本体**。只�
 
 对外（网关，需口令）：
 
-- `GET /remote-peers/hello` → `{ type, instanceId, port, version }`
+- `GET /remote-peers/hello` → `{ type, instanceId, port, version, page }`
+- `GET /remote-peers/mesh` → `{ type, page, webPort }`：这台节点能不能整页打开
+- 其余路径 → 页面通道，转给本机网页服务（见「页面通道」）
 - `POST /api/<namespace>/<method>` → 与桌面浏览器同一个信封
   `{ type:'client-request', rpcId, method, payload: { args: {...} } }`
 - `GET /remote-peers/stream?endpoint=<ns>/<method>&payload=<urlencoded json>` → **SSE 真流**：
