@@ -60,7 +60,7 @@ equal('get 带回节点 id', got.id, 'p1')
 const pong = await peers.execute({ action: 'ping', node: 'nvidia' })
 equal('ping 调 ping 并透传节点', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'ping|nvidia')
 check('ping 渲染可达', peers.output.render({ action: 'ping' }, pong).map((part) => part.text).join('').includes('可达'))
-check('list 渲染成行', peers.output.render({ action: 'list' }, [got]).map((part) => part.text).join('').includes('nvidia'))
+check('list 渲染成行', peers.output.render({ action: 'list' }, { peers: [got] }).map((part) => part.text).join('').includes('nvidia'))
 
 const ssh = registered.find((tool) => tool.name === 'remote_ssh')
 const sftp = registered.find((tool) => tool.name === 'remote_sftp')
@@ -96,7 +96,7 @@ equal('remove 把 directory 传下去', [calls.at(-1)?.key, ...calls.at(-1)?.arg
 
 await sftp.execute({ action: 'progress' })
 equal('progress 调 transferStatus', calls.at(-1)?.key, 'transferStatus')
-check('progress 渲染进度与速度', sftp.output.render({ action: 'progress' }, answers.transferStatus).map((part) => part.text).join('').includes('MB/s'))
+check('progress 渲染进度与速度', sftp.output.render({ action: 'progress' }, { transfers: answers.transferStatus }).map((part) => part.text).join('').includes('MB/s'))
 
 let refused = ''
 try {

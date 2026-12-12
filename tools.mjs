@@ -113,7 +113,7 @@ function fmtEta(ms) {
 /** progress 动作把在跑的传输渲染成人读进度；其余动作照旧回 JSON。 */
 function renderSftp(args, value) {
   if (args?.action === 'progress') {
-    const rows = Array.isArray(value) ? value : []
+    const rows = Array.isArray(value?.transfers) ? value.transfers : []
     if (rows.length === 0) return plain('当前没有正在进行的传输')
     return plain(rows.map((t) => {
       const head = t.action === 'upload' ? '上传' : '下载'
@@ -187,7 +187,7 @@ const sftpTool = (nodes) => ({
       case 'remove':
         return await nodes.remove(node, args?.path, args?.directory === true)
       case 'progress':
-        return nodes.transferStatus()
+        return { transfers: nodes.transferStatus() }
       default:
         throw new Error(`未知的 action「${action}」；可用：list / upload / download / mkdir / rename / remove / progress`)
     }
@@ -221,7 +221,7 @@ const PING_REASON = {
 function renderPeers(args, value) {
   const action = String(args?.action ?? '')
   if (action === 'list') {
-    const rows = Array.isArray(value) ? value : []
+    const rows = Array.isArray(value?.peers) ? value.peers : []
     if (rows.length === 0) return plain('本网当前没有已登记的远程节点')
     return plain(rows.map((row) => {
       const meta = peerMeta(row)
@@ -274,7 +274,7 @@ const peersTool = (nodes) => ({
     const action = String(args?.action ?? '')
     switch (action) {
       case 'list':
-        return nodes.list()
+        return { peers: nodes.list() }
       case 'get':
         return nodes.resolve(String(args?.node ?? ''))
       case 'ping':
