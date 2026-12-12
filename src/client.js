@@ -1,5 +1,6 @@
 /** 源码入口（esbuild 打桩前）：不带上 ModuleLoader 外壳，构建脚本统一加 banner/footer。 */
 const react = require('react')
+const qrcode = require('qrcode-generator')
 import { SCROLL_SKIN, T, styles } from './theme.js'
 import { copyGlyph, checkGlyph, databaseGlyph, gaugeGlyph, contextGlyph, downloadGlyph, openInAppGlyph, folderGlyph, navFolderGlyph, navBackGlyph, navForwardGlyph, navUpGlyph, navHomeGlyph, caretDownGlyph, refreshGlyph, fullscreenGlyph, exitFullscreenGlyph, collapseGlyph, caretRightGlyph, triangleFillGlyph, renameGlyph, pinGlyph, newChatGlyph, searchGlyph, slidersGlyph, listGlyph, eyeOffGlyph, chatGlyph, archiveGlyph, backArrowGlyph, fileGlyph, closeGlyph, warningGlyph, retryGlyph, sendGlyph, stopGlyph, spinnerGlyph, sendingGlyph, toBottomGlyph, plusGlyph, queueGlyph, editOutlineGlyph, trashGlyph, sendOutlineGlyph, checkOutlineGlyph, closeOutlineGlyph, chevronGlyph, chevronLeftGlyph, chevronRightGlyph, terminalGlyph, monitorGlyph, viewOptionsGlyph, groupByGlyph, orderByGlyph, archivedFilterGlyph } from './icons.js'
 import { diagNote, codeLanguageOf, isImagePath, PdfPreview, ImagePreview, ExcelPreview, renderPreviewLoading, formatBytes, renderCsvBody, previewModeOf, extOf } from './preview.js'
@@ -767,6 +768,9 @@ const markdownLabels = {
       const [gatewayBusy, setGatewayBusy] = useState('')
       const [gatewayError, setGatewayError] = useState('')
       const [gatewayCopied, setGatewayCopied] = useState(false)
+      /** 连接码二维码：hover 浮出预览，点击复制二维码 PNG 图像。 */
+      const [qrHover, setQrHover] = useState(false)
+      const [qrCopied, setQrCopied] = useState(false)
       /** 中继弹窗：null 表示没开；开着时 draft 是待保存的一份配置。 */
       const [relayOpen, setRelayOpen] = useState(false)
       const [relayDraft, setRelayDraft] = useState({ kind: 'public', rows: [], prefix: '' })
@@ -793,6 +797,7 @@ const markdownLabels = {
       const addressCopiedTimer = useRef(0)
       const pathCopiedTimer = useRef(0)
       const gatewayCopiedTimer = useRef(0)
+      const qrCopiedTimer = useRef(0)
       const relayCopiedTimer = useRef(0)
       useEffect(() => () => {
         clearTimeout(addressCopiedTimer.current)
@@ -2610,6 +2615,50 @@ const markdownLabels = {
           setGatewayError(`复制失败：${errorText(failure)}`)
         }
       }, [])
+
+      /** 离屏画一张连接码二维码：白底黑码，cellPx 为每模块像素，便于清晰复制。 */
+      const gatewayQrCanvas = (text, cellPx) => {
+        const qr = qrcode(0, 'M')
+        qr.addData(text)
+        qr.make()
+        const count = qr.getModuleCount()
+        const quiet = 4
+        const total = (count + quiet * 2) * cellPx
+        const canvas = document.createElement('canvas')
+        canvas.width = total
+        canvas.height = total
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, total, total)
+        ctx.fillStyle = '#111111'
+        for (let row = 0; row < count; row++) {
+          for (let col = 0; col < count; col++) {
+            if (qr.isDark(row, col)) {
+              ctx.fillRect((col + quiet) * cellPx, (row + quiet) * cellPx, cellPx, cellPx)
+            }
+          }
+        }
+        return canvas
+      }
+
+      /** 复制二维码 PNG 到剪贴板：离屏高清画，失败弹一句话。 */
+      const copyGatewayQrImage = async (code) => {
+        if (code === '') return
+        try {
+          const canvas = gatewayQrCanvas(code, 8)
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+          if (blob === null) throw new Error('qr render failed')
+          if (typeof ClipboardItem === 'undefined' || typeof navigator.clipboard?.write !== 'function') {
+            throw new Error('当前环境不支持复制图像')
+          }
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+          setQrCopied(true)
+          clearTimeout(qrCopiedTimer.current)
+          qrCopiedTimer.current = setTimeout(() => setQrCopied(false), 1600)
+        } catch (failure) {
+          setGatewayError(`二维码复制失败：${errorText(failure)}`)
+        }
+      }
 
       const joinByCode = useCallback(async () => {
         const code = gatewayInput.trim()
@@ -4823,12 +4872,44 @@ const markdownLabels = {
                   onClick: () => void copyGatewayCode(code),
                 }, code === '' ? '—' : code),
                 h('button', {
-                  style: gatewayCopied ? { ...styles.buttonCopied, flexShrink: 0 } : { ...styles.button, flexShrink: 0 },
+                  style: gatewayCopied ? { ...styles.button, flexShrink: 0, marginLeft: 6 } : { ...styles.button, flexShrink: 0, marginLeft: 6 },
                   disabled: code === '',
                   onClick: () => void copyGatewayCode(code),
                 }, gatewayCopied
                   ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制')
                   : '复制'),
+                h('div', {
+                  style: { position: 'relative', flexShrink: 0, display: 'inline-flex', alignItems: 'center' },
+                  onMouseEnter: () => { if (code !== '') setQrHover(true) },
+                  onMouseLeave: () => setQrHover(false),
+                },
+                  h('button', {
+                    disabled: code === '',
+                    'aria-label': '二维码',
+                    style: qrCopied
+                      ? { ...styles.buttonCopied, flexShrink: 0 }
+                      : { ...styles.tableAction, flexShrink: 0 },
+                    onClick: () => void copyGatewayQrImage(code),
+                  }, qrCopied
+                    ? h('span', { style: styles.buttonBusy }, checkGlyph(12), '已复制')
+                    : '二维码'),
+                  qrHover && code !== ''
+                    ? h('div', {
+                        style: {
+                          position: 'absolute', left: '100%', top: 0, marginLeft: 8, zIndex: 50,
+                          background: '#fff', border: '1px solid var(--dsh-border, #e5e5e5)',
+                          borderRadius: 10, padding: 10, boxShadow: '0 6px 20px rgba(0,0,0,0.14)',
+                          whiteSpace: 'nowrap',
+                        },
+                      },
+                        h('img', {
+                          src: gatewayQrCanvas(code, 4).toDataURL('image/png'),
+                          style: { width: 148, height: 148, display: 'block', borderRadius: 4 },
+                        }),
+                        h('div', { style: { marginTop: 8, fontSize: 11.5, color: '#6b7280', textAlign: 'center' } },
+                          '手机扫码加入；点按钮复制图像'))
+                    : null,
+                ),
               )
             : null,
           h('div', { style: styles.row },
