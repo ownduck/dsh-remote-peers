@@ -9,8 +9,8 @@ const calls = []
 const answers = {
   execute: { node: 'nvidia', command: 'echo hi', ok: true, code: 0, stdout: 'hi', stderr: '', elapsedMs: 12 },
   listDir: { node: 'nvidia', path: 'C:\\work', entries: [], total: 0 },
-  upload: { node: 'nvidia', from: 'C:\\a.txt', to: 'C:\\b.txt', realPath: 'C:\\Users\\x\\b.txt', bytes: 3 },
-  download: { node: 'nvidia', from: 'C:\\b.txt', to: 'C:\\a.txt', bytes: 3 },
+  upload: { transferId: 't1', node: 'nvidia', action: 'upload', from: 'C:\\a.txt', to: 'C:\\b.txt', total: 3, status: 'running' },
+  download: { transferId: 't2', node: 'nvidia', action: 'download', from: 'C:\\b.txt', to: 'C:\\a.txt', total: 3, status: 'running' },
   mkdir: { node: 'nvidia', path: 'C:\\x', done: true },
   rename: { node: 'nvidia', from: 'C:\\x', to: 'C:\\y', done: true },
   remove: { node: 'nvidia', path: 'C:\\x', done: true },
@@ -84,9 +84,11 @@ equal('list 调 listDir', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 
 await sftp.execute({ node: 'nvidia', action: 'upload', localPath: 'C:\\a.txt', path: 'C:\\b.txt' })
 equal('upload 调 upload（本机路径在前）', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'upload|nvidia|C:\\a.txt|C:\\b.txt')
 const uploaded = await sftp.execute({ node: 'nvidia', action: 'upload', localPath: 'C:\\a.txt', path: 'C:\\b.txt' })
-check('对端绝对路径原样回到工具层', (uploaded?.realPath ?? '') === 'C:\\Users\\x\\b.txt')
+check('upload 发起即返回 transferId', uploaded?.transferId === 't1' && uploaded?.status === 'running')
 await sftp.execute({ node: 'nvidia', action: 'download', path: 'C:\\b.txt', localPath: 'C:\\a.txt' })
 equal('download 调 download', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'download|nvidia|C:\\b.txt|C:\\a.txt')
+const downloaded = await sftp.execute({ node: 'nvidia', action: 'download', path: 'C:\\b.txt', localPath: 'C:\\a.txt' })
+check('download 发起即返回 transferId', downloaded?.transferId === 't2' && downloaded?.status === 'running')
 await sftp.execute({ node: 'nvidia', action: 'mkdir', path: 'C:\\x' })
 equal('mkdir 调 mkdir', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'mkdir|nvidia|C:\\x')
 await sftp.execute({ node: 'nvidia', action: 'rename', path: 'C:\\x', to: 'C:\\y' })
@@ -148,6 +150,11 @@ check('会话里注册 remote_task 的卡片', client.includes("{ name: 'tool.ca
 check('卡片 chrome 用原生 DisclosureRow', client.includes('hostPrimitives?.DisclosureRow'))
 check('卡片正文走原生 MarkdownText', client.includes('labels: markdownLabels'))
 check('卡片运行期轮询任务表', client.includes("api.call('task/live', { node: nodeArg })"))
+
+// 传输卡的数据通路：后台传输表 → 宿主 `transfer/live` 端点 → 会话里那一行卡片轮询。
+check('宿主有 transfer/live 端点', host.includes("case 'transfer/live':"))
+check('会话里注册 remote_sftp 的卡片', client.includes("{ name: 'tool.call.toolview', key: 'remote_sftp' }"))
+check('卡片运行期轮询传输表', client.includes("api.call('transfer/live', { node: nodeArg })"))
 
 // P1 远端同步骨架：二进制、实例、身份、记录镜像与路由都得在。
 check('同步实例复用固定版本与校验和', host.includes("version: '2.1.7'") && host.includes('3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1'))

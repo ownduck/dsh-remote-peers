@@ -698,6 +698,15 @@ button{border:0;background:#3b6cff;color:#fff}</style>
             }))
           return ok({ tasks })
         }
+        case 'transfer/live': {
+          // 会话里的传输卡按 id 或节点取当前传输；表在内存里，进程重启就没了。
+          const id = typeof payload?.id === 'string' ? payload.id.trim() : ''
+          const node = typeof payload?.node === 'string' ? payload.node.trim() : ''
+          const transfers = transferStatus()
+            .filter((item) => id === '' || item.id === id)
+            .filter((item) => node === '' || item.node === node)
+          return ok({ transfers })
+        }
         case 'sync/status':
           return ok(syncStatusOf())
         case 'sync/enable':
@@ -4861,13 +4870,14 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   const liveTaskOfPeer = new Map()
 
   /**
-   * 在跑的 SFTP 传输：插话问进度时按现读的 loaded 现算速度与 ETA，不起定时器、不轮询。
+   * 在跑的 SFTP 传输：工具发起后立即返回，传输在本插件进程里后台跑完。
+   * 进度按现读的 loaded 现算速度与 ETA，不起定时器、不轮询；
    * 传完标 done 暂留 10 秒，让传完立刻问也能读到最终值，之后自己清掉。
    */
   const activeTransfers = new Map()
 
   function beginTransfer(entry) {
-    const record = { id: randomUUID(), loaded: 0, startedAt: Date.now(), done: false, error: '', ...entry }
+    const record = { id: randomUUID(), loaded: 0, startedAt: Date.now(), done: false, error: '', result: null, ...entry }
     activeTransfers.set(record.id, record)
     return record
   }
@@ -4878,6 +4888,19 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       record.loaded += chunk.byteLength
       yield chunk
     }
+  }
+
+  /** 后台跑一条传输：job 返回最终结果字段，错误写进 record.error，不向外抛。 */
+  function startTransfer(record, job) {
+    void (async () => {
+      try {
+        record.result = await job()
+      } catch (error) {
+        record.error = error instanceof Error ? error.message : String(error)
+      } finally {
+        finishTransfer(record)
+      }
+    })()
   }
 
   function finishTransfer(record, error) {
@@ -4907,7 +4930,9 @@ button{border:0;background:#3b6cff;color:#fff}</style>
         elapsedMs,
         etaMs: record.done ? 0 : (speed > 0 ? (remaining / speed) * 1000 : 0),
         done: record.done,
+        status: record.done ? (record.error === '' ? 'done' : 'failed') : 'running',
         error: record.error,
+        result: record.result,
       }
     })
   }
@@ -4956,7 +4981,7 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       const result = await sshSftpList({ sessionId, path: target })
       return { node: nodeLabelOf(peer), ...result }
     },
-    /** 本机 → 对端。整文件流式传，范围由对端的权限档说了算。 */
+    /** 本机 → 对端。校验通过后后台传，工具立即返回 transferId。 */
     async upload(key, localPath, remotePath) {
       const source = resolve(String(localPath ?? ''))
       if (!existsSync(source)) throw new Error(`本机没有这个文件：${source}`)
@@ -4967,27 +4992,28 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       const record = beginTransfer({
         node: nodeLabelOf(peer), action: 'upload', from: source, to: target, total: stats.size,
       })
-      try {
-        await pipeline(
-          createReadStream(source),
-          (chunks) => countTransferChunks(record, chunks),
-          sftp.createWriteStream(target),
-        )
-      } catch (error) {
-        // 失败多半是越出权限档或目录不存在：把对端根目录一并报出来，模型下一次就能直接改路径。
-        finishTransfer(record, error)
-        const root = await sftpRealPathOf(sftp, '/')
-        throw Object.assign(new Error(`上传到 ${target} 失败：${error?.message ?? error}`
-          + `。对端默认工作区是 ${root ?? '（拿不到）'}：不写盘符也不写开头斜杠的相对写法（如 x.exe、out/a.exe）会落在它下面；`
-          + '写开头斜杠或盘符按绝对路径算，权限档「仅工作区」时必须是它登记的工作区目录。'), {
-          code: 'ssh/sftp-upload-failed',
-        })
-      }
-      finishTransfer(record)
-      invalidateSftpDir(sessionId, sftpParentOf(target))
-      return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, target), bytes: stats.size }
+      startTransfer(record, async () => {
+        try {
+          await pipeline(
+            createReadStream(source),
+            (chunks) => countTransferChunks(record, chunks),
+            sftp.createWriteStream(target),
+          )
+        } catch (error) {
+          // 失败多半是越出权限档或目录不存在：把对端根目录一并报出来，进度卡上看得到。
+          const root = await sftpRealPathOf(sftp, '/')
+          throw Object.assign(new Error(`上传到 ${target} 失败：${error?.message ?? error}`
+            + `。对端默认工作区是 ${root ?? '（拿不到）'}：不写盘符也不写开头斜杠的相对写法（如 x.exe、out/a.exe）会落在它下面；`
+            + '写开头斜杠或盘符按绝对路径算，权限档「仅工作区」时必须是它登记的工作区目录。'), {
+            code: 'ssh/sftp-upload-failed',
+          })
+        }
+        invalidateSftpDir(sessionId, sftpParentOf(target))
+        return { bytes: stats.size, realPath: await sftpRealPathOf(sftp, target) }
+      })
+      return { transferId: record.id, node: record.node, action: 'upload', from: source, to: target, total: stats.size, status: 'running' }
     },
-    /** 对端 → 本机。目录会在本机先建好。 */
+    /** 对端 → 本机。校验通过后后台传，工具立即返回 transferId。 */
     async download(key, remotePath, localPath) {
       const target = resolve(String(localPath ?? ''))
       const { peer, sessionId, sftp } = await nodeSftpOf(key)
@@ -4998,18 +5024,15 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       const record = beginTransfer({
         node: nodeLabelOf(peer), action: 'download', from: source, to: target, total: Number(stats?.size ?? 0),
       })
-      try {
+      startTransfer(record, async () => {
         await pipeline(
           sftp.createReadStream(source, { highWaterMark: 64 * 1024 }),
           (chunks) => countTransferChunks(record, chunks),
           createWriteStream(target),
         )
-      } catch (error) {
-        finishTransfer(record, error)
-        throw error
-      }
-      finishTransfer(record)
-      return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, source), bytes: statSync(target).size }
+        return { bytes: statSync(target).size, realPath: await sftpRealPathOf(sftp, source) }
+      })
+      return { transferId: record.id, node: record.node, action: 'download', from: source, to: target, total: record.total, status: 'running' }
     },
     async mkdir(key, path) {
       const { peer, sessionId, sftp } = await nodeSftpOf(key)

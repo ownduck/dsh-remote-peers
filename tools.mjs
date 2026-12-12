@@ -120,7 +120,9 @@ function renderSftp(args, value) {
       const pct = Math.round((t.percent ?? 0) * 100)
       const speed = (t.speedBps ?? 0) / 1048576
       const stat = `已传 ${MB(t.loaded)}/${MB(t.total)} MB（${pct}%），平均 ${speed.toFixed(2)} MB/s，已用 ${Math.round((t.elapsedMs ?? 0) / 1000)} 秒`
-      const tail = t.done === true ? '已完成' : `预计还剩 ${fmtEta(t.etaMs)}`
+      const tail = t.done === true
+        ? (t.error ? `失败：${t.error}` : `已完成 ${MB(t.result?.bytes)} MB → ${t.result?.realPath}`)
+        : `预计还剩 ${fmtEta(t.etaMs)}`
       return `[${head} → ${t.node}] ${t.from} → ${t.to}\n${stat}，${tail}`
     }).join('\n\n'))
   }
@@ -135,7 +137,8 @@ const sftpTool = (nodes) => ({
     + '上传的 localPath 是**调用方本机**的路径，下载的 localPath 也落在调用方本机；`path` / `to` 才是对端路径。'
     + 'upload / mkdir / rename / remove 的结果带 `realPath`：对端自己解析出的绝对路径，可直接引用；'
     + '`to` / `path` 仍是虚拟根口径的相对写法。'
-    + '传输进行中用户问「进度如何 / 速度多少 / 还要多久」时，用 `progress` 动作查当前传输，不需要 node。'
+    + 'upload / download 是后台传输：发起后立即返回 transferId，不等传完，进度由会话卡片显示；'
+    + '用户问「进度如何 / 速度多少 / 传完没」时用 `progress` 动作查当前传输，不需要 node。'
     + REFERENCE_NOTE,
   parameters: {
     type: 'object',

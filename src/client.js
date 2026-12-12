@@ -11264,6 +11264,84 @@ const markdownLabels = {
       /** 在会话里把 `remote_task` 这一行换成上面的卡（按工具名命中，未命中才走原生通用行）。 */
       ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'remote_task' }, RemoteTaskCard))
 
+      /* ── 会话里的「文件传输」卡：upload/download 发起即返回，卡片按 400ms 轮询 transfer/live，
+            显示百分比 / 速度 / ETA，传完换终稿；模型不参与轮询，不花 token。 */
+      const fmtMb = (bytes) => `${(Number(bytes ?? 0) / 1048576).toFixed(1)} MB`
+      const fmtSpeed = (bps) => `${(Number(bps ?? 0) / 1048576).toFixed(1)} MB/s`
+      const fmtDur = (ms) => {
+        const s = Math.max(0, Math.round(Number(ms ?? 0) / 1000))
+        return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`
+      }
+
+      function RemoteTransferCard(props) {
+        const disclosure = props.useDisclosure()
+        /** 工具入参里的节点名与动作，用来在 live 表里认领自己这一条。 */
+        const nodeArg = String(props.block.args?.text('node') ?? '')
+        const actionArg = String(props.block.args?.text('action') ?? '')
+        const [live, setLive] = useState(null)
+
+        useEffect(() => {
+          let alive = true
+          let timer = 0
+          const poll = async () => {
+            try {
+              const value = await api.call('transfer/live', { node: nodeArg })
+              if (!alive) return
+              const list = Array.isArray(value?.transfers) ? value.transfers : []
+              const hit = list
+                .filter((item) => (nodeArg === '' || item.node === nodeArg)
+                  && (actionArg === '' || item.action === actionArg))
+                .pop() ?? null
+              setLive(hit)
+              if (hit?.done === true) {
+                alive = false
+                return
+              }
+            } catch {
+              // 端点暂时不可用：留着上一帧，继续试。
+            }
+            if (alive) timer = setTimeout(poll, 400)
+          }
+          poll()
+          return () => { alive = false; clearTimeout(timer) }
+        }, [nodeArg, actionArg])
+
+        const failed = live?.done === true && live.error !== ''
+        const done = live?.done === true && !failed
+        const running = live !== null && !done && !failed
+        const pct = Math.round(Number(live?.percent ?? 0) * 100)
+        const badge = live === null
+          ? '准备中'
+          : running ? `传输中 ${pct}%` : failed ? '失败' : '已完成'
+        const body = live === null
+          ? '等待传输开始…'
+          : running
+            ? `已传 ${fmtMb(live.loaded)} / ${fmtMb(live.total)} · ${fmtSpeed(live.speedBps)} · 约剩 ${fmtDur(live.etaMs)}`
+            : done
+              ? `已完成 ${fmtMb(live.result?.bytes ?? live.loaded)} · 用时 ${fmtDur(live.elapsedMs)} → ${live.result?.realPath ?? live.to}`
+              : String(live.error ?? '传输失败')
+        const icon = actionArg === 'download' ? downloadGlyph(16) : fileGlyph(16)
+
+        if (HostDisclosureRow === null) return h('div', { style: RT_TEXT }, body)
+        return h(HostDisclosureRow, {
+          icon,
+          title: actionArg === 'download' ? '文件下载' : '文件上传',
+          open: disclosure.expanded,
+          expandable: true,
+          expandOnRowClick: true,
+          keepContentWhenOpen: true,
+          onToggle: disclosure.toggle,
+          running,
+          collapsedContent: h('span', null,
+            nodeArg === '' ? null : [nodeArg, h('span', { style: RT_SEP, 'data-shimmer-decoration': true })],
+            h('span', { style: failed ? { color: 'var(--dsw-alias-state-error-primary, #d92d20)' } : { color: RT_CAPTION } }, badge)),
+          children: h('div', { style: RT_BODY }, h('div', { style: failed ? { color: 'var(--dsw-alias-state-error-primary, #d92d20)' } : RT_TEXT }, body)),
+        })
+      }
+
+      /** 在会话里把 `remote_sftp` 这一行换成上面的传输卡（按工具名命中，未命中才走原生通用行）。 */
+      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'remote_sftp' }, RemoteTransferCard))
+
 
       /** 渲染器里的未捕获异常也落一份 diag.log：面板空白时才有据可查（热更新会重复 apply，装一次即可）。 */
       if (globalThis.addEventListener !== undefined && globalThis.__rpErrorHook !== true) {
