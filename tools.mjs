@@ -102,6 +102,31 @@ const sshTool = (nodes) => ({
  * 它们都要先拿同一条 SSH 会话，分成两枚只会让子 agent 多记一个名字。
  * @param nodes - `remoteNodes` 服务
  */
+const MB = (n) => (Number(n) / 1048576).toFixed(1)
+
+function fmtEta(ms) {
+  const s = Math.round(Number(ms) / 1000)
+  if (s <= 0) return '即将完成'
+  return s < 60 ? `约 ${s} 秒` : `约 ${Math.round(s / 60)} 分钟`
+}
+
+/** progress 动作把在跑的传输渲染成人读进度；其余动作照旧回 JSON。 */
+function renderSftp(args, value) {
+  if (args?.action === 'progress') {
+    const rows = Array.isArray(value) ? value : []
+    if (rows.length === 0) return plain('当前没有正在进行的传输')
+    return plain(rows.map((t) => {
+      const head = t.action === 'upload' ? '上传' : '下载'
+      const pct = Math.round((t.percent ?? 0) * 100)
+      const speed = (t.speedBps ?? 0) / 1048576
+      const stat = `已传 ${MB(t.loaded)}/${MB(t.total)} MB（${pct}%），平均 ${speed.toFixed(2)} MB/s，已用 ${Math.round((t.elapsedMs ?? 0) / 1000)} 秒`
+      const tail = t.done === true ? '已完成' : `预计还剩 ${fmtEta(t.etaMs)}`
+      return `[${head} → ${t.node}] ${t.from} → ${t.to}\n${stat}，${tail}`
+    }).join('\n\n'))
+  }
+  return plain(JSON.stringify(value, undefined, 2))
+}
+
 const sftpTool = (nodes) => ({
   name: 'remote_sftp',
   description:
@@ -110,6 +135,7 @@ const sftpTool = (nodes) => ({
     + '上传的 localPath 是**调用方本机**的路径，下载的 localPath 也落在调用方本机；`path` / `to` 才是对端路径。'
     + 'upload / mkdir / rename / remove 的结果带 `realPath`：对端自己解析出的绝对路径，可直接引用；'
     + '`to` / `path` 仍是虚拟根口径的相对写法。'
+    + '传输进行中用户问「进度如何 / 速度多少 / 还要多久」时，用 `progress` 动作查当前传输，不需要 node。'
     + REFERENCE_NOTE,
   parameters: {
     type: 'object',
@@ -118,8 +144,8 @@ const sftpTool = (nodes) => ({
       node: NODE_PARAM,
       action: {
         type: 'string',
-        enum: ['list', 'upload', 'download', 'mkdir', 'rename', 'remove'],
-        description: '要做的事。list 只读目录，不会递归。',
+        enum: ['list', 'upload', 'download', 'mkdir', 'rename', 'remove', 'progress'],
+        description: '要做的事。list 只读目录，不会递归；progress 查当前在跑的上传/下载进度，不需要 node。',
       },
       path: {
         type: 'string',
@@ -134,14 +160,14 @@ const sftpTool = (nodes) => ({
       to: { type: 'string', description: 'rename 的目标路径（对端）。' },
       directory: { type: 'boolean', description: 'remove 时对目录置 true（走 rmdir），文件缺省走 unlink。' },
     },
-    required: ['node', 'action'],
+    required: ['action'],
   },
   output: {
     schema: {
       type: 'object',
       additionalProperties: true,
     },
-    render: (_args, value) => plain(JSON.stringify(value, undefined, 2)),
+    render: renderSftp,
   },
   isConcurrencySafe: () => true,
   async execute(args) {
@@ -160,8 +186,10 @@ const sftpTool = (nodes) => ({
         return await nodes.rename(node, args?.path, args?.to)
       case 'remove':
         return await nodes.remove(node, args?.path, args?.directory === true)
+      case 'progress':
+        return nodes.transferStatus()
       default:
-        throw new Error(`未知的 action「${action}」；可用：list / upload / download / mkdir / rename / remove`)
+        throw new Error(`未知的 action「${action}」；可用：list / upload / download / mkdir / rename / remove / progress`)
     }
   },
 })

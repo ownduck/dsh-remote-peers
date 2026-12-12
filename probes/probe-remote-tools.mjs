@@ -17,6 +17,7 @@ const answers = {
   task: { node: 'nvidia', sessionId: 'rp-abc', workspace: 'C:\\Users\\x\\Documents\\vertax-work\\default-workspace\\remote-peers\\wuxiao(10.126.126.1)', files: [], text: '好了', elapsedMs: 20 },
   resolve: { id: 'p1', label: 'nvidia', machine: 'DESKTOP-0R13E8Q', note: 'nvidia', kind: 'desktop', vip: '10.126.126.79' },
   ping: { label: 'nvidia', ok: true, instanceId: 'rp-abc', port: 20079, version: '0.4.0' },
+  transferStatus: [{ id: 't1', node: 'nvidia', action: 'upload', from: 'C:\\a.txt', to: 'a.txt', loaded: 10485760, total: 41943040, percent: 0.25, speedBps: 2097152, elapsedMs: 3000, etaMs: 12000, done: false, error: '' }],
 }
 
 const nodes = {}
@@ -76,7 +77,8 @@ equal('ssh 把参数原样递给宿主', JSON.stringify(calls.at(-1)?.args), JSO
 equal('ssh 结果原样回到工具层', sshResult.stdout, 'hi')
 check('ssh 渲染带节点与命令', ssh.output.render({}, sshResult).map((part) => part.text).join('').includes('[nvidia] $ echo hi'))
 
-check('sftp 的六种 action', sftp?.parameters?.properties?.action?.enum?.join(' ') === 'list upload download mkdir rename remove')
+check('sftp 的七种 action', sftp?.parameters?.properties?.action?.enum?.join(' ') === 'list upload download mkdir rename remove progress')
+check('progress 不需要 node', !sftp?.parameters?.required?.includes('node'))
 await sftp.execute({ node: 'nvidia', action: 'list', path: 'C:\\work' })
 equal('list 调 listDir', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'listDir|nvidia|C:\\work')
 await sftp.execute({ node: 'nvidia', action: 'upload', localPath: 'C:\\a.txt', path: 'C:\\b.txt' })
@@ -91,6 +93,10 @@ await sftp.execute({ node: 'nvidia', action: 'rename', path: 'C:\\x', to: 'C:\\y
 equal('rename 调 rename', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'rename|nvidia|C:\\x|C:\\y')
 await sftp.execute({ node: 'nvidia', action: 'remove', path: 'C:\\x', directory: true })
 equal('remove 把 directory 传下去', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'remove|nvidia|C:\\x|true')
+
+await sftp.execute({ action: 'progress' })
+equal('progress 调 transferStatus', calls.at(-1)?.key, 'transferStatus')
+check('progress 渲染进度与速度', sftp.output.render({ action: 'progress' }, answers.transferStatus).map((part) => part.text).join('').includes('MB/s'))
 
 let refused = ''
 try {

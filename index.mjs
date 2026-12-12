@@ -4860,6 +4860,58 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   /** 每个节点最近一次远端任务的实时状态：会话里那张任务卡按它渲染过程，任务一结束就地显示终稿。 */
   const liveTaskOfPeer = new Map()
 
+  /**
+   * 在跑的 SFTP 传输：插话问进度时按现读的 loaded 现算速度与 ETA，不起定时器、不轮询。
+   * 传完标 done 暂留 10 秒，让传完立刻问也能读到最终值，之后自己清掉。
+   */
+  const activeTransfers = new Map()
+
+  function beginTransfer(entry) {
+    const record = { id: randomUUID(), loaded: 0, startedAt: Date.now(), done: false, error: '', ...entry }
+    activeTransfers.set(record.id, record)
+    return record
+  }
+
+  /** 源 → 目标之间的分块计数：每收一块累加一块，收尾由 pipeline 负责。 */
+  async function* countTransferChunks(record, chunks) {
+    for await (const chunk of chunks) {
+      record.loaded += chunk.byteLength
+      yield chunk
+    }
+  }
+
+  function finishTransfer(record, error) {
+    record.done = true
+    record.finishedAt = Date.now()
+    if (error instanceof Error) record.error = error.message
+    setTimeout(() => activeTransfers.delete(record.id), 10_000).unref?.()
+  }
+
+  /** 查询当前传输：速度与 ETA 按平均口径现算，不存进表里。 */
+  function transferStatus() {
+    const now = Date.now()
+    return [...activeTransfers.values()].map((record) => {
+      const elapsedMs = (record.finishedAt ?? now) - record.startedAt
+      const speed = elapsedMs > 0 ? record.loaded / (elapsedMs / 1000) : 0
+      const remaining = Math.max(0, record.total - record.loaded)
+      return {
+        id: record.id,
+        node: record.node,
+        action: record.action,
+        from: record.from,
+        to: record.to,
+        loaded: record.loaded,
+        total: record.total,
+        percent: record.total > 0 ? record.loaded / record.total : 0,
+        speedBps: speed,
+        elapsedMs,
+        etaMs: record.done ? 0 : (speed > 0 ? (remaining / speed) * 1000 : 0),
+        done: record.done,
+        error: record.error,
+      }
+    })
+  }
+
   const remoteNodeApi = {
     list: () => peers.map((item) => ({
       id: item.id,
@@ -4887,6 +4939,8 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       const result = await pingPeer(peer.id)
       return { label: nodeLabelOf(peer), ...result }
     },
+    /** 当前在跑的 SFTP 传输进度：插话问进度时现读现算，不轮询。 */
+    transferStatus,
     /** 一条命令；`timeoutMs` 缺省 10 秒，和面板的保活命令一致。 */
     async execute(key, command, timeoutMs) {
       const { peer, sessionId } = await nodeSessionOf(key)
@@ -4910,10 +4964,18 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       if (stats.isDirectory()) throw new Error('上传只收单个文件；目录请先在远端建好、再逐个传')
       const { peer, sessionId, sftp } = await nodeSftpOf(key)
       const target = toolSftpPath(remotePath, await nodeHomeOf(sessionId))
+      const record = beginTransfer({
+        node: nodeLabelOf(peer), action: 'upload', from: source, to: target, total: stats.size,
+      })
       try {
-        await pipeline(createReadStream(source), sftp.createWriteStream(target))
+        await pipeline(
+          createReadStream(source),
+          (chunks) => countTransferChunks(record, chunks),
+          sftp.createWriteStream(target),
+        )
       } catch (error) {
         // 失败多半是越出权限档或目录不存在：把对端根目录一并报出来，模型下一次就能直接改路径。
+        finishTransfer(record, error)
         const root = await sftpRealPathOf(sftp, '/')
         throw Object.assign(new Error(`上传到 ${target} 失败：${error?.message ?? error}`
           + `。对端默认工作区是 ${root ?? '（拿不到）'}：不写盘符也不写开头斜杠的相对写法（如 x.exe、out/a.exe）会落在它下面；`
@@ -4921,6 +4983,7 @@ button{border:0;background:#3b6cff;color:#fff}</style>
           code: 'ssh/sftp-upload-failed',
         })
       }
+      finishTransfer(record)
       invalidateSftpDir(sessionId, sftpParentOf(target))
       return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, target), bytes: stats.size }
     },
@@ -4932,7 +4995,20 @@ button{border:0;background:#3b6cff;color:#fff}</style>
       const stats = await sftpCall(sftp, 'lstat', [source])
       if (isDirMode(stats?.mode)) throw new Error('这是目录，不能当文件下载')
       mkdirSync(dirname(target), { recursive: true })
-      await pipeline(sftp.createReadStream(source, { highWaterMark: 64 * 1024 }), createWriteStream(target))
+      const record = beginTransfer({
+        node: nodeLabelOf(peer), action: 'download', from: source, to: target, total: Number(stats?.size ?? 0),
+      })
+      try {
+        await pipeline(
+          sftp.createReadStream(source, { highWaterMark: 64 * 1024 }),
+          (chunks) => countTransferChunks(record, chunks),
+          createWriteStream(target),
+        )
+      } catch (error) {
+        finishTransfer(record, error)
+        throw error
+      }
+      finishTransfer(record)
       return { node: nodeLabelOf(peer), from: source, to: target, realPath: await sftpRealPathOf(sftp, source), bytes: statSync(target).size }
     },
     async mkdir(key, path) {
