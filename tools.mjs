@@ -167,6 +167,97 @@ const sftpTool = (nodes) => ({
 })
 
 /**
+ * `remote_peers`：只读查询本网已登记的远程节点——清单、定位、可达性。
+ * 模型不知道清单时会把节点名当本机硬件查，这枚工具让它先核对再动手。
+ * @param nodes - `remoteNodes` 服务
+ */
+const KIND_LABEL = { desktop: '桌面端', mobile: '手机端' }
+
+/** 清单一行：显示名在前，机器名 / 备注 / 端类型 / vip 作元信息。 */
+function peerMeta(row) {
+  return [
+    row.machine && row.machine !== row.label ? `机器名 ${row.machine}` : '',
+    row.note && row.note !== row.label ? `备注 ${row.note}` : '',
+    KIND_LABEL[row.kind] ?? row.kind,
+    row.vip,
+  ].filter((item) => item !== '').join('，')
+}
+
+const PING_REASON = {
+  'peer-not-found': '节点不在清单里',
+  'gateway-off': '跨域网关未启用，这个节点暂不可访问',
+  'lan-off': '局域网连接方式未启用，这个节点暂不可访问',
+  'token-rejected': '对端拒绝了令牌（版本不一致或密钥不符）',
+}
+
+function renderPeers(args, value) {
+  const action = String(args?.action ?? '')
+  if (action === 'list') {
+    const rows = Array.isArray(value) ? value : []
+    if (rows.length === 0) return plain('本网当前没有已登记的远程节点')
+    return plain(rows.map((row) => {
+      const meta = peerMeta(row)
+      return `• ${row.label}${meta === '' ? '' : `（${meta}）`} [${row.id}]`
+    }).join('\n'))
+  }
+  if (action === 'get') {
+    const meta = peerMeta(value)
+    return plain([`${value.label}${meta === '' ? '' : `（${meta}）`}`, `节点 id：${value.id}`, '把 label 或 id 作为 node 参数传给 remote_ssh / remote_sftp / remote_task。'].join('\n'))
+  }
+  const reason = PING_REASON[value.reason] ?? value.reason
+  return plain(value.ok === true
+    ? `[${value.label}] 可达，对端版本 ${value.version ?? '（未知）'}，对端端口 ${value.port ?? '（未知）'}`
+    : `[${value.label}] 不可达：${reason}`)
+}
+
+const peersTool = (nodes) => ({
+  name: 'remote_peers',
+  description:
+    '查询本网已登记的远程节点清单与可达性，只读，不执行任何命令。'
+    + '\n\n什么时候用：用户提到节点名或备注（上下文目录里列出来的那些，如 nvidia、doubao），'
+    + '或问「有哪些节点/机器」「这个节点在不在」「某台机器怎么样」——先调它核对清单与在线状态，'
+    + '不要把名字当成本机硬件（如本机显卡）或软件去查。'
+    + '拿到节点后：执行命令用 remote_ssh，搬文件用 remote_sftp，交整件任务用 remote_task。',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['list', 'get', 'ping'],
+        description: 'list：列出全部已登记节点；get：按名字/备注/机器名/id 定位一个节点并返回详情；ping：探一次该节点是否可达。',
+      },
+      node: {
+        type: 'string',
+        description: 'get / ping 用：节点名（左栏显示的那个名字）、备注、机器名或节点 id。list 不需要。',
+      },
+    },
+    required: ['action'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: true,
+    },
+    render: renderPeers,
+  },
+  isConcurrencySafe: () => true,
+  async execute(args) {
+    const action = String(args?.action ?? '')
+    switch (action) {
+      case 'list':
+        return nodes.list()
+      case 'get':
+        return nodes.resolve(String(args?.node ?? ''))
+      case 'ping':
+        return nodes.ping(String(args?.node ?? ''))
+      default:
+        throw new Error(`未知的 action「${action}」；可用：list / get / ping`)
+    }
+  },
+})
+
+/**
  * `remote_task`：把活交给**对端自己的 agent**，在对端自己的环境里做完再回话。
  * 与 `remote_ssh` 的分工：那边是本端写死一条命令让对端照着执行，这里是让对端自己判断怎么做。
  * @param nodes - `remoteNodes` 服务
@@ -270,10 +361,12 @@ export function registerRemoteTools(ctx, nodes) {
     const disposeSsh = ctx.tools.register(sshTool(nodes))
     const disposeSftp = ctx.tools.register(sftpTool(nodes))
     const disposeTask = ctx.tools.register(taskTool(nodes))
+    const disposePeers = ctx.tools.register(peersTool(nodes))
     return () => {
       disposeSsh?.()
       disposeSftp?.()
       disposeTask?.()
+      disposePeers?.()
     }
   }, 'remote-peers/tools: 远程节点工具')
 }

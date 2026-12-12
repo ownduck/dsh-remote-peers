@@ -1,4 +1,4 @@
-// 冒烟：`tools.mjs` 这两枚工具的参数与新宿主 `remoteNodes` 服务的分派。
+// 冒烟：`tools.mjs` 这几枚工具的参数与新宿主 `remoteNodes` 服务的分派。
 // 不开宿主、不连节点：把 `tools` / `remoteNodes` 用替身塞进去，只看工具层的契约。
 import { apply, name, inject } from '../tools.mjs'
 import { readFileSync } from 'node:fs'
@@ -15,6 +15,8 @@ const answers = {
   rename: { node: 'nvidia', from: 'C:\\x', to: 'C:\\y', done: true },
   remove: { node: 'nvidia', path: 'C:\\x', done: true },
   task: { node: 'nvidia', sessionId: 'rp-abc', workspace: 'C:\\Users\\x\\Documents\\vertax-work\\default-workspace\\remote-peers\\wuxiao(10.126.126.1)', files: [], text: '好了', elapsedMs: 20 },
+  resolve: { id: 'p1', label: 'nvidia', machine: 'DESKTOP-0R13E8Q', note: 'nvidia', kind: 'desktop', vip: '10.126.126.79' },
+  ping: { label: 'nvidia', ok: true, instanceId: 'rp-abc', port: 20079, version: '0.4.0' },
 }
 
 const nodes = {}
@@ -24,7 +26,10 @@ for (const key of Object.keys(answers)) {
     return answers[key]
   }
 }
-nodes.list = () => [{ id: 'p1', name: 'nvidia', machine: 'DESKTOP-0R13E8Q' }]
+nodes.list = () => {
+  calls.push({ key: 'list', args: [] })
+  return [{ id: 'p1', label: 'nvidia', machine: 'DESKTOP-0R13E8Q', note: 'nvidia', kind: 'desktop', vip: '10.126.126.79' }]
+}
 
 const registered = []
 const ctx = {
@@ -41,7 +46,20 @@ const ctx = {
 check('入口名是 preset 里引用的那一行', name === 'remote-peers-tools')
 check('依赖 tools + remoteNodes', inject.includes('tools') && inject.includes('remoteNodes'))
 apply(ctx)
-equal('注册三枚工具', registered.map((tool) => tool.name).join('、'), 'remote_ssh、remote_sftp、remote_task')
+equal('注册四枚工具', registered.map((tool) => tool.name).join('、'), 'remote_ssh、remote_sftp、remote_task、remote_peers')
+
+const peers = registered.find((tool) => tool.name === 'remote_peers')
+check('peers 三个只读 action', peers?.parameters?.properties?.action?.enum?.join(' ') === 'list get ping')
+check('peers list 不需要 node', !peers?.parameters?.required?.includes('node'))
+await peers.execute({ action: 'list' })
+equal('list 调 remoteNodes.list', calls.at(-1)?.key, 'list')
+const got = await peers.execute({ action: 'get', node: 'nvidia' })
+equal('get 调 resolve 并透传节点', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'resolve|nvidia')
+equal('get 带回节点 id', got.id, 'p1')
+const pong = await peers.execute({ action: 'ping', node: 'nvidia' })
+equal('ping 调 ping 并透传节点', [calls.at(-1)?.key, ...calls.at(-1)?.args].join('|'), 'ping|nvidia')
+check('ping 渲染可达', peers.output.render({ action: 'ping' }, pong).map((part) => part.text).join('').includes('可达'))
+check('list 渲染成行', peers.output.render({ action: 'list' }, [got]).map((part) => part.text).join('').includes('nvidia'))
 
 const ssh = registered.find((tool) => tool.name === 'remote_ssh')
 const sftp = registered.find((tool) => tool.name === 'remote_sftp')

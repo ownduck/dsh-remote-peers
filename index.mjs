@@ -4019,6 +4019,32 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     return `${peer?.host ?? ''}:${peer?.port ?? ''}`
   }
 
+  const KIND_LABEL = { desktop: '桌面端', mobile: '手机端' }
+
+  /**
+   * 每轮组装 prompt 时现读 `peers` 渲染节点目录；空清单返回空串，不占篇幅。
+   * 在线 / 延迟是动态探活，不放这里，由 remote_peers 工具 ping 现查。
+   */
+  function renderPeerCatalog() {
+    if (peers.length === 0) return ''
+    const lines = peers.map((item) => {
+      const label = nodeLabelOf(item)
+      const machine = String(item?.name ?? '')
+      const vip = item?.gateway?.vip ?? ''
+      const kind = KIND_LABEL[item?.kind] ?? ''
+      const parts = [label]
+      if (machine !== '' && machine !== label) parts.push(`机器名 ${machine}`)
+      if (vip !== '') parts.push(vip)
+      if (kind !== '') parts.push(kind)
+      return `- ${parts.join('，')}（节点 id ${item.id}）`
+    })
+    return [
+      '本网已登记的远程节点（提到下面的名字或备注、或问"有哪些节点/机器/某台在不在"时，属于远程节点：'
+        + '先用 remote_peers 核对清单与在线状态，不要把名字当成本机硬件或软件去查；在节点上执行命令用 remote_ssh）：',
+      ...lines,
+    ].join('\n')
+  }
+
   /** 工具只递过来一个名字：id、备注、机器名、「备注(机器名)」都认。 */
   function nodeOf(key) {
     const text = String(key ?? '').trim()
@@ -4835,7 +4861,32 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   const liveTaskOfPeer = new Map()
 
   const remoteNodeApi = {
-    list: () => peers.map((item) => ({ id: item.id, name: nodeLabelOf(item), machine: String(item?.name ?? '') })),
+    list: () => peers.map((item) => ({
+      id: item.id,
+      label: nodeLabelOf(item),
+      machine: String(item?.name ?? ''),
+      note: String(item?.note ?? ''),
+      kind: String(item?.kind ?? 'unknown'),
+      vip: item?.gateway?.vip ?? '',
+    })),
+    /** 按节点名 / 备注 / 机器名 / id 定位一个节点，返回与 list 同口径的摘要。 */
+    resolve(key) {
+      const peer = nodeOf(key)
+      return {
+        id: peer.id,
+        label: nodeLabelOf(peer),
+        machine: String(peer?.name ?? ''),
+        note: String(peer?.note ?? ''),
+        kind: String(peer?.kind ?? 'unknown'),
+        vip: peer?.gateway?.vip ?? '',
+      }
+    },
+    /** 探一次对端可达性：复用面板的 hello 探测，不建 SSH 会话。 */
+    async ping(key) {
+      const peer = nodeOf(key)
+      const result = await pingPeer(peer.id)
+      return { label: nodeLabelOf(peer), ...result }
+    },
     /** 一条命令；`timeoutMs` 缺省 10 秒，和面板的保活命令一致。 */
     async execute(key, command, timeoutMs) {
       const { peer, sessionId } = await nodeSessionOf(key)
@@ -5029,6 +5080,20 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     })
   } catch (error) {
     mark(`remoteNodes tools inject throw ${error?.stack ?? error}`)
+  }
+
+  // 每轮组装 prompt 时现读 peers 渲染节点目录：模型认得出 nvidia 是节点，不会当本机显卡查。
+  try {
+    ctx.inject(['systemPrompt'], (scope) => {
+      scope.systemPrompt.context({
+        name: 'remote-peers:catalog',
+        order: 130,
+        interpolate: false,
+        text: () => renderPeerCatalog(),
+      })
+    })
+  } catch (error) {
+    mark(`remoteNodes catalog inject throw ${error?.stack ?? error}`)
   }
 
   /**
