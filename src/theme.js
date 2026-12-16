@@ -81,6 +81,19 @@ export const SCROLL_SKIN = [
   /* 骨架底：原生 `--dsw-alias-bg-skeleton`，没有这个别名时退回一层淡灰 */
   '[data-rp-skeleton] { background: var(--dsw-alias-bg-skeleton, rgba(0, 0, 0, 0.06));'
   + ' animation: dsh-rp-skeleton 2s cubic-bezier(0.36, 0, 0.64, 1) infinite; }',
+  /* 节点选择器：双文案按工具行宽度断点显隐（对齐 skill-experts / 宿主模型按钮口径），不跑 JS 测宽。
+     宽行显完整文案「节点」；中行退首字「节」；最窄只剩图标。最近 inline-size 容器是宿主工具行。 */
+  '[data-rp-peer-trigger] { display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;'
+  + ' flex: 0 1 auto; min-width: 0; height: 28px; padding: 0 6px; border: 1px solid'
+  + ' var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 12%, transparent)); border-radius: 999px;'
+  + ' background: var(--dsw-alias-bg-layer-1, color-mix(in srgb, CanvasText 3%, transparent));'
+  + ' color: var(--dsw-alias-label-primary, CanvasText); font: inherit; font-size: 12px; font-weight: 500;'
+  + ' line-height: 1; cursor: pointer; }',
+  '[data-rp-peer-trigger]:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 6%, transparent)); }',
+  '[data-rp-peer-full] { white-space: nowrap; }',
+  '[data-rp-peer-short] { display: none; white-space: nowrap; }',
+  '@container (max-width: 460px) { [data-rp-peer-full] { display: none; } [data-rp-peer-short] { display: inline; } }',
+  '@container (max-width: 360px) { [data-rp-peer-short] { display: none; } }',
 
 ].join('\n')
 

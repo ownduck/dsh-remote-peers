@@ -126,16 +126,21 @@ export function insertPeerChip(ctx, peer, name, sessionId) {
   }
 }
 
-const wrapStyle = { position: 'relative', display: 'inline-flex', alignItems: 'center' }
+const wrapStyle = { position: 'relative', display: 'inline-flex', alignItems: 'center', minWidth: 0 }
 
-/** 与技能专家那颗胶囊同一副骨架：1px 细边、layer-1 底、28px 高、12px 字。 */
+/** 与技能专家那颗胶囊同一副骨架：1px 细边、layer-1 底、28px 高、12px 字；细节尺寸走 CSS 断点。 */
 const triggerStyle = (active) => ({
   display: 'inline-flex',
   alignItems: 'center',
   gap: 5,
   boxSizing: 'border-box',
+  flex: '0 1 auto',
+  minWidth: 0,
+  maxWidth: '100%',
+  overflow: 'hidden',
+  whiteSpace: 'nowrap',
   height: 28,
-  padding: '0 10px 0 8px',
+  padding: '0 6px',
   border: '1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 12%, transparent))',
   borderRadius: 999,
   background: active
@@ -149,17 +154,18 @@ const triggerStyle = (active) => ({
   cursor: 'pointer',
 })
 
-/** 面板：向上弹、不透明 layer-2、16px 圆角、6px 内边距，和输入框里已有的发现浮层同一套。 */
-const menuStyle = {
+/** 面板：锚在按钮 wrap 内，不挂 body；宽随内容，夹在 200~340px 与视口内；上下方向按余量选。 */
+const menuStyle = (align, placement) => ({
   position: 'absolute',
-  bottom: 'calc(100% + 6px)',
-  left: 0,
+  ...(placement === 'below' ? { top: 'calc(100% + 4px)' } : { bottom: 'calc(100% + 4px)' }),
+  ...(align === 'left' ? { left: 0 } : { right: 0 }),
   zIndex: 10000,
   boxSizing: 'border-box',
   display: 'flex',
   flexDirection: 'column',
-  width: 300,
-  maxWidth: 'min(300px, calc(100vw - 24px))',
+  width: 'fit-content',
+  minWidth: 'min(200px, calc(100vw - 24px))',
+  maxWidth: 'min(340px, calc(100vw - 24px))',
   maxHeight: 360,
   overflowY: 'auto',
   overscrollBehavior: 'contain',
@@ -168,7 +174,7 @@ const menuStyle = {
   background: 'var(--dsw-alias-bg-layer-2, Canvas)',
   color: 'var(--dsw-alias-label-primary, CanvasText)',
   boxShadow: 'var(--dsw-elevation-prominent, 0 8px 28px rgba(0,0,0,0.18))',
-}
+})
 
 const rowStyle = (hovered) => ({
   display: 'flex',
@@ -229,9 +235,29 @@ export function PeerNodeButton(props) {
   const [hover, setHover] = useState(false)
   const [state, setState] = useState(() => props.snapshot())
   const [hoveredRow, setHoveredRow] = useState('')
+  /** 菜单水平对齐：靠左展开还是靠右向左展开，按锚点到视口边缘的余量选。 */
+  const [align, setAlign] = useState('left')
+  /** 菜单上下方向：上方余量足就向上，否则向下；对齐宿主模型菜单与技能专家口径。 */
+  const [placement, setPlacement] = useState('above')
   const wrapRef = useRef(null)
+  const btnRef = useRef(null)
 
   useEffect(() => props.subscribe(() => setState(props.snapshot())), [props.subscribe])
+
+  useEffect(() => {
+    if (!open) return
+    const btn = btnRef.current
+    if (btn === null) return
+    const rect = btn.getBoundingClientRect()
+    const vw = window.innerWidth
+    const vh = window.visualViewport?.height ?? window.innerHeight
+    const menuW = Math.min(340, vw - 24)
+    const roomRight = vw - rect.right
+    setAlign(roomRight >= menuW ? 'left' : 'right')
+    const spaceAbove = rect.top - 12
+    const spaceBelow = vh - rect.bottom - 12
+    setPlacement(spaceAbove >= 200 || spaceAbove >= spaceBelow ? 'above' : 'below')
+  }, [open])
 
   useEffect(() => {
     if (!open) return undefined
@@ -260,6 +286,8 @@ export function PeerNodeButton(props) {
   return h('div', { style: wrapStyle, ref: wrapRef },
     h('button', {
       type: 'button',
+      ref: btnRef,
+      'data-rp-peer-trigger': '',
       'aria-label': '节点',
       'aria-haspopup': 'listbox',
       'aria-expanded': open,
@@ -270,12 +298,13 @@ export function PeerNodeButton(props) {
       onClick: () => setOpen(!open),
     },
       h('span', { style: { display: 'inline-flex', flex: 'none' } }, monitorGlyph(14)),
-      h('span', null, '节点'),
+      h('span', { 'data-rp-peer-full': '' }, '节点'),
+      h('span', { 'data-rp-peer-short': '', 'aria-hidden': 'true' }, '节'),
       h('span', {
         style: { display: 'inline-flex', flex: 'none', color: 'var(--dsw-alias-label-tertiary, rgba(0,0,0,0.45))' },
       }, caretDownGlyph()),
     ),
-    open === true ? h('div', { style: menuStyle, role: 'listbox', 'aria-label': '远程节点' },
+    open === true ? h('div', { style: menuStyle(align, placement), role: 'listbox', 'aria-label': '远程节点' },
       peers.length === 0
         ? h('p', { style: { ...styles.muted, margin: 0, padding: '8px 10px' } }, '暂无可用节点')
         : peers.map((peer) => h('button', {
