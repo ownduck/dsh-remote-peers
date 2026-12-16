@@ -1141,7 +1141,7 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   registerChannel()
 
   // ── 跨域网关（EasyTier，免管理员）────────────────────────────────────
-  // 内核以 `--no-tun` 运行：不建虚拟网卡、不请求提权，节点之间仍可用虚拟 IP 互相访问；
+  // 内核以 no_tun 模式运行（写进配置 toml 的 flags）：不建虚拟网卡、不请求提权，节点之间仍可用虚拟 IP 互相访问；
   // 本机再用 `--port-forward` 把每个网关节点的网关端口提到 127.0.0.1，既有 RPC 只认 host:port。
   /** 网名前缀的规则：建网、改前缀共用一条，别两处各写一份。 */
   const NETWORK_PREFIX_RE = /^[a-z0-9][a-z0-9-]{0,30}-$/u
@@ -1151,6 +1151,10 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   const gatewayFile = join(settings.stateDir, 'gateway.json')
   const gatewayBin = join(settings.stateDir, 'easytier', GATEWAY.version)
   const gatewayLog = join(settings.stateDir, 'easytier-core.log')
+  // 内核从可写配置目录启动：2.7.1 纯命令行启动的实例把配置判为只读，RPC 加转发规则会被拒；
+  // 把网络身份/中继/监听口写进目录里的 toml，实例才是 EDITABLE，运行期才能挂本地转发口。
+  const gatewayConfigDir = join(settings.stateDir, 'et-config')
+  const gatewayConfigFile = join(gatewayConfigDir, 'instance.toml')
   let gateway = loadGateway(gatewayFile)
   /** 派生口令的当前值：模块级的转发函数只认它，网关一有变化就刷新。 */
   activePeerKey = peerKey()
@@ -1304,23 +1308,51 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     })
   }
 
+  /** toml 基础字符串：JSON 转义与 toml 普通字符串兼容，直接复用 JSON.stringify 包一层双引号。 */
+  const tomlString = (text) => JSON.stringify(String(text ?? ''))
+
+  /**
+   * 把网关身份落成内核认的 toml，放进配置目录。
+   * 网络名/密钥/中继/虚拟地址/监听口都来自这份文件，命令行不再传任何网络选项——
+   * 否则 2.7.1 会把实例判成只读，RPC 加转发规则被拒。
+   */
+  function writeGatewayConfig() {
+    mkdirSync(gatewayConfigDir, { recursive: true })
+    // 清掉目录里残留的旧 toml，避免内核一次加载多个实例。
+    for (const entry of safeReaddir(gatewayConfigDir)) {
+      const full = join(gatewayConfigDir, entry)
+      if (full.endsWith('.toml') && full !== gatewayConfigFile) {
+        try { rmSync(full, { force: true }) } catch { /* 占用就留着 */ }
+      }
+    }
+    const listeners = [
+      `tcp://0.0.0.0:${gateway.listenPort}`,
+      `udp://0.0.0.0:${gateway.listenPort}`,
+    ]
+    const peers = gateway.relay.map((u) => String(u).trim()).filter((u) => u !== '')
+    const lines = [
+      `hostname = ${tomlString(`${hostname()}@${NODE_KIND}`)}`,
+      `ipv4 = ${tomlString(gateway.vip)}`,
+      `listeners = ${JSON.stringify(listeners)}`,
+      '',
+      '[network_identity]',
+      `network_name = ${tomlString(gateway.network.name)}`,
+      `network_secret = ${tomlString(gateway.network.secret)}`,
+      '',
+    ]
+    for (const uri of peers) {
+      lines.push('[[peer]]', `uri = ${tomlString(uri)}`, '')
+    }
+    lines.push('[flags]', 'no_tun = true', 'enable_udp_fec = true', '')
+    writeFileSync(gatewayConfigFile, lines.join('\n'))
+  }
+
   function coreArgs() {
-    const args = [
-      '--no-tun',
-      // UDP 直连隧道开 FEC 前向纠错，抗公网 UDP 丢包（对端也需 2.7.1 且开启才生效）。
-      '--enable-udp-fec',
-      '-i', gateway.vip,
-      '--network-name', gateway.network.name,
-      '--network-secret', gateway.network.secret,
-      // 主机名带上端类型标记（`名字@desktop`）：内核把它随成员公告带给全网，
-      // 别的端不用额外发请求就能读出这是什么端。本插件自己永远是桌面端。
-      '--hostname', `${hostname()}@${NODE_KIND}`,
-      '-l', String(gateway.listenPort),
+    // 网络身份全部来自配置目录里的 toml；命令行只留配置目录与 RPC 口（rpc-portal 是独立字段，不触发只读合并）。
+    return [
+      '--config-dir', gatewayConfigDir,
       '--rpc-portal', `127.0.0.1:${gateway.rpcPort}`,
     ]
-    for (const relay of gateway.relay) if (relay.trim() !== '') args.push('-p', relay.trim())
-    // 转发口一律在运行中按约定动态加：内核重启后由同步循环补回来，不必写进启动参数。
-    return args
   }
 
   /** 跑一条命令并收齐输出（超时直接杀掉，不让状态查询挂住面板）。 */
@@ -1430,6 +1462,8 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     }
     // 内核的两个口是死号：占用就直接起不来并在面板上报错，不顺移——顺移等于把自己的端口偷偷换了。
     saveGateway()
+    // 先落可写配置 toml，再起内核；身份/中继/监听口变了都随这次启动刷新。
+    writeGatewayConfig()
     gatewayPhase = 'starting'
     gatewayError = ''
     const core = await ensureCore()
