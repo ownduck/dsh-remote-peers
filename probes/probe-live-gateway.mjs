@@ -3,22 +3,23 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, gatewayTokenOf } from '../index.mjs'
+import { localCorePath, stateDir } from './_state.mjs'
 
-const from = 'F:\\data\\var\\dsh\\remote-peers\\gateway.json'
+const from = join(stateDir(), 'gateway.json')
 const real = JSON.parse(readFileSync(from, 'utf8'))
-const corePath = 'F:\\data\\var\\dsh\\remote-peers\\easytier\\2.6.4\\easytier-core.exe'
-if (!existsSync(corePath)) { console.log('内核不在，跳过真机冒烟'); process.exit(0) }
+const corePath = localCorePath()
+if (corePath === '' || !existsSync(corePath)) { console.log('内核不在，跳过真机冒烟'); process.exit(0) }
 
-const stateDir = join(tmpdir(), `rp-live-${process.pid}`)
-rmSync(stateDir, { recursive: true, force: true })
-mkdirSync(stateDir, { recursive: true })
+const probeDir = join(tmpdir(), `rp-live-${process.pid}`)
+rmSync(probeDir, { recursive: true, force: true })
+mkdirSync(probeDir, { recursive: true })
 for (const file of ['state.json', 'gateway.json', 'peers.json']) {
-  const path = join('F:\\data\\var\\dsh\\remote-peers', file)
-  if (existsSync(path)) copyFileSync(path, join(stateDir, file))
+  const path = join(stateDir(), file)
+  if (existsSync(path)) copyFileSync(path, join(probeDir, file))
 }
-writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: 'gateway' }))
-// 内核复用已下载的那份，别为冒烟再拉 33MB。
-symlinkSync('F:\\data\\var\\dsh\\remote-peers\\easytier', join(stateDir, 'easytier'), 'junction')
+writeFileSync(join(probeDir, 'modes.json'), JSON.stringify({ active: 'gateway' }))
+// 内核复用已下载的那份，别为冒烟再拉 40MB。
+symlinkSync(join(stateDir(), 'easytier'), join(probeDir, 'easytier'), 'junction')
 
 let handler
 const ctx = {
@@ -32,7 +33,7 @@ const ctx = {
   },
   effect: (fn) => fn(),
 }
-apply(ctx, { listenHost: '127.0.0.1', listenPort: 36421, stateDir, allowedCidrs: ['127.0.0.0/8'], sshServerPort: 36422 })
+apply(ctx, { listenHost: '127.0.0.1', listenPort: 36421, stateDir: probeDir, allowedCidrs: ['127.0.0.0/8'], sshServerPort: 36422 })
 const call = async (method, payload) => {
   const result = await handler(method, payload ?? {}, undefined)
   if (result?.error) throw new Error(`${method}: ${result.error.message}`)

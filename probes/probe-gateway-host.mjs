@@ -4,13 +4,14 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../index.mjs'
+import { localCorePath } from './_state.mjs'
 
 const stateDir = process.env.RP_GW_STATE ?? join(tmpdir(), 'rp-gateway-probe')
 let handler
 
-// 内核现在是独立的一步（先下载、再启用）：探针直接指到本机已解压的那份，省下 33MB。
+// 内核现在是独立的一步（先下载、再启用）：探针优先复用本机已解压的那份，省下 40MB；找不到就交给自动下载。
 mkdirSync(stateDir, { recursive: true })
-writeFileSync(join(stateDir, 'gateway.json'), `${JSON.stringify({ corePath: process.env.RP_GW_CORE ?? 'F:\\data\\var\\dsh\\remote-peers\\easytier\\2.6.4\\easytier-core.exe' }, null, 2)}\n`)
+writeFileSync(join(stateDir, 'gateway.json'), `${JSON.stringify({ corePath: localCorePath() }, null, 2)}\n`)
 
 const ctx = {
   typertGateway: { wireStream: async function* () {} },

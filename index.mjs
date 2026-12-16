@@ -40,7 +40,7 @@ const MAX_REQUEST_BODY_BYTES = 300 * 1024 * 1024
 
 /** 跨域网关（EasyTier）的固定口径：内核版本、默认中继、虚拟网段与本地端口池。 */
 const GATEWAY = Object.freeze({
-  version: '2.6.4',
+  version: '2.7.1',
   relay: 'tcp://easytier.weiai.org.cn:11010',
   /** 自建中继的白名单按 `${前缀}*` 生成；网名 = 前缀 + 8 位随机，换网只换随机段。 */
   networkPrefix: 'dsh-remote-',
@@ -1179,8 +1179,6 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     await waitListening(2000)
   }
 
-  // 老版本可能停在局域网模式：那种记录一律按配合网关处理，网关开着就继续听同一组约定端口。
-  if (activeMode === '' && gateway.enabled === true && gateway.network.name !== '') settleMode('gateway')
   // 启动时读到网关身份后对齐到约定端口；没入网就没有口可开。
   void applyGatewayIdentity()
 
@@ -1309,6 +1307,8 @@ button{border:0;background:#3b6cff;color:#fff}</style>
   function coreArgs() {
     const args = [
       '--no-tun',
+      // UDP 直连隧道开 FEC 前向纠错，抗公网 UDP 丢包（对端也需 2.7.1 且开启才生效）。
+      '--enable-udp-fec',
       '-i', gateway.vip,
       '--network-name', gateway.network.name,
       '--network-secret', gateway.network.secret,

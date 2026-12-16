@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
 import { apply } from '../index.mjs'
+import { localCorePath } from './_state.mjs'
 
 const root = 'F:\\data\\var\\dsh\\remote-peers\\gwlink'
 rmSync(root, { recursive: true, force: true })
@@ -23,9 +24,9 @@ function boot(name, port) {
     effect: (fn) => fn(),
   }
   const dir = join(root, name)
-  // 内核是独立一步：探针直接指到本机已解压那份，避免走 33MB 下载。
+  // 内核是独立一步：探针优先复用本机已解压那份，避免走 40MB 下载。
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'gateway.json'), `${JSON.stringify({ corePath: process.env.RP_GW_CORE ?? 'F:\\data\\var\\dsh\\remote-peers\\easytier\\2.6.4\\easytier-core.exe' }, null, 2)}\n`)
+  writeFileSync(join(dir, 'gateway.json'), `${JSON.stringify({ corePath: localCorePath() }, null, 2)}\n`)
   apply(ctx, { listenHost: '127.0.0.1', listenPort: port, stateDir: dir, allowedCidrs: ['127.0.0.0/8'] })
   const call = async (endpoint, payload = {}) => {
     const result = await handler(endpoint, payload, undefined)

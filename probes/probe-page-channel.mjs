@@ -7,6 +7,7 @@ import { connect } from 'node:net'
 import { join } from 'node:path'
 import { apply } from '../index.mjs'
 import { check, equal, finish } from './_check.mjs'
+import { localCorePath } from './_state.mjs'
 
 const SECRET = 'page-probe-secret'
 const VIP = '10.126.126.240'
@@ -60,7 +61,7 @@ writeFileSync(join(stateDir, 'gateway.json'), JSON.stringify({
   vip: VIP,
   listenPort: 21920,
   rpcPort: 21910,
-  corePath: process.env.RP_GW_CORE ?? 'F:\\data\\var\\dsh\\remote-peers\\easytier\\2.6.4\\easytier-core.exe',
+  corePath: localCorePath(),
 }))
 writeFileSync(join(stateDir, 'modes.json'), JSON.stringify({ active: 'gateway' }))
 
