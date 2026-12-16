@@ -4,7 +4,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, promises as fsp, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer, request as requestHttp } from 'node:http'
+import { Agent as HttpAgent, createServer, request as requestHttp } from 'node:http'
 import { request as requestHttps } from 'node:https'
 import { createConnection } from 'node:net'
 import { hostname, homedir, networkInterfaces } from 'node:os'
@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { gunzipSync, inflateRawSync } from 'node:zlib'
+import { createGzip, gunzipSync, inflateRawSync } from 'node:zlib'
 
 /** 两枚远程工具的注册实现：主会话与子 agent 预设共用同一份。 */
 import { registerRemoteTools } from './tools.mjs'
@@ -455,7 +455,28 @@ export function apply(ctx, config = {}) {
     return headers
   }
 
-  /** 一次页面请求：流式转发，不缓冲整页。 */
+  /** 到本机网页服务的回环连接复用：keep-alive，省掉每次新建 TCP（回环虽快，复用更省）。 */
+  const upstreamAgent = new HttpAgent({ keepAlive: true, keepAliveMsecs: 1000 })
+
+  /** 识别构建产物里带 hash 的静态资源：文件名形如 index-DTsq35Kp.js，内容不可变，可永久强缓存。 */
+  function isHashedAsset(pathname) {
+    return /^\/assets\/.*-[A-Za-z0-9_-]{8}\.(js|mjs|css|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|avif|wasm|map)$/.test(pathname)
+  }
+
+  /** 文本类 MIME 才值得 gzip；已压缩的图片/字体/视频不压。 */
+  function isTextType(type) {
+    const t = String(type ?? '').toLowerCase()
+    return t.startsWith('text/')
+      || t.includes('javascript')
+      || t.includes('ecmascript')
+      || t.includes('json')
+      || t.includes('xml')
+      || t.includes('svg')
+      || t.includes('wasm')
+      || t.includes('manifest')
+  }
+
+  /** 一次页面请求：流式转发，不缓冲整页；叠加 hash 资源 immutable 强缓存与 gzip 兜底。 */
   function pageForward(req, res) {
     const port = webServerPort()
     if (port === 0) {
@@ -471,10 +492,32 @@ export function apply(ctx, config = {}) {
       method: req.method,
       path: req.url ?? '/',
       headers: pageHeaders(req, origin),
+      agent: upstreamAgent,
     })
     upstream.on('response', (answer) => {
-      res.writeHead(answer.statusCode ?? 502, pageResponseHeaders(answer, origin))
-      answer.pipe(res)
+      const headers = pageResponseHeaders(answer, origin)
+      const pathname = new URL(req.url ?? '/', 'http://lan-peer.internal').pathname
+
+      // hash 静态资源：永久强缓存，浏览器连 304 协商都不发，省掉跨隧道往返。
+      if (isHashedAsset(pathname)) {
+        headers['cache-control'] = 'public, max-age=31536000, immutable'
+      }
+
+      // gzip 兜底：上游没压缩、客户端接受 gzip、且是文本类型时，流式压缩（不缓冲整页）。
+      const wantsGzip = String(req.headers['accept-encoding'] ?? '').includes('gzip')
+      const alreadyEncoded = 'content-encoding' in headers
+      const doGzip = wantsGzip && !alreadyEncoded && isTextType(headers['content-type'])
+      if (doGzip) {
+        headers['content-encoding'] = 'gzip'
+        delete headers['content-length'] // 压缩后长度变化，删除以走 chunked
+      }
+
+      res.writeHead(answer.statusCode ?? 502, headers)
+      if (doGzip) {
+        answer.pipe(createGzip()).pipe(res)
+      } else {
+        answer.pipe(res)
+      }
       answer.on('error', () => res.destroy())
     })
     upstream.on('error', () => {
