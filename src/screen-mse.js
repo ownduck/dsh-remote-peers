@@ -40,8 +40,12 @@ export class MseViewer {
     /** QuotaExceeded 清尾后待重试的分片。 */
     this.retry = null
     this.closed = false
-
-    this.appendBuffer = this.appendBuffer.bind(this)
+    /** 已进入不可恢复失败：error 后紧随的 close 不再触发外层重连。 */
+    this.failed = false
+    /** 播放看门狗定时器：stall 后不再产生 updateend，需要定时主动拉回 live 边。 */
+    this.watchTimer = null
+    this.lastTime = -1
+    this.stallTicks = 0
   }
 
   /** 打开到网关 MSE 代理的 WebSocket。 */
@@ -50,14 +54,14 @@ export class MseViewer {
     ws.binaryType = 'arraybuffer'
     ws.addEventListener('open', () => this.handleOpen())
     ws.addEventListener('message', (event) => this.handleMessage(event))
-    ws.addEventListener('close', () => { if (!this.closed) this.onClose() })
-    ws.addEventListener('error', () => this.onError('媒体通道断开'))
+    ws.addEventListener('close', () => { if (!this.closed && !this.failed) this.onClose() })
+    ws.addEventListener('error', () => { this.failed = true; this.onError('媒体通道断开') })
   }
 
   handleOpen() {
     const MediaSourceCtor = window.ManagedMediaSource ?? window.MediaSource
     if (MediaSourceCtor === undefined) {
-      this.onError('浏览器不支持 MSE')
+      this.fail('浏览器不支持 MSE')
       return
     }
     const mediaSource = this.mediaSource = new MediaSourceCtor()
@@ -83,7 +87,7 @@ export class MseViewer {
         return
       }
       if (message.type === 'mse') this.addSourceBuffer(message.value)
-      else if (message.type === 'error') this.onError(String(message.value ?? '媒体流错误'))
+      else if (message.type === 'error') this.fail(String(message.value ?? '媒体流错误'))
       return
     }
     if (this.sourceBuffer !== null) this.appendBuffer(event.data)
@@ -96,13 +100,19 @@ export class MseViewer {
     try {
       sourceBuffer = this.mediaSource.addSourceBuffer(mimeType)
     } catch (error) {
-      this.onError(`MSE 不支持该编码：${String(error?.message ?? error)}`)
+      this.fail(`MSE 不支持该编码：${String(error?.message ?? error)}`)
       return
     }
     sourceBuffer.mode = 'segments'
     this.sourceBuffer = sourceBuffer
-    sourceBuffer.addEventListener('error', () => this.onError('MSE 解码错误'))
+    sourceBuffer.addEventListener('error', () => this.fail('MSE 解码错误'))
     sourceBuffer.addEventListener('updateend', () => this.handleUpdateEnd())
+    // MSE 绑定后 autoplay 不一定自动起播，显式调用一次；被浏览器拦掉也不影响后续。
+    this.video.playbackRate = 1
+    this.video.play().catch(() => {})
+    this.startWatch()
+    // SourceBuffer 建好、通道真正可播放时再通知外层翻到 live。
+    this.onOpen()
   }
 
   /** @param {ArrayBuffer|Uint8Array} data */
@@ -116,13 +126,13 @@ export class MseViewer {
       try {
         this.append(data)
       } catch (error) {
-        this.onError(String(error?.message ?? error))
+        this.fail(String(error?.message ?? error))
       }
       return
     }
 
     if (this.pendingBytes + data.byteLength > MAX_PENDING_BYTES) {
-      this.onError('MSE 待追加分片超限')
+      this.fail('MSE 待追加分片超限')
       return
     }
     this.pending.push(data)
@@ -137,9 +147,9 @@ export class MseViewer {
       sourceBuffer.appendBuffer(data)
     } catch (error) {
       if (error.name !== 'QuotaExceededError') throw error
-      // 缓冲满：清掉 15 秒前的历史，清尾是异步的，在 updateend 里重试。
+      // 缓冲满：清掉 3 秒前的历史，清尾是异步的，在 updateend 里重试。
       const ranges = sourceBuffer.buffered
-      const cutoff = this.video.currentTime - 15
+      const cutoff = this.video.currentTime - 3
       if (ranges.length === 0 || cutoff <= ranges.start(0)) throw error
       sourceBuffer.remove(0, cutoff)
       this.retry = data
@@ -158,7 +168,7 @@ export class MseViewer {
         return
       }
 
-      this.trimPlayback()
+      this.updatePlayback()
 
       if (sourceBuffer.updating || this.pending.length === 0) return
 
@@ -176,20 +186,79 @@ export class MseViewer {
       this.pendingBytes = 0
       this.append(data)
     } catch (error) {
-      this.onError(String(error?.message ?? error))
+      this.fail(String(error?.message ?? error))
     }
   }
 
-  /** 裁掉距播放头 15 秒之前、距直播边缘约 30 秒之外的历史分片。 */
-  trimPlayback() {
+  /** 跟随直播边缘：清历史、把播放头拉回有效缓冲区间，落后则提速追帧。 */
+  updatePlayback() {
     const sourceBuffer = this.sourceBuffer
     if (sourceBuffer === null) return
     const ranges = sourceBuffer.buffered
     if (ranges.length === 0) return
+    const video = this.video
     const start = ranges.start(0)
     const end = ranges.end(ranges.length - 1)
-    const cutoff = Math.max(end - 30, Math.min(end, this.video.currentTime) - 15)
-    if (cutoff > start + 5) sourceBuffer.remove(0, cutoff)
+    // 实时优先：缓冲只留最近一小段（距播放头 3s、距 live 边 4s），宁可抖动时卡一下，也要贴近最新画面。
+    const cutoff = Math.max(end - 4, Math.min(end, video.currentTime) - 3)
+    if (cutoff > start + 1) {
+      sourceBuffer.remove(0, cutoff)
+      return
+    }
+
+    this.mediaSource?.setLiveSeekableRange(start, end)
+    if (video.paused || video.seeking) return
+
+    // 时间戳出现 gap、播放头落进空洞（含首帧时间戳不从 0 起）时，恢复到下一个有效缓冲区间。
+    for (let i = 0; i < ranges.length; i += 1) {
+      if (video.currentTime < ranges.start(i)) {
+        video.currentTime = ranges.start(i)
+        break
+      }
+      if (video.currentTime < ranges.end(i)) break
+    }
+
+    const gap = end - video.currentTime
+    if (gap > 1) {
+      // 积压超过 1 秒就直接跳帧追最新，不留旧画面。
+      video.currentTime = Math.max(start, end - 0.1)
+    } else if (gap > 0.4) {
+      video.playbackRate = 1.15
+    } else if (gap < 0.2) {
+      video.playbackRate = 1
+    }
+  }
+
+  /** 进入不可恢复失败：error 后紧随的 close 不再触发外层重连。 */
+  /** @param {string} message */
+  fail(message) {
+    this.failed = true
+    this.onError(message)
+  }
+
+  /** 启动 stalled 看门狗：缓冲在长但播放头不推进时，定时拉回 live 边。 */
+  startWatch() {
+    if (this.watchTimer !== null) return
+    this.lastTime = -1
+    this.stallTicks = 0
+    this.watchTimer = setInterval(() => this.watch(), 500)
+  }
+
+  watch() {
+    if (this.closed || this.failed || this.sourceBuffer === null) return
+    const video = this.video
+    if (video.paused || video.seeking) return
+    const ranges = this.sourceBuffer.buffered
+    if (ranges.length === 0) return
+    const start = ranges.start(0)
+    const end = ranges.end(ranges.length - 1)
+    if (Math.abs(video.currentTime - this.lastTime) < 0.05) this.stallTicks += 1
+    else this.stallTicks = 0
+    this.lastTime = video.currentTime
+    if (this.stallTicks >= 2 && end - video.currentTime > 0.3) {
+      video.currentTime = Math.max(start, end - 0.1)
+      this.stallTicks = 0
+    }
   }
 
   /** @param {object} value */
@@ -202,6 +271,7 @@ export class MseViewer {
   /** 关闭 WS、释放 SourceBuffer 与 MediaSource；重复调用安全。 */
   close() {
     this.closed = true
+    if (this.watchTimer !== null) { clearInterval(this.watchTimer); this.watchTimer = null }
     if (this.ws !== null) {
       this.ws.close()
       this.ws = null

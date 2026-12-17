@@ -6014,16 +6014,27 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     const head = ['-hide_banner', '-loglevel', 'error', '-nostdin']
     const enc = [
       '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-profile:v', 'high', '-level', '4.0',
-      '-bf', '0', '-g', '50', '-keyint_min', '50', '-pix_fmt', 'yuv420p', '-crf', '20', '-maxrate', '8M', '-bufsize', '4M',
+      '-bf', '0', '-g', '15', '-keyint_min', '15', '-pix_fmt', 'yuv420p', '-crf', '20', '-maxrate', '8M', '-bufsize', '4M',
       '-x264-params', 'repeat-headers=1',
     ]
     const tail = ['-muxdelay', '0', '-muxpreload', '0', '-flush_packets', '1', '-rtsp_transport', 'tcp', '-f', 'rtsp', '{output}']
+    // 观看端屏幕尺寸为上限：框宽高对齐偶数满足 yuv420p；force decrease 等比缩小、不裁不放大。
+    const capped = screenLimits.vw > 0 && screenLimits.vh > 0
+    const evenW = capped ? Math.floor(screenLimits.vw / 2) * 2 : 0
+    const evenH = capped ? Math.floor(screenLimits.vh / 2) * 2 : 0
+    const scalePart = capped
+      ? `scale=${evenW}:${evenH}:force_original_aspect_ratio=decrease:force_divisible_by=2:eval=frame`
+      : ''
     const join = (parts) => `exec:${[ffmpeg, ...head, ...parts, ...enc, ...tail].join(' ')}`
     if (process.platform === 'win32') {
       const grab = await detectGrab()
+      const ddagrabVf = scalePart === '' ? 'hwdownload,format=bgra' : `hwdownload,format=bgra,${scalePart}`
+      const gdigrabParts = scalePart === ''
+        ? ['-f', 'gdigrab', '-framerate', '25', '-draw_mouse', '1', '-i', 'desktop']
+        : ['-f', 'gdigrab', '-framerate', '25', '-draw_mouse', '1', '-i', 'desktop', '-vf', scalePart]
       return join(grab === 'ddagrab'
-        ? ['-f', 'lavfi', '-i', 'ddagrab=0:framerate=25:draw_mouse=1', '-vf', 'hwdownload,format=bgra']
-        : ['-f', 'gdigrab', '-framerate', '25', '-draw_mouse', '1', '-i', 'desktop'])
+        ? ['-f', 'lavfi', '-i', 'ddagrab=0:framerate=25:draw_mouse=1', '-vf', ddagrabVf]
+        : gdigrabParts)
     }
     if (process.platform === 'darwin') {
       return join(['-f', 'avfoundation', '-framerate', '25', '-i', '1:none'])
@@ -6033,6 +6044,8 @@ button{border:0;background:#3b6cff;color:#fff}</style>
 
   let go2rtcProc = null
   let screenCandidate = ''
+  /** 观看端整块屏幕物理像素上限；编码取 min(对端桌面, 观看端)，只降不升。源起后固化。 */
+  const screenLimits = { vw: 0, vh: 0 }
   /** 确保 go2rtc 在跑，且对外宣告的候选就是本机虚拟地址。 */
   const screenEnsure = async () => {
     const candidate = localIpFor()
@@ -6067,6 +6080,14 @@ button{border:0;background:#3b6cff;color:#fff}</style>
 
   /** 观看入口：告诉前端「可以发 offer 了」，并保证 go2rtc 已按当前来源地址就绪。 */
   const screenInfo = async (req, res) => {
+    // 记录观看端整块屏幕物理像素作为编码上限；多个观看端取最小，源起之后固化不再变。
+    const infoUrl = new URL(req.url ?? '/', 'http://lan-peer.internal')
+    const vw = Number(infoUrl.searchParams.get('vw'))
+    const vh = Number(infoUrl.searchParams.get('vh'))
+    if (Number.isInteger(vw) && vw > 0 && vw <= 7680 && Number.isInteger(vh) && vh > 0 && vh <= 4320) {
+      screenLimits.vw = screenLimits.vw === 0 ? vw : Math.min(screenLimits.vw, vw)
+      screenLimits.vh = screenLimits.vh === 0 ? vh : Math.min(screenLimits.vh, vh)
+    }
     const status = await screenToolStatus()
     const missing = screenToolMissing(status)
     if (missing.length > 0) {
@@ -6206,7 +6227,12 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     (url) => {
       const id = url.searchParams.get('id')
       if (id === null || id === '') return 'missing id'
-      return {}
+      const params = { id }
+      const vw = Number(url.searchParams.get('vw'))
+      const vh = Number(url.searchParams.get('vh'))
+      if (Number.isInteger(vw) && vw > 0 && vw <= 7680) params.vw = vw
+      if (Number.isInteger(vh) && vh > 0 && vh <= 4320) params.vh = vh
+      return params
     },
     (response) => ({
       'content-type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',

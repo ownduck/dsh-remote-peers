@@ -1,8 +1,8 @@
 /**
  * 观看相关的两块界面。
  *
- * 链路：对端 go2rtc 把 ffmpeg 抓的 H.264 原样转给浏览器，媒体是 UDP 直连（ICE 由浏览器和
- * go2rtc 自己协商），SDP 交换借网关转发 —— 令牌不出 Host，也不存在跨域。
+ * 链路：先尝试 WebRTC UDP 直连（ICE 由浏览器和 go2rtc 协商，SDP 交换借网关转发，令牌不出
+ * Host）；UDP 打洞不通时回退 MSE-over-WebSocket，fMP4 分片压进 EasyTier TCP 隧道播放。
  * WebRTC 没有输入通道，所以「只读」是结构性的，不是靠禁用按钮实现的。
  *
  * 分工：{@link ScreenPanel} 是「看别人」的画面页，只反映对端的状态，不在别人的机器上装东西；
@@ -16,6 +16,16 @@ const h = createElement
 
 /** 等画面超过这个时间就判超时：够慢的网络也能连上，又不至于让人一直盯着黑屏。 */
 const SCREEN_TIMEOUT_MS = 5 * 60 * 1000
+
+/** WebRTC 协商后超过这个时间还没连上，就主动降级隧道 MSE：ICE 可能一直挂在
+ *  connecting/disconnected 而不落 `failed`，光等状态事件会一直黑屏。 */
+const RTC_TIMEOUT_MS = 10 * 1000
+
+/** 隧道 MSE 通道偶发断线后的重连间隔；重连只在隧道模式内进行，不回退 WebRTC。 */
+const MSE_RETRY_DELAY_MS = 1500
+
+/** 隧道 MSE 连续重连上限；超过才判失败，避免对端/网络短暂抖动直接黑屏。 */
+const MAX_MSE_RETRIES = 5
 
 /** 与通道胶囊同一个告警色：`SSH 异常` 那枚用的就是它。 */
 const CHANNEL_ALARM_COLOR = '#c0392b'
@@ -147,7 +157,7 @@ export function ScreenLocalCard() {
  * @param props - `{ peerId, peerName }`：节点身份与显示名
  * @returns 面板节点
  */
-export function ScreenPanel({ peerId, peerName }) {
+export function ScreenPanel({ peerId, peerName, token, gatewayPort }) {
   const videoRef = useRef(null)
   const [paused, setPaused] = useState(false)
   /** `loading` 协商中、`live` 已出画面、`failed` 失败、`idle` 主动停掉。 */
@@ -155,19 +165,10 @@ export function ScreenPanel({ peerId, peerName }) {
   const [error, setError] = useState('')
   /** 当前出画面的链路：`webrtc` UDP 直连、`mse` 经隧道 TCP 兜底；空串为协商中。 */
   const [mode, setMode] = useState('')
-  const [foreground, setForeground] = useState(true)
   /** 换节点/点重连时加一，用来重建连接。 */
   const [attempt, setAttempt] = useState(0)
   /** 对端组件能力；`null` 表示还没问过。 */
   const [tool, setTool] = useState(null)
-
-  // 窗口/页签不在前台就断开：后台页面继续收视频只是白烧 CPU 和流量。
-  useEffect(() => {
-    const sync = () => setForeground(document.visibilityState !== 'hidden')
-    sync()
-    document.addEventListener('visibilitychange', sync)
-    return () => document.removeEventListener('visibilitychange', sync)
-  }, [])
 
   useEffect(() => {
     if (peerId === '') return undefined
@@ -179,7 +180,9 @@ export function ScreenPanel({ peerId, peerName }) {
     return () => { dropped = true }
   }, [peerId, attempt])
 
-  const running = peerId !== '' && paused === false && foreground
+  // 桌面端是前台应用，不像手机浏览器那样需要在后台断流；WebView2 的可见性判定在壳内
+  // 并不稳定，曾因页面被判 hidden 把已出画面的流拆掉又重连，因此不按 visibility 拆连接。
+  const running = peerId !== '' && paused === false
 
   /* 迟迟不出画面就别无限等：一直在等（还没失败）超过 5 分钟，就在提示区说超时。 */
   useEffect(() => {
@@ -199,6 +202,11 @@ export function ScreenPanel({ peerId, peerName }) {
     let pc = null
     /** @type {MseViewer|null} */
     let mse = null
+    let rtcTimer = null
+    let rtcConnected = false
+    let mseRetries = 0
+    /** 隧道 MSE 断线重连定时器；重连在隧道模式内进行，不回退 WebRTC。 */
+    let mseRetryTimer = null
     setPhase('loading')
     setError('')
     setMode('')
@@ -209,17 +217,55 @@ export function ScreenPanel({ peerId, peerName }) {
       setPhase('failed')
     }
 
+    const clearRtcTimer = () => {
+      if (rtcTimer !== null) { clearTimeout(rtcTimer); rtcTimer = null }
+    }
+
+    const clearMseRetryTimer = () => {
+      if (mseRetryTimer !== null) { clearTimeout(mseRetryTimer); mseRetryTimer = null }
+    }
+
+    // 隧道 WS 被偶发抖动关掉时，在隧道模式内重建一次 MseViewer；达到上限才判失败。
+    const scheduleMseRetry = () => {
+      if (stopped) return
+      clearMseRetryTimer()
+      if (mseRetries >= MAX_MSE_RETRIES) { failBoth('媒体通道反复断开'); return }
+      mseRetries += 1
+      mseRetryTimer = setTimeout(() => {
+        if (stopped) return
+        mse?.close()
+        mse = null
+        startMse()
+      }, MSE_RETRY_DELAY_MS)
+    }
+
     // MSE 兜底：UDP 打洞失败时，fMP4 分片经 WebSocket 压进已通的 TCP 隧道。
     const startMse = () => {
       if (stopped || mse !== null) return
+      clearRtcTimer()
+      // 关掉还挂在协商中的 WebRTC，避免 ICE 一直占着资源。
+      pc?.close()
       const video = videoRef.current
       if (video === null) return
+      setMode('mse')
       mse = new MseViewer(video, {
-        onOpen: () => { if (!stopped) { setMode('mse'); setPhase('live') } },
+        onOpen: () => {
+          if (stopped) return
+          mseRetries = 0
+          setMode('mse')
+          setPhase('live')
+        },
         onError: (message) => failBoth(message),
+        onClose: () => scheduleMseRetry(),
       })
       try {
-        mse.connect(`/api/remote-peers/screen.ws?id=${encodeURIComponent(peerId)}`)
+        // WS 不能带 Authorization 头，口令走 `?token=` query（与页面 cookie 同一口径）。
+        // 壳内页面是自定义 scheme（dsh-app://），相对路径的 WS 会被拼成非法 scheme；
+        // 显式走回环网关绝对地址，拿不到端口才退回相对路径。
+        const wsQuery = new URLSearchParams({ id: peerId })
+        if (token !== '') wsQuery.set('token', token)
+        const prefix = Number(gatewayPort) > 0 ? `ws://127.0.0.1:${gatewayPort}` : ''
+        mse.connect(`${prefix}/api/remote-peers/screen.ws?${wsQuery.toString()}`)
       } catch (cause) {
         failBoth(String(cause?.message ?? cause))
       }
@@ -229,14 +275,30 @@ export function ScreenPanel({ peerId, peerName }) {
     pc.ontrack = (event) => {
       if (videoRef.current !== null) videoRef.current.srcObject = event.streams[0]
     }
+    const onConnected = () => {
+      rtcConnected = true
+      clearRtcTimer()
+      if (!stopped) { setMode('webrtc'); setPhase('live') }
+    }
     pc.onconnectionstatechange = () => {
       if (pc === null) return
-      if (pc.connectionState === 'connected' && !stopped) { setMode('webrtc'); setPhase('live') }
+      if (pc.connectionState === 'connected') onConnected()
       // UDP 直连没打通就降级隧道 MSE，而不是直接判死。
       if (pc.connectionState === 'failed') startMse()
     }
+    pc.oniceconnectionstatechange = () => {
+      if (pc === null) return
+      if (pc.iceConnectionState === 'failed') startMse()
+    }
+    // 从协商一开始就计时：fetch 挂起、offer/answer 卡住或 ICE 一直 pending，
+    // 任何阶段超时未连上都降级隧道 MSE，不必等到 setRemoteDescription 之后。
+    rtcTimer = setTimeout(() => { if (!rtcConnected) startMse() }, RTC_TIMEOUT_MS)
 
-    const query = `id=${encodeURIComponent(peerId)}`
+    // 本机整块屏幕物理像素（CSS 尺寸 × DPR）作为编码上限，对端取 min(对端桌面, 本机) 只降不升。
+    const dpr = window.devicePixelRatio || 1
+    const screenW = Math.round(window.screen.width * dpr)
+    const screenH = Math.round(window.screen.height * dpr)
+    const query = `id=${encodeURIComponent(peerId)}&vw=${screenW}&vh=${screenH}`
     void (async () => {
       try {
         // 先让对端把 go2rtc 按「本机这条路」的地址拉起来，拿到 200 才发 offer。
@@ -266,6 +328,8 @@ export function ScreenPanel({ peerId, peerName }) {
 
     return () => {
       stopped = true
+      clearRtcTimer()
+      clearMseRetryTimer()
       pc?.close()
       mse?.close()
       if (videoRef.current !== null) videoRef.current.srcObject = null
@@ -281,9 +345,7 @@ export function ScreenPanel({ peerId, peerName }) {
       ? '无法检查对端组件'
       : paused
         ? '已暂停，对端采集已停止'
-        : foreground === false
-          ? '窗口不在前台，画面已停止'
-          : missing
+        : missing
             ? '对端没有开启远程观看'
             : phase === 'timeout'
               ? '连接超时'

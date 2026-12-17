@@ -1348,6 +1348,8 @@ const markdownLabels = {
       const pickDirectory = injected.api.pickDirectory
       /** 回环口令的最新值：本机浏览器面请求要带它，闭包里可能拿到旧 state。 */
       const tokenRef = useRef('')
+      /** 同一份口令的 state 副本：WebSocket 不能带 Authorization 头，只能走 `?token=` query，需要随 props 传下去。 */
+      const [tokenState, setTokenState] = useState('')
       /**
        * 把 `status` 回包里的口令写回 ref：不是字符串就按「没入网」，
        * 免得旧值留在 ref 里让后续请求带一条过期头。
@@ -1355,6 +1357,7 @@ const markdownLabels = {
        */
       function takeToken(next) {
         tokenRef.current = typeof next?.token === 'string' ? next.token : ''
+        setTokenState(tokenRef.current)
       }
 
       /**
@@ -4582,7 +4585,7 @@ const markdownLabels = {
                   h('div', { style: styles.peerHeaderPad }, renderPeerPageHeader(focusedPeer)),
                 ),
                 h('div', { style: styles.screenPane },
-                  h(ScreenPanel, { peerId: focusedPeer.id, peerName: focusedPeer.name ?? '' }),
+                  h(ScreenPanel, { peerId: focusedPeer.id, peerName: focusedPeer.name ?? '', token: tokenState, gatewayPort: status?.port ?? 0 }),
                 ),
               ),
             )
@@ -5624,7 +5627,7 @@ const markdownLabels = {
               h('div', { style: styles.bodyArea },
                 sessionTab === 'watch'
                   ? h('div', { style: styles.screenPane },
-                      h(ScreenPanel, { peerId: peer?.id ?? '', peerName: peer?.name ?? '' }),
+                      h(ScreenPanel, { peerId: peer?.id ?? '', peerName: peer?.name ?? '', token: tokenState, gatewayPort: status?.port ?? 0 }),
                     )
                   : sessionTab === 'files'
                   ? h('div', { style: styles.sessionFilesPane, 'data-rp-files': '' }, renderPeerFiles(peer, { sessionScoped: true, dshSessionId: openSession }))
