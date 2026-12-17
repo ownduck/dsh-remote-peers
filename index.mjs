@@ -554,6 +554,80 @@ export function apply(ctx, config = {}) {
     target.on('error', () => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
   }
 
+  /** WS 握手要透传的协商头；host、cookie、口令头不带上游，由调用方重写。 */
+  function wsProxyHeaders(req, authority, extra = {}) {
+    const keep = new Set([
+      'upgrade', 'connection', 'sec-websocket-key', 'sec-websocket-version',
+      'sec-websocket-protocol', 'sec-websocket-extensions', 'origin', 'referer',
+    ])
+    const headers = {}
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (value === undefined) continue
+      const lower = name.toLowerCase()
+      if (lower === 'host' || lower === 'cookie' || lower === TOKEN_HEADER || lower === PAGE_HEADER) continue
+      if (!keep.has(lower)) continue
+      headers[name] = value
+    }
+    headers.host = authority
+    for (const [name, value] of Object.entries(extra)) headers[name] = value
+    return headers
+  }
+
+  /**
+   * 把一条 WebSocket 升级请求原样隧道到上游 TCP 地址：握手头透传，之后双向裸管道。
+   * 与 {@link pageUpgrade} 同一套写法，上游换成对端网关或本机 go2rtc。
+   */
+  function proxyWebSocket({ host, port, path, req, socket, head, headers }) {
+    const upstream = createConnection({ host, port })
+    upstream.on('connect', () => {
+      const lines = [`${req.method} ${path} HTTP/1.1`]
+      for (const [name, value] of Object.entries(headers)) {
+        for (const item of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${item}`)
+      }
+      upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
+      if (head !== undefined && head.length > 0) upstream.write(head)
+      socket.pipe(upstream)
+      upstream.pipe(socket)
+      socket.on('error', () => upstream.destroy())
+      upstream.on('error', () => socket.destroy())
+    })
+    upstream.on('error', () => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
+  }
+
+  /** 被看端：把到 go2rtc 的 WS 升级代理到本机回环 1984 的 `/api/ws`（MSE-over-WS 走 TCP）。 */
+  async function screenWsHost(req, socket, head) {
+    try {
+      await screenEnsure()
+    } catch {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n')
+      return
+    }
+    const authority = `127.0.0.1:${SCREEN_PORTS.api}`
+    const headers = wsProxyHeaders(req, authority)
+    // go2rtc 会按 Origin 做跨域拦截：浏览器带的是面板页 origin，透传到回环会被 403，这里剥掉。
+    delete headers.origin
+    delete headers.referer
+    proxyWebSocket({
+      host: '127.0.0.1', port: SCREEN_PORTS.api,
+      path: '/api/ws?src=screen', req, socket, head, headers,
+    })
+  }
+
+  /** 观看端：把浏览器的 MSE WS 经隧道 TCP 转发到对端网关，再由对端转给它本机 go2rtc。 */
+  function screenWsViewer(req, socket, head, url) {
+    const peerEntry = peerById(url.searchParams.get('id'))
+    if (peerEntry === undefined) {
+      socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
+      return
+    }
+    const authority = `${peerEntry.host}:${peerEntry.port}`
+    const headers = wsProxyHeaders(req, authority, peerHeaders(peerEntry))
+    proxyWebSocket({
+      host: peerEntry.host, port: peerEntry.port,
+      path: '/remote-peers/screen/ws?src=screen', req, socket, head, headers,
+    })
+  }
+
   /** 浏览器带来的口令：cookie 优先，其次是首跳的 `?token=`。 */
   function pageKeyOf(headers, url) {
     const cookie = headers.cookie
@@ -608,6 +682,16 @@ button{border:0;background:#3b6cff;color:#fff}</style>
     const key = peerKey()
     if (!peerKeyMatches(req.headers, key) && !secretEquals(pageKeyOf(req.headers, url), key)) {
       socket.destroy()
+      return
+    }
+    // 观看兜底：浏览器的 MSE WS 经隧道到对端 go2rtc，全程 TCP，不走 ICE/UDP。
+    if (url.pathname === '/api/remote-peers/screen.ws') {
+      screenWsViewer(req, socket, head, url)
+      return
+    }
+    // 被看端：对端网关把它的 MSE WS 升级转到本机回环 go2rtc。
+    if (url.pathname === '/remote-peers/screen/ws') {
+      void screenWsHost(req, socket, head)
       return
     }
     pageUpgrade(req, socket, head)

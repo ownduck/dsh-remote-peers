@@ -10,6 +10,7 @@
  */
 import { createElement, useEffect, useRef, useState } from 'react'
 import { styles } from './theme.js'
+import { MseViewer } from './screen-mse.js'
 
 const h = createElement
 
@@ -152,6 +153,8 @@ export function ScreenPanel({ peerId, peerName }) {
   /** `loading` 协商中、`live` 已出画面、`failed` 失败、`idle` 主动停掉。 */
   const [phase, setPhase] = useState('idle')
   const [error, setError] = useState('')
+  /** 当前出画面的链路：`webrtc` UDP 直连、`mse` 经隧道 TCP 兜底；空串为协商中。 */
+  const [mode, setMode] = useState('')
   const [foreground, setForeground] = useState(true)
   /** 换节点/点重连时加一，用来重建连接。 */
   const [attempt, setAttempt] = useState(0)
@@ -192,31 +195,58 @@ export function ScreenPanel({ peerId, peerName }) {
       return undefined
     }
     let stopped = false
-    const pc = new RTCPeerConnection({ iceServers: [] })
+    /** @type {RTCPeerConnection|null} */
+    let pc = null
+    /** @type {MseViewer|null} */
+    let mse = null
     setPhase('loading')
     setError('')
-    const fail = (message) => {
+    setMode('')
+
+    const failBoth = (message) => {
       if (stopped) return
       setError(message)
       setPhase('failed')
     }
+
+    // MSE 兜底：UDP 打洞失败时，fMP4 分片经 WebSocket 压进已通的 TCP 隧道。
+    const startMse = () => {
+      if (stopped || mse !== null) return
+      const video = videoRef.current
+      if (video === null) return
+      mse = new MseViewer(video, {
+        onOpen: () => { if (!stopped) { setMode('mse'); setPhase('live') } },
+        onError: (message) => failBoth(message),
+      })
+      try {
+        mse.connect(`/api/remote-peers/screen.ws?id=${encodeURIComponent(peerId)}`)
+      } catch (cause) {
+        failBoth(String(cause?.message ?? cause))
+      }
+    }
+
+    pc = new RTCPeerConnection({ iceServers: [] })
     pc.ontrack = (event) => {
       if (videoRef.current !== null) videoRef.current.srcObject = event.streams[0]
     }
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') setPhase('live')
-      if (pc.connectionState === 'failed') fail('媒体通道没连上：对端 8555 的 UDP 可能被挡了')
+      if (pc === null) return
+      if (pc.connectionState === 'connected' && !stopped) { setMode('webrtc'); setPhase('live') }
+      // UDP 直连没打通就降级隧道 MSE，而不是直接判死。
+      if (pc.connectionState === 'failed') startMse()
     }
+
+    const query = `id=${encodeURIComponent(peerId)}`
     void (async () => {
-      const query = `id=${encodeURIComponent(peerId)}`
       try {
         // 先让对端把 go2rtc 按「本机这条路」的地址拉起来，拿到 200 才发 offer。
         const info = await fetch(`/api/remote-peers/screenInfo?${query}`)
         if (!info.ok) {
-          const body = await info.json()
-          fail(String(body?.message ?? `对端返回 ${info.status}`))
+          const body = await info.json().catch(() => null)
+          failBoth(String(body?.message ?? `对端返回 ${info.status}`))
           return
         }
+        if (pc === null) return
         pc.addTransceiver('video', { direction: 'recvonly' })
         await pc.setLocalDescription(await pc.createOffer())
         // 没有单独的候选交换通道，必须等本轮候选收集完再发：`createOffer()` 的 SDP 里一个地址都没有，
@@ -227,18 +257,17 @@ export function ScreenPanel({ peerId, peerName }) {
           headers: { 'content-type': 'application/sdp' },
           body: pc.localDescription.sdp,
         })
-        if (!answer.ok) {
-          fail(`SDP 交换失败（HTTP ${answer.status}）`)
-          return
-        }
+        if (!answer.ok) { startMse(); return }
         await pc.setRemoteDescription({ type: 'answer', sdp: await answer.text() })
       } catch (cause) {
-        fail(String(cause?.message ?? cause))
+        startMse()
       }
     })()
+
     return () => {
       stopped = true
-      pc.close()
+      pc?.close()
+      mse?.close()
       if (videoRef.current !== null) videoRef.current.srcObject = null
     }
   }, [running, peerId, attempt])
@@ -260,7 +289,9 @@ export function ScreenPanel({ peerId, peerName }) {
               ? '连接超时'
               : phase === 'failed'
                 ? '无法获取对端画面'
-                : '正在建立 WebRTC 连接…'
+                : mode === 'mse'
+                  ? '正在通过隧道加载画面…'
+                  : '正在建立 WebRTC 连接…'
 
   const detail = tool !== null && tool.probeError === true
     ? h('div', { style: styles.screenNoticeText }, '本机连不上对端，点「重连」再试。')
@@ -285,6 +316,9 @@ export function ScreenPanel({ peerId, peerName }) {
     h('div', { style: styles.screenBar },
       h('span', { style: styles.screenTag }, '只读'),
       h('span', { style: styles.screenHint }, '观看不会向对端发送任何输入'),
+      mode === 'webrtc' || mode === 'mse'
+        ? h('span', { style: styles.screenTag }, mode === 'mse' ? '隧道' : '直连')
+        : null,
       h('div', { style: { flex: 1 } }),
       h('button', {
         type: 'button',
